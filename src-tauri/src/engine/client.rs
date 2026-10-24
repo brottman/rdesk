@@ -1,0 +1,700 @@
+use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
+use serde_json::json;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use tauri::{AppHandle, Emitter};
+use tokio::io::{ReadHalf, WriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio::time::{interval_at, timeout, Instant, MissedTickBehavior};
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::accept_hdr_async;
+use tokio_util::sync::CancellationToken;
+
+use crate::config::DEFAULT_HOST_PORT;
+use crate::engine::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON};
+use crate::engine::protocol::{CaptureSettings, ClientMsg, ServerMsg};
+use crate::engine::relay::{self, RelayConfig};
+use crate::engine::BoxedIo;
+use crate::engine::discovery;
+use crate::state::ApprovalWaiting;
+use crate::util;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthMode {
+    Password,
+    Approval,
+}
+
+impl AuthMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::Approval => "approval",
+        }
+    }
+}
+
+impl std::str::FromStr for AuthMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "password" => Ok(Self::Password),
+            "approval" => Ok(Self::Approval),
+            other => Err(format!("Unknown authentication mode: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHello {
+    pub host_id: String,
+    pub hostname: String,
+    pub width: u32,
+    pub height: u32,
+    pub monitor: String,
+    pub session_id: String,
+    pub input_enabled: bool,
+}
+
+pub struct Prepared {
+    pub read: ReadHalf<BoxedIo>,
+    pub write: WriteHalf<BoxedIo>,
+    pub channel: ChannelCrypto,
+    pub hello: RemoteHello,
+    pub addr: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactInfo {
+    pub host_id: String,
+    pub hostname: String,
+    pub address: String,
+    pub port: u16,
+}
+
+#[derive(Debug)]
+enum Route {
+    Direct { host: String, port: u16 },
+    Relay { id: String },
+}
+
+struct ResolvedTarget {
+    route: Route,
+    id: Option<String>,
+    hostname: Option<String>,
+}
+
+/// Resolve a target, connect, and read the host's unauthenticated challenge
+/// offer. This confirms the machine is reachable and speaks RottmanDesk without
+/// asking for, sending, or checking a password.
+pub async fn contact(
+    target: &str,
+    discovery_port: u16,
+    local_id: &str,
+    relay: Option<&RelayConfig>,
+) -> Result<ContactInfo, String> {
+    let target = util::sanitize_target(target)
+        .ok_or_else(|| "Enter a valid device ID or address".to_string())?;
+    let resolved = resolve_target(&target, discovery_port, Some(local_id), relay).await?;
+
+    let (address, port) = match &resolved.route {
+        Route::Direct { host, port } => {
+            let mut stream = open_direct(host, *port).await?;
+            let result = timeout(Duration::from_secs(6), crypto::read_intro(&mut stream)).await;
+            match result {
+                Ok(Ok(_intro)) => {}
+                Ok(Err(err)) => {
+                    return Err(format!(
+                        "The device did not respond as a Rottman Desk host: {err}"
+                    ))
+                }
+                Err(_) => {
+                    return Err(
+                        "The device did not answer the contact request in time".to_string()
+                    )
+                }
+            }
+            (format!("{host}:{port}"), *port)
+        }
+        Route::Relay { id } => {
+            let cfg = relay
+                .ok_or_else(|| "The relay is not configured on this device".to_string())?;
+            relay::probe(cfg, id).await?;
+            (format!("relay:{id}"), 0)
+        }
+    };
+
+    Ok(ContactInfo {
+        host_id: resolved.id.clone().unwrap_or_default(),
+        hostname: resolved
+            .hostname
+            .clone()
+            .unwrap_or_else(|| target.clone()),
+        address,
+        port,
+    })
+}
+
+pub async fn connect(
+    target: &str,
+    password: &str,
+    mode: AuthMode,
+    discovery_port: u16,
+    local_id: &str,
+    app: &AppHandle,
+    local_hostname: &str,
+    relay: Option<&RelayConfig>,
+) -> Result<Prepared, String> {
+    let target = util::sanitize_target(target)
+        .ok_or_else(|| "Enter a valid device ID or address".to_string())?;
+    let resolved = resolve_target(&target, discovery_port, Some(local_id), relay).await?;
+    let (io, peer_label) = open_connection(&resolved, relay).await?;
+    let (mut read, mut write) = tokio::io::split(io);
+
+    let intro = match timeout(Duration::from_secs(8), crypto::read_intro(&mut read)).await {
+        Ok(Ok(intro)) => intro,
+        Ok(Err(err)) => return Err(format!("Remote device intro failed: {err}")),
+        Err(_) => return Err("Remote device did not answer in time".to_string()),
+    };
+
+    let key = match mode {
+        AuthMode::Password => {
+            match timeout(
+                Duration::from_secs(12),
+                crypto::password_viewer_finish(&mut write, password, &intro),
+            )
+            .await
+            {
+                Ok(Ok(key)) => key,
+                Ok(Err(err)) => {
+                    return Err(format!("Could not authenticate with the remote device: {err}"))
+                }
+                Err(_) => return Err("Authentication timed out".to_string()),
+            }
+        }
+        AuthMode::Approval => {
+            let keys = match timeout(
+                Duration::from_secs(15),
+                crypto::approval_viewer_finish(&mut read, &mut write, &intro),
+            )
+            .await
+            {
+                Ok(Ok(keys)) => keys,
+                Ok(Err(err)) => {
+                    return Err(format!("Could not establish the approval channel: {err}"))
+                }
+                Err(_) => return Err("Approval key exchange timed out".to_string()),
+            };
+            let channel = ChannelCrypto::new(&keys.key);
+            let _ = app.emit(
+                "approval-waiting",
+                ApprovalWaiting {
+                    code: keys.code,
+                    peer: target.clone(),
+                    address: peer_label.clone(),
+                },
+            );
+            let request = ClientMsg::RequestAccess {
+                name: util::sanitize_label(local_hostname, 64),
+            };
+            let data = serde_json::to_vec(&request)
+                .map_err(|e| format!("Could not encode the access request: {e}"))?;
+            timeout(
+                Duration::from_secs(8),
+                crypto::write_record(&mut write, &channel, KIND_JSON, &data),
+            )
+            .await
+            .map_err(|_| "Could not send the access request in time".to_string())?
+            .map_err(|e| format!("Could not send the access request: {e}"))?;
+
+            match timeout(
+                Duration::from_secs(70),
+                read_server_message(&mut read, &channel),
+            )
+            .await
+            {
+                Ok(Ok(ServerMsg::AccessDecision { accepted, reason })) => {
+                    if !accepted {
+                        return Err(if reason.is_empty() {
+                            "The target machine declined the connection".to_string()
+                        } else {
+                            reason
+                        });
+                    }
+                }
+                Ok(Ok(other)) => {
+                    return Err(format!(
+                        "Remote device sent an unexpected response: {}",
+                        server_message_label(&other)
+                    ))
+                }
+                Ok(Err(err)) => return Err(format!("Approval request failed: {err}")),
+                Err(_) => return Err("The target machine did not answer the access request".to_string()),
+            }
+            keys.key
+        }
+    };
+    let channel = ChannelCrypto::new(&key);
+
+    let hello = match timeout(
+        Duration::from_secs(8),
+        read_server_message(&mut read, &channel),
+    )
+    .await
+    {
+        Ok(Ok(ServerMsg::Hello {
+            host_id,
+            hostname,
+            width,
+            height,
+            monitor,
+            session_id,
+            input_enabled,
+        })) => RemoteHello {
+            host_id: if host_id.is_empty() {
+                target.to_string()
+            } else {
+                host_id
+            },
+            hostname,
+            width,
+            height,
+            monitor,
+            session_id,
+            input_enabled,
+        },
+        Ok(Ok(other)) => {
+            return Err(format!(
+                "Remote device sent an unexpected greeting: {}",
+                server_message_label(&other)
+            ))
+        }
+        Ok(Err(crypto::CryptoError::Io(_))) => {
+            return Err(
+                "The remote device rejected the password or closed the connection".to_string(),
+            )
+        }
+        Ok(Err(err)) => return Err(format!("Could not read the remote greeting: {err}")),
+        Err(_) => return Err("Remote device did not send a greeting in time".to_string()),
+    };
+
+    Ok(Prepared {
+        read,
+        write,
+        channel,
+        hello,
+        addr: peer_label,
+    })
+}
+
+async fn open_direct(host: &str, port: u16) -> Result<TcpStream, String> {
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("Could not resolve {host}:{port}: {e}"))?
+        .collect();
+    if addresses.is_empty() {
+        return Err(format!("No address found for {host}:{port}"));
+    }
+
+    let mut last_error = String::new();
+    for addr in addresses {
+        match timeout(Duration::from_secs(5), TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            Ok(Err(err)) => last_error = format!("{addr}: {err}"),
+            Err(_) => last_error = format!("{addr}: connection timed out"),
+        }
+    }
+    Err(if last_error.is_empty() {
+        format!("Could not connect to {host}:{port}")
+    } else {
+        format!("Could not connect to {host}:{port} ({last_error})")
+    })
+}
+
+async fn open_connection(
+    resolved: &ResolvedTarget,
+    relay: Option<&RelayConfig>,
+) -> Result<(BoxedIo, String), String> {
+    match &resolved.route {
+        Route::Direct { host, port } => {
+            let stream = open_direct(host, *port).await?;
+            Ok((Box::new(stream), format!("{host}:{port}")))
+        }
+        Route::Relay { id } => {
+            let cfg = relay
+                .ok_or_else(|| "The relay is not configured on this device".to_string())?;
+            let stream = relay::connect(cfg, id).await?;
+            Ok((Box::new(stream), format!("{id} via relay")))
+        }
+    }
+}
+
+async fn resolve_target(
+    target: &str,
+    discovery_port: u16,
+    exclude_id: Option<&str>,
+    relay: Option<&RelayConfig>,
+) -> Result<ResolvedTarget, String> {
+    if let Some(id) = util::normalize_id(target) {
+        let lan = discovery::discover(2600, discovery_port, exclude_id).await;
+
+        if let Ok(peers) = lan {
+            if let Some(peer) = peers.into_iter().find(|peer| peer.id == id) {
+                return Ok(ResolvedTarget {
+                    route: Route::Direct {
+                        host: peer.ip,
+                        port: peer.port,
+                    },
+                    id: Some(peer.id),
+                    hostname: Some(peer.hostname),
+                });
+            }
+        }
+
+        if relay.is_some() {
+            return Ok(ResolvedTarget {
+                route: Route::Relay { id: id.clone() },
+                id: Some(id),
+                hostname: None,
+            });
+        }
+
+        return Err(
+            "Device not found on the local network, and no relay server is configured. Check that Rottman Desk is running there, enter its IP:port, or set up a relay in Settings."
+                .to_string(),
+        );
+    }
+
+    if let Some(id) = target
+        .strip_prefix("relay:")
+        .and_then(util::normalize_id)
+    {
+        if relay.is_none() {
+            return Err(
+                "This session goes through a relay, but no relay server is configured on this device."
+                    .to_string(),
+            );
+        }
+        return Ok(ResolvedTarget {
+            route: Route::Relay { id: id.clone() },
+            id: Some(id),
+            hostname: None,
+        });
+    }
+
+    if let Some((host, port)) = target.rsplit_once(':') {
+        if !host.is_empty() && !host.contains(':') {
+            let port = port
+                .parse::<u16>()
+                .map_err(|_| "The port in the address is not valid".to_string())?;
+            if port < 1024 {
+                return Err("The port must be between 1024 and 65535".to_string());
+            }
+            return Ok(ResolvedTarget {
+                route: Route::Direct {
+                    host: host.to_string(),
+                    port,
+                },
+                id: None,
+                hostname: None,
+            });
+        }
+    }
+    Ok(ResolvedTarget {
+        route: Route::Direct {
+            host: target.to_string(),
+            port: DEFAULT_HOST_PORT,
+        },
+        id: None,
+        hostname: None,
+    })
+}
+
+#[derive(Debug)]
+enum WsOut {
+    Json(String),
+    Close(String),
+}
+
+pub async fn run(
+    prepared: Prepared,
+    listener: TcpListener,
+    token: String,
+    settings: CaptureSettings,
+    local_hostname: String,
+    cancel: CancellationToken,
+) -> Result<(), String> {
+    let Prepared {
+        mut read,
+        mut write,
+        channel,
+        hello,
+        ..
+    } = prepared;
+
+    let expected_token = format!("token={token}");
+    let callback = move |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+        let valid = request
+            .uri()
+            .query()
+            .map(|query| query.split('&').any(|part| part == expected_token))
+            .unwrap_or(false);
+        if valid {
+            Ok(response)
+        } else {
+            Err(ErrorResponse::new(Some(
+                "Invalid or missing local session token".to_string(),
+            )))
+        }
+    };
+
+    let accept = async {
+        let (stream, _) = listener
+            .accept()
+            .await
+            .map_err(|e| format!("Could not accept the viewer window: {e}"))?;
+        accept_hdr_async(stream, callback)
+            .await
+            .map_err(|e| format!("Could not establish the local viewer link: {e}"))
+    };
+    let ws = timeout(Duration::from_secs(25), accept)
+        .await
+        .map_err(|_| "The viewer window did not connect to the local stream in time".to_string())??;
+
+    let (mut ws_sink, mut ws_stream) = ws.split();
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<WsOut>();
+    let (frame_tx, mut frame_rx) = mpsc::channel::<Vec<u8>>(3);
+    let (fail_tx, mut fail_rx) = mpsc::unbounded_channel::<String>();
+
+    let _ = ctrl_tx.send(WsOut::Json(
+        json!({
+            "type": "hello",
+            "hostId": hello.host_id,
+            "hostname": hello.hostname,
+            "width": hello.width,
+            "height": hello.height,
+            "monitor": hello.monitor,
+            "sessionId": hello.session_id,
+            "inputEnabled": hello.input_enabled,
+        })
+        .to_string(),
+    ));
+
+    let start = ClientMsg::Start {
+        fps: settings.fps,
+        quality: settings.quality,
+        max_width: settings.max_width,
+        name: util::sanitize_label(&local_hostname, 64),
+    };
+    send_client_message(&mut write, &channel, &start).await?;
+
+    let writer_cancel = cancel.clone();
+    let writer_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = writer_cancel.cancelled() => break,
+                Some(out) = ctrl_rx.recv() => {
+                    match out {
+                        WsOut::Json(text) => {
+                            if ws_sink.send(Message::Text(text.into())).await.is_err() {
+                                let _ = fail_tx.send("The viewer window closed the stream".to_string());
+                                break;
+                            }
+                        }
+                        WsOut::Close(reason) => {
+                            let _ = ws_sink.send(Message::Text(json!({
+                                "type": "closed",
+                                "reason": reason,
+                            }).to_string().into())).await;
+                            let _ = ws_sink.close().await;
+                            break;
+                        }
+                    }
+                }
+                Some(frame) = frame_rx.recv() => {
+                    if ws_sink.send(Message::Binary(frame.into())).await.is_err() {
+                        let _ = fail_tx.send("The viewer window closed the stream".to_string());
+                        break;
+                    }
+                }
+                else => break,
+            }
+        }
+    });
+
+    let mut ping_timer = interval_at(
+        Instant::now() + Duration::from_secs(2),
+        Duration::from_secs(2),
+    );
+    ping_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+    let mut end_reason = "The remote session ended".to_string();
+    let result: Result<(), String> = loop {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                end_reason = "Disconnected".to_string();
+                break Ok(());
+            }
+            Some(error) = fail_rx.recv() => {
+                end_reason = error.clone();
+                break Err(error);
+            }
+            _ = ping_timer.tick() => {
+                let ping = ClientMsg::Ping { stamp: util::now_ms() };
+                if send_client_message(&mut write, &channel, &ping).await.is_err() {
+                    end_reason = "The remote host is unreachable".to_string();
+                    break Err(end_reason.clone());
+                }
+            }
+            message = ws_stream.next() => {
+                match message {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(message) = serde_json::from_str::<ClientMsg>(&text) {
+                            if send_client_message(&mut write, &channel, &message).await.is_err() {
+                                end_reason = "The remote host is unreachable".to_string();
+                                break Err(end_reason.clone());
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => {
+                        end_reason = "Disconnected".to_string();
+                        break Ok(());
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(err)) => {
+                        end_reason = format!("The viewer window connection failed: {err}");
+                        break Err(end_reason.clone());
+                    }
+                }
+            }
+            record = crypto::read_record(&mut read, &channel) => {
+                match record {
+                    Ok((KIND_FRAME, jpeg)) => {
+                        let _ = frame_tx.try_send(jpeg);
+                    }
+                    Ok((KIND_JSON, data)) => {
+                        match serde_json::from_slice::<ServerMsg>(&data) {
+                            Ok(ServerMsg::Stats { fps, kbps, width, height, input_enabled }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "stats",
+                                    "fps": fps,
+                                    "kbps": kbps,
+                                    "width": width,
+                                    "height": height,
+                                    "inputEnabled": input_enabled,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::InputState { enabled }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "input_state",
+                                    "enabled": enabled,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::AccessDecision { .. }) => {}
+                            Ok(ServerMsg::Pong { t }) => {
+                                let rtt = util::now_ms().saturating_sub(t);
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "latency",
+                                    "ms": rtt,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::Info { message }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "info",
+                                    "message": message,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::Error { message }) => {
+                                end_reason = message.clone();
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "error",
+                                    "message": message,
+                                }).to_string()));
+                                break Err(end_reason.clone());
+                            }
+                            Ok(ServerMsg::Bye { reason }) => {
+                                end_reason = if reason.is_empty() { end_reason } else { reason };
+                                break Ok(());
+                            }
+                            Ok(ServerMsg::Hello { .. }) => {}
+                            Err(err) => {
+                                end_reason = format!("Invalid message from the remote device: {err}");
+                                break Err(end_reason.clone());
+                            }
+                        }
+                    }
+                    Ok((_, _)) => {}
+                    Err(crypto::CryptoError::Io(_)) => {
+                        end_reason = "The remote host closed the connection".to_string();
+                        break Err(end_reason.clone());
+                    }
+                    Err(err) => {
+                        end_reason = format!("Remote session error: {err}");
+                        break Err(end_reason.clone());
+                    }
+                }
+            }
+        }
+    };
+
+    let _ = ctrl_tx.send(WsOut::Close(end_reason.clone()));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    writer_task.abort();
+    let _ = timeout(
+        Duration::from_millis(400),
+        send_client_message(&mut write, &channel, &ClientMsg::Bye),
+    )
+    .await;
+
+    result
+}
+
+async fn read_server_message(
+    reader: &mut ReadHalf<BoxedIo>,
+    channel: &ChannelCrypto,
+) -> Result<ServerMsg, crypto::CryptoError> {
+    loop {
+        let (kind, data) = crypto::read_record(reader, channel).await?;
+        if kind == KIND_JSON {
+            return serde_json::from_slice(&data).map_err(|err| {
+                crypto::CryptoError::Protocol(format!("invalid server message: {err}"))
+            });
+        }
+    }
+}
+
+async fn send_client_message(
+    writer: &mut WriteHalf<BoxedIo>,
+    channel: &ChannelCrypto,
+    message: &ClientMsg,
+) -> Result<(), String> {
+    let data = serde_json::to_vec(message).map_err(|e| format!("Could not encode command: {e}"))?;
+    crypto::write_record(writer, channel, KIND_JSON, &data)
+        .await
+        .map_err(|e| format!("Could not send command to the remote device: {e}"))
+}
+
+fn server_message_label(message: &ServerMsg) -> &'static str {
+    match message {
+        ServerMsg::Hello { .. } => "hello",
+        ServerMsg::Stats { .. } => "stats",
+        ServerMsg::InputState { .. } => "input state",
+        ServerMsg::Pong { .. } => "pong",
+        ServerMsg::AccessDecision { .. } => "access decision",
+        ServerMsg::Info { .. } => "info",
+        ServerMsg::Error { .. } => "error",
+        ServerMsg::Bye { .. } => "bye",
+    }
+}
+
+

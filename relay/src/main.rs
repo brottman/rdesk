@@ -1,0 +1,870 @@
+//! RottmanDesk relay server.
+//!
+//! The relay lets a host behind NAT accept sessions without opening an inbound
+//! port. It never sees plaintext: the host and viewer keep running the normal
+//! RottmanDesk handshake (X25519 + AES-256-GCM) inside the tunnel.
+//!
+//! Topology:
+//!
+//! ```text
+//! host  --(outbound wss)-->  /host      control: registration + session tokens
+//! host  --(outbound wss)-->  /data      one data tunnel per viewer
+//! viewer --(outbound wss)--> /connect   pairing request
+//! viewer --(outbound wss)--> /presence  online check
+//! viewer ------------------> /connect   held open, becomes the other half
+//! ```
+//!
+//! Run it behind a TLS terminator (Caddy, nginx, or a load balancer). The
+//! binary itself speaks plain WebSocket; it is meant to bind to loopback.
+//!
+//! Environment:
+//!   RELAY_BIND              listen address (default 127.0.0.1:8787)
+//!   RELAY_SECRET            shared secret required from every client
+//!   RELAY_ALLOW_ANONYMOUS   1 to run without a secret (local testing only)
+//!   RELAY_MAX_PER_IP        concurrent sockets per source IP (default 24)
+//!   RELAY_MAX_CONNECTIONS   concurrent sockets total (default 2048)
+
+use std::collections::HashMap;
+use std::env;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{accept_hdr_async, WebSocketStream};
+
+type Ws = WebSocketStream<TcpStream>;
+
+const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
+const PENDING_TTL: Duration = Duration::from_secs(90);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+const CONTROL_QUEUE: usize = 4;
+
+struct Settings {
+    bind: String,
+    secret: String,
+    max_per_ip: usize,
+    max_connections: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Host,
+    Connect,
+    Data,
+    Presence,
+}
+
+struct RequestInfo {
+    role: Role,
+    value: String,
+}
+
+struct HostSlot {
+    generation: u64,
+    control: mpsc::Sender<ControlMsg>,
+    busy: bool,
+}
+
+enum ControlMsg {
+    Session(String),
+}
+
+struct PendingViewer {
+    host_id: String,
+    generation: u64,
+    created: Instant,
+    sender: oneshot::Sender<HostData>,
+}
+
+struct HostData {
+    sink: SplitSink<Ws, Message>,
+    stream: SplitStream<Ws>,
+}
+
+#[derive(Default)]
+struct Registry {
+    hosts: HashMap<String, HostSlot>,
+    pending: HashMap<String, PendingViewer>,
+    connections: usize,
+    per_ip: HashMap<IpAddr, usize>,
+    sequence: u64,
+}
+
+struct Shared {
+    secret: String,
+    max_per_ip: usize,
+    max_connections: usize,
+    registry: Mutex<Registry>,
+}
+
+impl Shared {
+    fn try_acquire(&self, ip: IpAddr) -> bool {
+        let mut registry = self.registry.lock().expect("registry lock poisoned");
+        if registry.connections >= self.max_connections {
+            return false;
+        }
+        let count = registry.per_ip.entry(ip).or_insert(0);
+        if *count >= self.max_per_ip {
+            return false;
+        }
+        *count += 1;
+        registry.connections += 1;
+        true
+    }
+
+    fn release(&self, ip: IpAddr) {
+        let mut registry = self.registry.lock().expect("registry lock poisoned");
+        registry.connections = registry.connections.saturating_sub(1);
+        if let Some(count) = registry.per_ip.get_mut(&ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                registry.per_ip.remove(&ip);
+            }
+        }
+    }
+}
+
+struct ConnectionGuard {
+    shared: Arc<Shared>,
+    ip: IpAddr,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.shared.release(self.ip);
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let settings = match load_settings() {
+        Ok(settings) => settings,
+        Err(message) => {
+            eprintln!("rottmandesk-relay: {message}");
+            std::process::exit(2);
+        }
+    };
+
+    let listener = match TcpListener::bind(&settings.bind).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!("rottmandesk-relay: could not listen on {}: {err}", settings.bind);
+            std::process::exit(1);
+        }
+    };
+
+    if settings.secret.is_empty() {
+        eprintln!(
+            "rottmandesk-relay: WARNING: running without RELAY_SECRET. Anyone who can reach this port can register device IDs. Use this for local testing only."
+        );
+    }
+
+    let shared = Arc::new(Shared {
+        secret: settings.secret,
+        max_per_ip: settings.max_per_ip,
+        max_connections: settings.max_connections,
+        registry: Mutex::new(Registry::default()),
+    });
+
+    spawn_sweeper(shared.clone());
+
+    log(&format!("listening on {}", settings.bind));
+
+    loop {
+        let (stream, addr) = match listener.accept().await {
+            Ok(value) => value,
+            Err(err) => {
+                eprintln!("rottmandesk-relay: accept failed: {err}");
+                continue;
+            }
+        };
+
+        if !shared.try_acquire(addr.ip()) {
+            drop(stream);
+            continue;
+        }
+
+        let shared_task = shared.clone();
+        tokio::spawn(async move {
+            let _guard = ConnectionGuard {
+                shared: shared_task.clone(),
+                ip: addr.ip(),
+            };
+            serve(stream, addr, shared_task).await;
+        });
+    }
+}
+
+fn load_settings() -> Result<Settings, String> {
+    let bind = env::var("RELAY_BIND").unwrap_or_else(|_| "127.0.0.1:8787".to_string());
+    bind.parse::<SocketAddr>()
+        .map_err(|_| format!("RELAY_BIND is not a valid socket address: {bind}"))?;
+
+    let secret = env::var("RELAY_SECRET").unwrap_or_default();
+    let allow_anonymous = matches!(env::var("RELAY_ALLOW_ANONYMOUS").ok().as_deref(), Some("1"));
+    if secret.is_empty() && !allow_anonymous {
+        return Err(
+            "set RELAY_SECRET to a long random value (or RELAY_ALLOW_ANONYMOUS=1 for local testing only)"
+                .to_string(),
+        );
+    }
+    if !secret.is_empty() && secret.len() < 16 {
+        return Err("RELAY_SECRET must be at least 16 characters".to_string());
+    }
+
+    let max_per_ip = parse_env("RELAY_MAX_PER_IP", 24)?;
+    let max_connections = parse_env("RELAY_MAX_CONNECTIONS", 2048)?;
+
+    Ok(Settings {
+        bind,
+        secret,
+        max_per_ip,
+        max_connections,
+    })
+}
+
+fn parse_env(name: &str, fallback: usize) -> Result<usize, String> {
+    match env::var(name) {
+        Ok(value) => value
+            .parse::<usize>()
+            .map_err(|_| format!("{name} must be a positive number")),
+        Err(_) => Ok(fallback),
+    }
+}
+
+fn spawn_sweeper(shared: Arc<Shared>) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
+        loop {
+            ticker.tick().await;
+            let mut registry = shared.registry.lock().expect("registry lock poisoned");
+            let now = Instant::now();
+            registry
+                .pending
+                .retain(|_, pending| now.duration_since(pending.created) < PENDING_TTL);
+        }
+    });
+}
+
+async fn serve(stream: TcpStream, addr: SocketAddr, shared: Arc<Shared>) {
+    let info_slot: Arc<Mutex<Option<RequestInfo>>> = Arc::new(Mutex::new(None));
+    let callback_slot = info_slot.clone();
+    let secret = shared.secret.clone();
+
+    let accepted = accept_hdr_async(stream, move |request: &Request, response: Response| {
+        match validate_request(request, &secret) {
+            Ok(info) => {
+                *callback_slot.lock().expect("request slot poisoned") = Some(info);
+                Ok(response)
+            }
+            Err((status, message)) => {
+                let mut response = ErrorResponse::new(Some(message.to_string()));
+                *response.status_mut() = status;
+                Err(response)
+            }
+        }
+    })
+    .await;
+
+    let ws = match accepted {
+        Ok(ws) => ws,
+        Err(err) => {
+            log(&format!("{addr}: handshake rejected: {err}"));
+            return;
+        }
+    };
+
+    let info = info_slot.lock().expect("request slot poisoned").take();
+    let Some(info) = info else {
+        log(&format!("{addr}: handshake completed without request info"));
+        return;
+    };
+
+    match info.role {
+        Role::Host => {
+            log(&format!("{addr}: host registered for {}", info.value));
+            run_host(ws, info.value, addr, shared).await;
+            log(&format!("{addr}: host registration closed"));
+        }
+        Role::Connect => run_viewer(ws, info.value, addr, shared).await,
+        Role::Data => run_data(ws, info.value, addr, shared).await,
+        Role::Presence => run_presence(ws, info.value, addr, shared).await,
+    }
+}
+
+fn validate_request(request: &Request, secret: &str) -> Result<RequestInfo, (StatusCode, &'static str)> {
+    if !secret.is_empty() {
+        let supplied = request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .unwrap_or_default();
+        if !constant_time_eq(supplied.as_bytes(), secret.as_bytes()) {
+            return Err((StatusCode::UNAUTHORIZED, "Missing or invalid relay secret"));
+        }
+    }
+
+    let path = request.uri().path();
+    let query = request.uri().query();
+
+    match path {
+        "/host" | "/connect" | "/presence" => {
+            let id = query_param(query, "id").unwrap_or_default();
+            if !valid_id(&id) {
+                return Err((StatusCode::BAD_REQUEST, "Invalid device ID"));
+            }
+            Ok(RequestInfo {
+                role: match path {
+                    "/host" => Role::Host,
+                    "/connect" => Role::Connect,
+                    _ => Role::Presence,
+                },
+                value: id,
+            })
+        }
+        "/data" => {
+            let token = query_param(query, "token").unwrap_or_default();
+            if token.len() != 48 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err((StatusCode::BAD_REQUEST, "Invalid session token"));
+            }
+            Ok(RequestInfo {
+                role: Role::Data,
+                value: token,
+            })
+        }
+        _ => Err((StatusCode::NOT_FOUND, "Unknown relay endpoint")),
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 9
+        && id.chars().all(|c| c.is_ascii_digit())
+        && !id.starts_with('0')
+}
+
+fn query_param(query: Option<&str>, key: &str) -> Option<String> {
+    query?.split('&').find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        (name == key && !value.is_empty()).then(|| value.to_string())
+    })
+}
+
+async fn run_host(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
+    let (mut sink, mut stream) = ws.split();
+    let (control, mut commands) = mpsc::channel(CONTROL_QUEUE);
+
+    let generation = {
+        let mut registry = shared.registry.lock().expect("registry lock poisoned");
+        let existing = registry.hosts.contains_key(&id);
+        if !existing {
+            let generation = registry.sequence;
+            registry.sequence += 1;
+            registry.hosts.insert(
+                id.clone(),
+                HostSlot {
+                    generation,
+                    control,
+                    busy: false,
+                },
+            );
+            Some(generation)
+        } else {
+            None
+        }
+    };
+
+    let Some(generation) = generation else {
+        refuse(sink, "This device ID is already connected to the relay.").await;
+        return;
+    };
+
+    if sink.send(Message::text(r#"{"t":"ready"}"#)).await.is_err() {
+        remove_host(&shared, &id, generation);
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            command = commands.recv() => {
+                match command {
+                    Some(ControlMsg::Session(token)) => {
+                        let payload = json!({"t": "session", "token": token}).to_string();
+                        if sink.send(Message::text(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            message = stream.next() => {
+                match message {
+                    Some(Ok(Message::Ping(payload))) => {
+                        if sink.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(err)) => {
+                        log(&format!("{addr}: host control error: {err}"));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    remove_host(&shared, &id, generation);
+    let _ = sink.close().await;
+}
+
+async fn run_presence(ws: Ws, id: String, _addr: SocketAddr, shared: Arc<Shared>) {
+    let (mut sink, mut stream) = ws.split();
+    let online = {
+        let registry = shared.registry.lock().expect("registry lock poisoned");
+        registry.hosts.get(&id).is_some_and(|host| !host.busy)
+    };
+    let payload = json!({"t": "presence", "online": online}).to_string();
+    let _ = sink.send(Message::text(payload)).await;
+    let _ = sink.close().await;
+    // Drain until the peer closes so the socket shuts down cleanly.
+    let _ = timeout(Duration::from_secs(5), async {
+        while let Some(Ok(_)) = stream.next().await {}
+    })
+    .await;
+}
+
+async fn run_viewer(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
+    let (mut sink, mut stream) = ws.split();
+
+    enum Pair {
+        Offline,
+        Busy,
+        Ready {
+            generation: u64,
+            token: String,
+            attach_rx: oneshot::Receiver<HostData>,
+            control: mpsc::Sender<ControlMsg>,
+        },
+    }
+
+    let pair = {
+        let mut registry = shared.registry.lock().expect("registry lock poisoned");
+        let host = registry
+            .hosts
+            .get(&id)
+            .map(|host| (host.generation, host.busy, host.control.clone()));
+
+        match host {
+            None => Pair::Offline,
+            Some((_, true, _)) => Pair::Busy,
+            Some((generation, false, control)) => {
+                let token = random_hex(24);
+                let (sender, receiver) = oneshot::channel();
+                registry.pending.insert(
+                    token.clone(),
+                    PendingViewer {
+                        host_id: id.clone(),
+                        generation,
+                        created: Instant::now(),
+                        sender,
+                    },
+                );
+                if let Some(host) = registry.hosts.get_mut(&id) {
+                    host.busy = true;
+                }
+                Pair::Ready {
+                    generation,
+                    token,
+                    attach_rx: receiver,
+                    control,
+                }
+            }
+        }
+    };
+
+    let (generation, token, attach_rx, control) = match pair {
+        Pair::Offline => {
+            refuse(sink, "That device is not connected to the relay.").await;
+            return;
+        }
+        Pair::Busy => {
+            refuse(sink, "That device is already in a session.").await;
+            return;
+        }
+        Pair::Ready {
+            generation,
+            token,
+            attach_rx,
+            control,
+        } => (generation, token, attach_rx, control),
+    };
+
+    let sent = timeout(
+        Duration::from_secs(5),
+        control.send(ControlMsg::Session(token.clone())),
+    )
+    .await
+    .map(|result| result.is_ok())
+    .unwrap_or(false);
+
+    if !sent {
+        finish_session(&shared, &id, generation, &token);
+        refuse(sink, "That device did not answer the relay.").await;
+        return;
+    }
+
+    let host_data = match timeout(PAIR_TIMEOUT, attach_rx).await {
+        Ok(Ok(data)) => data,
+        _ => {
+            finish_session(&shared, &id, generation, &token);
+            refuse(sink, "The device did not open the relay session in time.").await;
+            return;
+        }
+    };
+
+    log(&format!("{addr}: paired with {id}"));
+
+    if sink.send(Message::text(r#"{"t":"attached"}"#)).await.is_err() {
+        finish_session(&shared, &id, generation, &token);
+        return;
+    }
+
+    let mut host_sink = host_data.sink;
+    let mut host_stream = host_data.stream;
+
+    if host_sink
+        .send(Message::text(r#"{"t":"attached"}"#))
+        .await
+        .is_err()
+    {
+        finish_session(&shared, &id, generation, &token);
+        return;
+    }
+
+    splice(
+        &mut host_sink,
+        &mut host_stream,
+        &mut sink,
+        &mut stream,
+    )
+    .await;
+
+    let _ = sink.close().await;
+    let _ = host_sink.close().await;
+    finish_session(&shared, &id, generation, &token);
+    log(&format!("{addr}: session with {id} ended"));
+}
+
+async fn run_data(ws: Ws, token: String, addr: SocketAddr, shared: Arc<Shared>) {
+    let pending = {
+        let mut registry = shared.registry.lock().expect("registry lock poisoned");
+        registry.pending.remove(&token)
+    };
+
+    let Some(pending) = pending else {
+        let (mut sink, _) = ws.split();
+        let _ = sink
+            .send(Message::text(
+                r#"{"t":"error","message":"This relay session is no longer available."}"#,
+            ))
+            .await;
+        let _ = sink.close().await;
+        return;
+    };
+
+    let (sink, stream) = ws.split();
+    if pending.sender.send(HostData { sink, stream }).is_err() {
+        log(&format!("{addr}: data channel arrived after the viewer left"));
+        finish_session(&shared, &pending.host_id, pending.generation, &token);
+    }
+}
+
+async fn splice(
+    host_sink: &mut SplitSink<Ws, Message>,
+    host_stream: &mut SplitStream<Ws>,
+    viewer_sink: &mut SplitSink<Ws, Message>,
+    viewer_stream: &mut SplitStream<Ws>,
+) {
+    loop {
+        tokio::select! {
+            message = host_stream.next() => {
+                match message {
+                    Some(Ok(Message::Binary(payload))) => {
+                        if viewer_sink.send(Message::Binary(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        let _ = host_sink.send(Message::Pong(payload)).await;
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+            message = viewer_stream.next() => {
+                match message {
+                    Some(Ok(Message::Binary(payload))) => {
+                        if host_sink.send(Message::Binary(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        let _ = viewer_sink.send(Message::Pong(payload)).await;
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+async fn refuse(mut sink: SplitSink<Ws, Message>, message: &str) {
+    let payload = json!({"t": "error", "message": message}).to_string();
+    let _ = sink.send(Message::text(payload)).await;
+    let _ = sink.close().await;
+}
+
+fn remove_host(shared: &Shared, id: &str, generation: u64) {
+    let mut registry = shared.registry.lock().expect("registry lock poisoned");
+    if registry
+        .hosts
+        .get(id)
+        .is_some_and(|host| host.generation == generation)
+    {
+        registry.hosts.remove(id);
+    }
+    // Dropping the sender wakes any viewer waiting for this host.
+    registry
+        .pending
+        .retain(|_, pending| !(pending.host_id == id && pending.generation == generation));
+}
+
+fn finish_session(shared: &Shared, id: &str, generation: u64, token: &str) {
+    let mut registry = shared.registry.lock().expect("registry lock poisoned");
+    if let Some(host) = registry.hosts.get_mut(id) {
+        if host.generation == generation {
+            host.busy = false;
+        }
+    }
+    registry.pending.remove(token);
+}
+
+fn random_hex(bytes: usize) -> String {
+    use rand::RngCore;
+    use std::fmt::Write;
+
+    let mut buffer = vec![0u8; bytes];
+    rand::rngs::OsRng.fill_bytes(&mut buffer);
+    let mut out = String::with_capacity(bytes * 2);
+    for byte in buffer {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+
+fn log(message: &str) {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+    eprintln!("[{stamp}] {message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use tokio::net::TcpStream as TokioTcpStream;
+    use tokio_tungstenite::tungstenite::Message as ClientMessage;
+    use tokio_tungstenite::{connect_async, MaybeTlsStream};
+
+    type ClientWs = WebSocketStream<MaybeTlsStream<TokioTcpStream>>;
+
+    #[test]
+    fn ids_must_match_the_client_format() {
+        assert!(valid_id("123456789"));
+        assert!(!valid_id("12345678"));
+        assert!(!valid_id("012345678"));
+        assert!(!valid_id("12345678a"));
+    }
+
+    #[test]
+    fn query_parameters_are_extracted() {
+        assert_eq!(
+            query_param(Some("id=123456789"), "id").as_deref(),
+            Some("123456789")
+        );
+        assert_eq!(query_param(Some("id="), "id"), None);
+        assert_eq!(query_param(Some("token=abc&id=1"), "id").as_deref(), Some("1"));
+        assert_eq!(query_param(None, "id"), None);
+    }
+
+    #[test]
+    fn secrets_are_compared_in_constant_time() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secreT"));
+        assert!(!constant_time_eq(b"secret", b"secret2"));
+    }
+
+    async fn start_test_relay() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let shared = Arc::new(Shared {
+            secret: String::new(),
+            max_per_ip: 100,
+            max_connections: 100,
+            registry: Mutex::new(Registry::default()),
+        });
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, peer)) = listener.accept().await else {
+                    break;
+                };
+                let shared = shared.clone();
+                tokio::spawn(async move {
+                    serve(stream, peer, shared).await;
+                });
+            }
+        });
+
+        address
+    }
+
+    async fn client(address: SocketAddr, path: &str) -> ClientWs {
+        let url = format!("ws://{address}{path}");
+        let (ws, _) = timeout(Duration::from_secs(5), connect_async(url.as_str()))
+            .await
+            .expect("connect timed out")
+            .expect("connect failed");
+        ws
+    }
+
+    async fn next_json(ws: &mut ClientWs) -> Value {
+        loop {
+            let message = timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("message timed out")
+                .expect("socket closed")
+                .expect("socket error");
+            if let ClientMessage::Text(text) = message {
+                return serde_json::from_str(&text).unwrap();
+            }
+        }
+    }
+
+    async fn send_bytes(ws: &mut ClientWs, bytes: &[u8]) {
+        ws.send(ClientMessage::Binary(bytes.to_vec().into()))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn host_and_viewer_pair_and_relay_bytes() {
+        let address = start_test_relay().await;
+        let id = "123456789";
+
+        let mut probe = client(address, &format!("/presence?id={id}")).await;
+        let offline = next_json(&mut probe).await;
+        assert_eq!(offline["t"], "presence");
+        assert_eq!(offline["online"], false);
+
+        let mut host = client(address, &format!("/host?id={id}")).await;
+        assert_eq!(next_json(&mut host).await["t"], "ready");
+
+        let mut probe = client(address, &format!("/presence?id={id}")).await;
+        assert_eq!(next_json(&mut probe).await["online"], true);
+
+        let mut viewer = client(address, &format!("/connect?id={id}")).await;
+        let session = next_json(&mut host).await;
+        assert_eq!(session["t"], "session");
+        let token = session["token"].as_str().expect("token").to_string();
+        assert_eq!(token.len(), 48);
+
+        let mut data = client(address, &format!("/data?token={token}")).await;
+        assert_eq!(next_json(&mut data).await["t"], "attached");
+        assert_eq!(next_json(&mut viewer).await["t"], "attached");
+
+        send_bytes(&mut viewer, &[1, 2, 3, 4]).await;
+        match timeout(Duration::from_secs(5), data.next())
+            .await
+            .expect("relay timed out")
+            .expect("relay closed")
+            .expect("relay error")
+        {
+            ClientMessage::Binary(bytes) => assert_eq!(&bytes[..], &[1, 2, 3, 4]),
+            other => panic!("unexpected message: {other:?}"),
+        }
+
+        send_bytes(&mut data, &[9, 8, 7]).await;
+        match timeout(Duration::from_secs(5), viewer.next())
+            .await
+            .expect("relay timed out")
+            .expect("relay closed")
+            .expect("relay error")
+        {
+            ClientMessage::Binary(bytes) => assert_eq!(&bytes[..], &[9, 8, 7]),
+            other => panic!("unexpected message: {other:?}"),
+        }
+
+        let mut busy = client(address, &format!("/connect?id={id}")).await;
+        let busy_message = next_json(&mut busy).await;
+        assert_eq!(busy_message["t"], "error");
+        assert!(busy_message["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_lowercase()
+            .contains("session"));
+
+        let mut bad = client(address, &format!("/data?token={}", "0".repeat(48))).await;
+        assert_eq!(next_json(&mut bad).await["t"], "error");
+
+        viewer.close(None).await.unwrap();
+
+        let mut ended = false;
+        for _ in 0..3 {
+            match timeout(Duration::from_secs(2), data.next()).await {
+                Ok(None) | Ok(Some(Ok(ClientMessage::Close(_)))) => {
+                    ended = true;
+                    break;
+                }
+                Ok(Some(Err(_))) | Err(_) => {
+                    ended = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(ended, "host data channel stayed open after the viewer left");
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut probe = client(address, &format!("/presence?id={id}")).await;
+        assert_eq!(next_json(&mut probe).await["online"], true);
+    }
+}

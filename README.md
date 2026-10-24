@@ -1,0 +1,303 @@
+# RottmanDesk
+
+**A RustDesk-inspired remote desktop, rebuilt with Tauri 2, Rust, and React.**
+
+![RottmanDesk home screen](docs/screenshots/home.png)
+
+![Host approval prompt with verification code](docs/screenshots/approval.png)
+
+RottmanDesk is an independent recreation of the RustDesk remote-control experience for
+trusted Windows PCs, on a local network or through a relay you host yourself. It
+captures a Windows desktop with Windows Graphics Capture, streams JPEG frames over an
+AES-256-GCM encrypted channel, and injects mouse and keyboard input with Win32
+`SendInput`.
+
+This is a **working MVP**, not a drop-in RustDesk replacement. Internet sessions work
+through the optional self-hosted relay (`relay/`), but there is no hosted service, NAT
+traversal/hole punching, file transfer, audio, or clipboard sync.
+
+## What works
+
+- **9-digit device ID + host approval** with a RustDesk-style home screen.
+- **Two-stage connection**: enter an ID/address and contact the machine first. No password
+  is requested until the endpoint answers as a RottmanDesk host.
+- **No-password access**: the viewer requests access and the target machine shows an
+  Accept/Deny prompt with a matching 6-digit verification code. The viewer is admitted
+  only if the host accepts.
+- **Optional password fallback** for unattended access, selectable from the same screen.
+- **LAN discovery** over UDP broadcast; connect with an ID, or directly with `IP:port`.
+- **Optional self-hosted relay** so the same 9-digit ID works over the internet behind
+  NAT, with no inbound port or port forwarding. The relay only forwards ciphertext.
+- **Live screen streaming** with cursor capture, multi-monitor selection, and GPU-composited
+  windows through Windows Graphics Capture.
+- **Mouse and keyboard control** through Win32 `SendInput`.
+- **Host-controlled view-only mode** — turn remote input off without ending the session.
+- **Speed / Balanced / Quality presets** that update the live stream.
+- **Encrypted channel** using ephemeral X25519 + HKDF for approval (or PBKDF2 for the
+  password fallback) and AES-256-GCM records, with a fresh salt/key per connection.
+- **Session statistics** — FPS, bitrate, latency, remote resolution.
+- **Recent sessions** and a nearby-device scanner.
+- **Remember passwords** for password-mode sessions, offered only after the stream starts.
+  They are encrypted at rest with Windows DPAPI, keyed by the remote 9-digit ID, and can
+  be managed or forgotten in Settings. Approval-mode sessions never ask to save one.
+- **Local settings** for device ID, password, ports, display, auto-start, and input policy.
+- **Full-window viewer** with fullscreen, quality switching, and a disconnect control.
+
+## What is intentionally missing
+
+| Area | Status |
+| --- | --- |
+| NAT traversal / hole punching / P2P | Not implemented; a self-hosted relay covers the internet case |
+| Hosted relay / accounts / device directory | Not implemented; you run your own relay |
+| H.264/VP9/AV1 or hardware video encoding | Not implemented; JPEG frames are used |
+| File transfer, clipboard sync, audio, chat | Not implemented |
+| Address book, terminal, port forwarding, camera view | Navigation placeholders only |
+| Service mode, unattended install, elevation / UAC secure desktop | Not implemented |
+| Mobile / macOS / Linux host | Not implemented; Windows is the only validated host |
+| RustDesk protocol compatibility | Not attempted; RottmanDesk uses its own protocol |
+
+## Requirements
+
+- **Windows 10 1903+ or Windows 11** on the host machine (Windows 11 tested).
+- WebView2 Runtime (included with current Windows 11; installable from Microsoft).
+- For development: Node.js 20+ and a Rust MSVC toolchain with the Visual Studio C++
+  build tools.
+
+The viewer is the same Tauri app. It can be run on another Windows PC on the same LAN,
+or anywhere with internet access when a relay is configured.
+
+## Quick start
+
+```powershell
+npm install
+npm run tauri dev
+```
+
+Tauri opens the desktop app. On the host:
+
+1. Click **Start** under *This device* (or leave auto-start enabled after the first run).
+2. Allow **RottmanDesk** through Windows Firewall for **Private networks** if prompted.
+3. Share the displayed 9-digit ID with the viewer. The password is only needed if the
+   viewer uses the optional password fallback.
+
+On the other PC:
+
+1. Open RottmanDesk.
+2. Enter the **9-digit ID**, or the host's direct address (`192.168.1.20:47100`), and
+   click **Continue**. RottmanDesk tries LAN discovery first, then the relay if one is
+   configured, and verifies that the endpoint speaks the RottmanDesk protocol.
+3. Click **Request access**. The target machine shows an Accept/Deny prompt with a
+   matching verification code. Nothing is sent until the host accepts.
+4. To use the optional fallback instead, click **Use the host password instead**, enter
+   the password, and click **Connect**.
+
+### Over the internet
+
+Run the relay (see [`relay/README.md`](relay/README.md)), then on **both** machines set
+**Settings → Network → Relay server** to your relay URL (for example
+`wss://relay.example.com`) and the same **relay secret** as the server's
+`RELAY_SECRET`. Start hosting on the host; the This device card shows `Relay: connected`.
+The viewer enters the 9-digit ID exactly as on a LAN. The relay is optional and off by
+default.
+
+The host makes only outbound connections to TCP 443, so no router port forward and no
+Windows Firewall rule is needed for relay sessions. All session bytes — including the
+handshake — stay inside the existing end-to-end encryption; the relay cannot read frames
+or input.
+
+After a **password** connection's stream starts, RottmanDesk asks whether to save this
+machine's password. Nothing is saved before the connection is authenticated and the first
+frame arrives. Saved passwords are encrypted with Windows DPAPI, keyed by the remote
+9-digit ID, and can be removed in **Settings → Saved machines**. Clicking a saved
+Recent/Nearby entry fills the password automatically when using password mode. Approval
+connections never prompt to save a password.
+
+The host can stop accepting sessions with **Stop**, or disable remote input with the
+**Allow remote input** switch.
+
+### Ports
+
+| Port | Protocol | Purpose |
+| --- | --- | --- |
+| `47100` | TCP | Encrypted screen + input stream (configurable) |
+| `47101` | UDP | 9-digit ID discovery announcements (configurable) |
+| `443` | TCP | Outbound only, to your relay for internet sessions |
+
+If ID discovery is blocked by the network, direct `IP:port` works without UDP.
+
+### Building
+
+```powershell
+npm run build
+npm run tauri build -- --no-bundle
+```
+
+The release executable is produced under your Cargo target directory
+(`src-tauri/target/release/rottmandesk.exe` by default). A full NSIS installer can be
+produced with `npm run tauri build -- --bundles nsis`.
+
+This repository does not ship prebuilt binaries. Builds are unsigned, so Windows
+SmartScreen may warn on first launch.
+
+## How it works
+
+```text
+Host                                              Viewer
+┌────────────────────────────┐                    ┌────────────────────────────┐
+│ Windows Graphics Capture   │   AES-256-GCM      │ local WebSocket bridge     │
+│  → JPEG frames             │◄──────────────────►│  → canvas frames           │
+│  → encrypted TCP records   │   password proof   │  ← pointer/keyboard events │
+│  ← input events            │                    │                            │
+│  → Win32 SendInput         │                    │ React + Tauri UI           │
+└────────────────────────────┘                    └────────────────────────────┘
+             ▲                                                  
+             │ UDP broadcast (ID, host, port)                   
+             └──────────────────────────────────────────────────
+```
+
+- The host listens on TCP `47100`. The viewer reads an unauthenticated protocol intro,
+  then chooses host approval (X25519 key agreement) or the password fallback. After the
+  host accepts — or the password proof verifies — it sends encrypted `Hello`, `Stats`,
+  and JPEG frame records, and applies validated input events.
+- The viewer authenticates, receives frames, and exposes them to the Tauri webview over
+  a one-shot `127.0.0.1` WebSocket protected by a random token. This avoids high-frequency
+  base64 IPC and keeps frame delivery binary.
+- If a 9-digit ID is not found on the LAN and a relay is configured, the viewer asks the
+  relay for that ID. The host keeps an outbound control connection to the relay; the
+  relay pairs a fresh data tunnel to the viewer and splices bytes. The encrypted record
+  stream inside the tunnel is unchanged.
+- The viewer's React page draws frames to a `<canvas>` and maps pointer coordinates to
+  the remote display. Keyboard events are captured only while the remote stage is focused.
+- Screen capture runs through `windows-capture` (Windows Graphics Capture) with cursor
+  inclusion. JPEG encoding and resizing happen on the capture callback; frames are
+  bounded by a small channel so a slow network drops frames instead of growing memory.
+
+See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
+
+## Security
+
+- **Approval:** both sides perform ephemeral **X25519** key agreement, derive the record
+  key with **HKDF-SHA256**, and exchange HMAC-SHA256 key confirmations. The host displays
+  a 6-digit verification code derived from the session key; the viewer displays the same
+  code. The host user accepts or denies the connection.
+- **Relay:** an optional self-hosted relay forwards encrypted bytes between the two
+  machines. It authenticates clients with a shared `RELAY_SECRET`, sees device IDs and
+  traffic volumes, and cannot decrypt session content. The TLS connection to the relay
+  protects that secret in transit; the RottmanDesk encryption runs end to end inside it.
+- **Password fallback:** both sides derive a 256-bit key from the password using
+  **PBKDF2-HMAC-SHA256** (120,000 rounds, 16-byte random salt). The viewer proves
+  knowledge of the password with an HMAC; the password itself is never transmitted.
+- Before the password field or approval request is shown, the viewer performs an
+  unauthenticated contact preflight: it connects, reads the host's public intro, validates
+  the protocol, and disconnects. No password, proof, or key material is sent. Contact
+  proves reachability and protocol compatibility, not host identity.
+- Every record is encrypted and authenticated with **AES-256-GCM**, with a random nonce
+  and the record kind as associated data.
+- The local viewer WebSocket is bound to loopback and requires a per-session random token.
+- The optional host password is stored in plaintext for the current Windows user under
+  `%APPDATA%\com.rottmandesk.desktop\config.json` so the host can display it. Protect the
+  account with BitLocker/ACLs and do not reuse a sensitive password.
+- Passwords saved for remote machines are **not** stored in plaintext. `saved_devices.json`
+  contains only Windows DPAPI ciphertext, scoped to the current Windows user. They can be
+  removed from **Settings → Saved machines**.
+- On first launch after the TauriDesk → RottmanDesk rename, existing settings and
+  DPAPI-encrypted saved passwords are copied from
+  `%APPDATA%\com.tauridesk.desktop` to the new application folder. The rename also bumps
+  the wire protocol to v3, so old TauriDesk and new RottmanDesk builds cannot connect to
+  each other.
+- Approval mode gives each session an ephemeral key. Anyone who can reach the port can
+  *request* access, but the host must explicitly accept. Compare the 6-digit code on both
+  screens if you want to detect a man-in-the-middle.
+- There is **no cloud identity**. The approval decision and the optional password are the
+  trust boundary. This is designed for trusted LANs and a relay you control.
+- RottmanDesk is for devices you own or are explicitly authorized to access. Do not use it
+  to access other people's machines.
+
+More detail: [Security notes](docs/SECURITY.md).
+
+## REA workflow
+
+This recreation was produced using the [REA (Reverse Engineer Anything)](https://github.com/morluto/rea)
+workflow against an installed RustDesk 1.5.0+68 target, combined with the public
+RustDesk source as a read-only UI reference. REA 6.7.0 was used for static inspection
+and evidence capture:
+
+```powershell
+npx -y rea-agents@latest analyze "C:\Program Files\RustDesk" --format json
+npx -y rea-agents@latest inspect-rust-binary "C:\Program Files\RustDesk\librustdesk.dll" --format json
+npx -y rea-agents@latest inspect-pe-resources "C:\Program Files\RustDesk\RustDesk.exe" --format json
+```
+
+The evidence shows that the installed target is a Flutter desktop application (its
+JavaScript assets are Flutter manifests/wakelock shims), which is why REA's JavaScript
+analyzer returns no Electron IPC surface. The native library is a 64-bit PE without
+Cargo auditable metadata. The recreation therefore uses the observed product behavior,
+UI tokens, and public documentation rather than pretending to recover Dart source.
+
+Full write-up, evidence IDs, observed design tokens, and the feature matrix:
+[REA recreation spec](docs/REA-SPEC.md). Raw evidence is retained in `docs/evidence/`.
+
+## Project layout
+
+```text
+src/                       React + TypeScript UI
+  components/              Sidebar, logo, toasts, switches, dialogs
+  pages/                   Home, Settings, Viewer
+  lib/                     Tauri API wrappers, types, recent sessions, clipboard
+src-tauri/
+  src/commands.rs          Tauri commands and runtime lifecycle
+  src/config.rs            Local config, ID/password generation
+  src/state.rs             App state, host/viewer handles, event emitters
+  src/engine/
+    crypto.rs              X25519/HKDF approval, PBKDF2 fallback, AES-GCM records
+    protocol.rs            Versioned control messages and capture settings
+    discovery.rs           UDP LAN announcements and scanning
+    capture.rs             Monitor enumeration + Windows Graphics Capture
+    host.rs                Listener, session, capture pipeline, input handling
+    client.rs              Viewer connections and the local WebSocket bridge
+    input.rs               Win32 SendInput mouse/keyboard injection
+docs/                      REA spec, architecture, security, testing, evidence
+relay/                     optional self-hosted internet relay (separate crate)
+```
+
+## Tests
+
+```powershell
+cd src-tauri
+cargo test --lib
+cargo test --lib capture_smoke_frame -- --ignored --nocapture
+cd ..\relay
+cargo test
+cd ..
+npm run build
+```
+
+The last verified run had 19 passing app unit tests, 4 relay tests, 1 ignored
+desktop-dependent capture test, a successful 1600×900 capture smoke test, and a successful
+Vite production build. See [Testing](docs/TESTING.md) for the two-machine and relay
+checklists.
+
+## Limitations and caveats
+
+- **Internet sessions need a relay.** There is no hosted service, NAT traversal, or hole
+  punching. Run the included relay (`relay/`); it adds one network RTT and its bandwidth
+  is the practical cost limit. LAN sessions never touch it.- **Windows Graphics Capture** only sends frames when the desktop changes, so an idle
+  screen may report low FPS/bitrate. That is expected and saves bandwidth.
+- **UAC secure desktop, the lock screen, and some protected content cannot be captured.**
+- **Ctrl+Alt+Delete and elevated windows** are not injectable from a normal-integrity
+  process. Run RottmanDesk at the same integrity level as the apps you need to control.
+- **Self-connect** (`127.0.0.1` on the same machine) works for diagnostics but creates a
+  mirror and a pointer feedback loop. Use two machines for a real test.
+- **JPEG is bandwidth-heavy** compared with H.264/VP9. Balanced mode typically uses
+  several Mbps to ~20 Mbps depending on motion and content.
+- **Single viewer per host** in this MVP.
+- The preview quality toggle changes the live capture path; the next session uses the
+  saved default quality.
+
+## License and attribution
+
+RottmanDesk is licensed under **AGPL-3.0-or-later**. It is an independent implementation
+and is **not affiliated with, endorsed by, or a replacement for RustDesk**. RustDesk is a
+product of Purslane Tech Pte. Ltd. No RustDesk source code is included in this project;
+the public source was used only as a reference for observed UI measurements and
+behavior. See [Third-party notices](THIRD_PARTY_NOTICES.md).

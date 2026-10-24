@@ -1,0 +1,633 @@
+import { useEffect, useState } from "react";
+import {
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  Info,
+  KeyRound,
+  LockKeyhole,
+  Monitor,
+  Network,
+  RefreshCw,
+  Save,
+  Server,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
+import { CopyButton } from "../components/CopyButton";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { Switch } from "../components/Switch";
+import { copyText } from "../lib/clipboard";
+import {
+  PRESETS,
+  formatId,
+  presetId,
+  type AppConfig,
+  type HostStatus,
+  type LocalInfo,
+  type Monitor as MonitorInfo,
+  type PresetId,
+  type SavedDevice,
+} from "../lib/types";
+import type { ToastKind } from "../components/Toast";
+
+interface SettingsPageProps {
+  config: AppConfig;
+  status: HostStatus | null;
+  local: LocalInfo | null;
+  monitors: MonitorInfo[];
+  onSave: (config: AppConfig) => Promise<boolean>;
+  onRegeneratePassword: () => Promise<boolean>;
+  onRegenerateId: () => Promise<boolean>;
+  savedDevices: SavedDevice[];
+  onForgetPassword: (hostId: string) => Promise<boolean>;
+  notify: (message: string, kind?: ToastKind) => void;
+}
+
+export function SettingsPage({
+  config,
+  status,
+  local,
+  monitors,
+  onSave,
+  onRegeneratePassword,
+  onRegenerateId,
+  savedDevices,
+  onForgetPassword,
+  notify,
+}: SettingsPageProps) {
+  const running = !!status?.running;
+  const [draft, setDraft] = useState<AppConfig>(config);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showRelaySecret, setShowRelaySecret] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [confirmPassword, setConfirmPassword] = useState(false);
+  const [confirmId, setConfirmId] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(config);
+
+  useEffect(() => {
+    setDraft(config);
+  }, [config]);
+
+  function update<K extends keyof AppConfig>(key: K, value: AppConfig[K]) {
+    setDraft((current) => ({ ...current, [key]: value }));
+    setError(null);
+  }
+
+  function generateRelaySecret() {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const secret = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    update("relaySecret", secret);
+  }
+
+  function relayUrlError(value: string): string | null {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const scheme = trimmed.match(/^([a-zA-Z][\w+.-]*):\/\//);
+    if (scheme && !["ws", "wss", "http", "https"].includes(scheme[1].toLowerCase())) {
+      return "The relay server must use ws:// or wss://.";
+    }
+    const rest = trimmed.replace(/^[a-zA-Z][\w+.-]*:\/\//, "").replace(/\/+$/, "");
+    if (!rest) return "Enter a relay server address.";
+    if (/[?#\s]/.test(trimmed)) {
+      return "The relay server address cannot contain spaces, a query, or a fragment.";
+    }
+    return null;
+  }
+
+  async function save() {
+    if (saving || !dirty) return;
+    if (draft.password.length < 6 || draft.password.length > 64) {
+      setError("Password must be between 6 and 64 characters.");
+      return;
+    }
+    if (draft.hostPort < 1024 || draft.hostPort > 65535) {
+      setError("Host port must be between 1024 and 65535.");
+      return;
+    }
+    if (draft.discoveryPort < 1024 || draft.discoveryPort > 65535) {
+      setError("Discovery port must be between 1024 and 65535.");
+      return;
+    }
+    const relayProblem = relayUrlError(draft.relayUrl);
+    if (relayProblem) {
+      setError(relayProblem);
+      return;
+    }
+    if (draft.relayUrl.trim() && draft.relaySecret.trim().length < 16) {
+      setError("The relay secret must be at least 16 characters and match the server.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(draft);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="page settings-page">
+      <header className="page-header">
+        <div>
+          <div className="eyebrow-row">
+            <span className="eyebrow">Preferences</span>
+            <span className="mini-pill">
+              <ShieldCheck size={13} /> Local configuration
+            </span>
+          </div>
+          <h1>Settings</h1>
+          <p className="page-sub">
+            Manage this device&apos;s identity, network listener, and streaming defaults.
+          </p>
+        </div>
+        <button
+          className="button primary"
+          onClick={() => void save()}
+          disabled={!dirty || saving}
+        >
+          {saving ? <RefreshCw size={16} className="spin" /> : <Save size={16} />}
+          {saving ? "Saving…" : "Save changes"}
+        </button>
+      </header>
+
+      {running && (
+        <div className="info-banner">
+          <LockKeyhole size={16} />
+          <span>
+            Remote control is running. Password, ports, and display selection are locked
+            until you stop hosting.
+          </span>
+        </div>
+      )}
+
+      {error && <div className="form-error standalone">{error}</div>}
+
+      <div className="settings-grid">
+        <section className="card settings-card">
+          <div className="settings-card-head">
+            <div className="settings-icon">
+              <KeyRound size={19} />
+            </div>
+            <div>
+              <h2>Identity &amp; security</h2>
+              <p>The credentials a viewer needs before any pixels are sent.</p>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Device ID</strong>
+              <span>A stable 9-digit address for LAN discovery and the relay.</span>
+            </div>
+            <div className="settings-control id-control">
+              <code className="id-small">{formatId(draft.id)}</code>
+              <CopyButton
+                value={formatId(draft.id)}
+                label="Copy device ID"
+                onCopied={() => notify("ID copied", "success")}
+              />
+              <button
+                className="button secondary small"
+                disabled={running}
+                onClick={() => setConfirmId(true)}
+              >
+                <RefreshCw size={14} /> New ID
+              </button>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Password</strong>
+              <span>
+                Optional fallback. Normal connections are approved on this device.
+              </span>
+            </div>
+            <div className="settings-control">
+              <div className="input-shell compact">
+                <LockKeyhole size={16} />
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={draft.password}
+                  disabled={running}
+                  onChange={(event) => update("password", event.target.value)}
+                  aria-label="Device password"
+                />
+                <button
+                  type="button"
+                  className="input-action"
+                  onClick={() => setShowPassword((value) => !value)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+              <button
+                className="button secondary small"
+                disabled={running}
+                onClick={() => setConfirmPassword(true)}
+              >
+                <RefreshCw size={14} /> Generate
+              </button>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Allow remote input</strong>
+              <span>When off, viewers can watch but cannot move the mouse or type.</span>
+            </div>
+            <Switch
+              checked={draft.allowInput}
+              label="Allow remote input"
+              onChange={(value) => update("allowInput", value)}
+            />
+          </div>
+
+          <div className="security-note">
+            <ShieldCheck size={16} />
+            <div>
+              <strong>Encrypted session channel</strong>
+              <span>
+                Host approval uses ephemeral X25519 + HKDF key agreement. The optional
+                password fallback uses PBKDF2-HMAC-SHA256. Records use AES-256-GCM.
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section className="card settings-card">
+          <div className="settings-card-head">
+            <div className="settings-icon">
+              <Network size={19} />
+            </div>
+            <div>
+              <h2>Network</h2>
+              <p>Where this device listens and how remote viewers find it.</p>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Host port</strong>
+              <span>TCP port for encrypted screen and input streams.</span>
+            </div>
+            <input
+              className="number-input"
+              type="number"
+              min={1024}
+              max={65535}
+              value={draft.hostPort}
+              disabled={running}
+              onChange={(event) => update("hostPort", Number(event.target.value))}
+            />
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Discovery port</strong>
+              <span>UDP port for 9-digit ID announcements on the LAN.</span>
+            </div>
+            <input
+              className="number-input"
+              type="number"
+              min={1024}
+              max={65535}
+              value={draft.discoveryPort}
+              disabled={running}
+              onChange={(event) => update("discoveryPort", Number(event.target.value))}
+            />
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Relay server</strong>
+              <span>
+                Optional. Lets your 9-digit ID work over the internet without a port
+                forward. Leave empty for LAN-only.
+              </span>
+            </div>
+            <div className="settings-control relay-control">
+              <div className="input-shell compact">
+                <Server size={16} />
+                <input
+                  type="text"
+                  value={draft.relayUrl}
+                  disabled={running}
+                  onChange={(event) => update("relayUrl", event.target.value)}
+                  placeholder="wss://relay.example.com"
+                  aria-label="Relay server"
+                  spellCheck={false}
+                />
+              </div>
+              <span className={`relay-state ${status?.relay ? "online" : ""}`}>
+                {running ? (status?.relay ? "Connected" : "Offline") : "Idle"}
+              </span>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Relay secret</strong>
+              <span>Must match RELAY_SECRET on your relay server.</span>
+            </div>
+            <div className="settings-control">
+              <div className="input-shell compact">
+                <LockKeyhole size={16} />
+                <input
+                  type={showRelaySecret ? "text" : "password"}
+                  value={draft.relaySecret}
+                  disabled={running}
+                  onChange={(event) => update("relaySecret", event.target.value)}
+                  aria-label="Relay secret"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  className="input-action"
+                  onClick={() => setShowRelaySecret((value) => !value)}
+                  aria-label={showRelaySecret ? "Hide relay secret" : "Show relay secret"}
+                >
+                  {showRelaySecret ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+              <button
+                className="button secondary small"
+                disabled={running}
+                onClick={generateRelaySecret}
+              >
+                <RefreshCw size={14} /> Generate
+              </button>
+              <CopyButton
+                value={draft.relaySecret}
+                label="Copy relay secret"
+                onCopied={() => notify("Relay secret copied", "success")}
+              />
+            </div>
+          </div>
+
+          <p className="settings-hint">
+            <Info size={14} />
+            The relay forwards encrypted bytes only. Start it with this secret as{" "}
+            <code>RELAY_SECRET</code>; see <code>relay/README.md</code> for the Caddy and
+            systemd setup.
+          </p>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Start host on launch</strong>
+              <span>Begin listening automatically when Rottman Desk opens.</span>
+            </div>
+            <Switch
+              checked={draft.autoStart}
+              label="Start host on launch"
+              onChange={(value) => update("autoStart", value)}
+            />
+          </div>
+
+          <div className="network-facts">
+            <div>
+              <span>Local address</span>
+              <code>
+                {local?.localIp || "127.0.0.1"}:{draft.hostPort}
+              </code>
+            </div>
+            <div>
+              <span>Host name</span>
+              <code>{local?.hostname || "—"}</code>
+            </div>
+          </div>
+
+          <p className="settings-hint">
+            <Info size={14} />
+            Windows Firewall may ask for access the first time you start hosting. Allow
+            private networks only.
+          </p>
+        </section>
+
+        <section className="card settings-card">
+          <div className="settings-card-head">
+            <div className="settings-icon">
+              <SlidersHorizontal size={19} />
+            </div>
+            <div>
+              <h2>Display &amp; streaming</h2>
+              <p>Defaults for outgoing captures and new viewer sessions.</p>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Shared display</strong>
+              <span>The monitor captured for remote viewers.</span>
+            </div>
+            <select
+              className="select-input"
+              value={draft.monitorIndex}
+              disabled={running}
+              onChange={(event) => update("monitorIndex", Number(event.target.value))}
+            >
+              {monitors.length === 0 && <option value={0}>Primary display</option>}
+              {monitors.map((monitor) => (
+                <option key={monitor.index} value={monitor.index}>
+                  Display {monitor.index + 1}
+                  {monitor.primary ? " · Primary" : ""} ({monitor.width}×{monitor.height})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Default viewer quality</strong>
+              <span>Applied when you start a new outgoing connection.</span>
+            </div>
+            <select
+              className="select-input"
+              value={presetId(draft.viewerPreset)}
+              onChange={(event) => update("viewerPreset", event.target.value as PresetId)}
+            >
+              {Object.entries(PRESETS).map(([id, item]) => (
+                <option key={id} value={id}>
+                  {item.label} — {item.hint}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="stream-note">
+            <Monitor size={16} />
+            <span>
+              Hosts use Windows Graphics Capture and encode JPEG frames on the capture
+              thread. Viewers can change quality during a session from the session
+              toolbar.
+            </span>
+          </div>
+        </section>
+
+        <section className="card settings-card saved-card">
+          <div className="settings-card-head">
+            <div className="settings-icon">
+              <KeyRound size={19} />
+            </div>
+            <div>
+              <h2>Saved machines</h2>
+              <p>Remote passwords saved for this Windows user, encrypted with DPAPI.</p>
+            </div>
+          </div>
+
+          {savedDevices.length === 0 ? (
+            <div className="saved-empty">
+              <KeyRound size={22} />
+              <div>
+                <strong>No saved passwords</strong>
+                <span>
+                  Enable <b>Remember password</b> when connecting. Only the ciphertext is
+                  stored on disk.
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="saved-list">
+              {savedDevices.map((device) => (
+                <div className="saved-device-row" key={device.hostId}>
+                  <div className="saved-device-icon">
+                    <KeyRound size={17} />
+                  </div>
+                  <div className="saved-device-info">
+                    <strong>{device.label || "Saved machine"}</strong>
+                    <span>
+                      {formatId(device.hostId)} · {device.target}
+                    </span>
+                  </div>
+                  <span className="saved-device-date">
+                    {new Date(device.updatedAt).toLocaleDateString()}
+                  </span>
+                  <button
+                    className="button danger small"
+                    onClick={() => void onForgetPassword(device.hostId)}
+                  >
+                    <Trash2 size={14} /> Forget
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <p className="settings-hint">
+            <LockKeyhole size={14} />
+            Saved passwords can only be decrypted by this Windows user on this machine. They
+            are not synced or uploaded. Forgetting one removes it immediately.
+          </p>
+        </section>
+
+        <section className="card settings-card about-card">
+          <div className="settings-card-head">
+            <div className="settings-icon">
+              <Server size={19} />
+            </div>
+            <div>
+              <h2>About Rottman Desk</h2>
+              <p>A RustDesk-inspired recreation built on Tauri 2.</p>
+            </div>
+          </div>
+
+          <div className="about-grid">
+            <div>
+              <span>Version</span>
+              <strong>v{local?.version || "0.1.0"}</strong>
+            </div>
+            <div>
+              <span>Protocol</span>
+              <strong>Rottman Desk v3</strong>
+            </div>
+            <div>
+              <span>Platform</span>
+              <strong>Windows host MVP</strong>
+            </div>
+            <div>
+              <span>License</span>
+              <strong>AGPL-3.0</strong>
+            </div>
+          </div>
+
+          <div className="warning-box">
+            <TriangleAlert size={17} />
+            <div>
+              <strong>LAN and self-hosted relay</strong>
+              <span>
+                Use your local network or a relay you run yourself. There is no hosted
+                service, NAT traversal/hole punching, file transfer, audio, or clipboard
+                sync. UAC secure desktop is not captured.
+              </span>
+            </div>
+          </div>
+
+          <div className="about-links">
+            <span>
+              <Check size={14} /> No account
+            </span>
+            <span>
+              <Check size={14} /> No telemetry
+            </span>
+            <span>
+              <Check size={14} /> Self-hosted relay
+            </span>
+            <button
+              className="text-button"
+              onClick={async () => {
+                if (await copyText("Rottman Desk v" + (local?.version || "0.1.0"))) {
+                  notify("Version copied", "success");
+                }
+              }}
+            >
+              <Copy size={14} /> Copy version
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <footer className="settings-footer">
+        <span>
+          <LockKeyhole size={13} /> Settings are stored locally for your Windows user.
+        </span>
+        <button className="button primary" onClick={() => void save()} disabled={!dirty || saving}>
+          <Save size={16} />
+          Save changes
+        </button>
+      </footer>
+
+      <ConfirmDialog
+        open={confirmPassword}
+        title="Generate a new password?"
+        description="The current password will stop working for new sessions. You can still edit the generated password before saving."
+        confirmLabel="Generate"
+        onCancel={() => setConfirmPassword(false)}
+        onConfirm={async () => {
+          setConfirmPassword(false);
+          await onRegeneratePassword();
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmId}
+        title="Generate a new device ID?"
+        description="Nearby viewers will need to scan again or use your IP address. Existing sessions are not affected. Stop hosting before changing the ID."
+        confirmLabel="Generate ID"
+        danger
+        onCancel={() => setConfirmId(false)}
+        onConfirm={async () => {
+          setConfirmId(false);
+          await onRegenerateId();
+        }}
+      />
+    </div>
+  );
+}

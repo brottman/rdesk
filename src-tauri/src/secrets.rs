@@ -1,0 +1,281 @@
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Manager};
+
+use crate::util;
+
+const STORE_FILE: &str = "saved_devices.json";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDevice {
+    pub host_id: String,
+    pub label: String,
+    pub target: String,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredDevice {
+    host_id: String,
+    label: String,
+    target: String,
+    updated_at: u64,
+    /// Base64-encoded Windows DPAPI ciphertext. Never plaintext.
+    secret: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Store {
+    #[serde(default)]
+    devices: Vec<StoredDevice>,
+}
+
+pub fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("Could not resolve the app config directory: {e}"))?;
+    Ok(dir.join(STORE_FILE))
+}
+
+pub fn list(app: &AppHandle) -> Result<Vec<SavedDevice>, String> {
+    list_at(&store_path(app)?)
+}
+
+pub fn save(
+    app: &AppHandle,
+    host_id: &str,
+    label: &str,
+    target: &str,
+    password: &str,
+) -> Result<Vec<SavedDevice>, String> {
+    save_at(&store_path(app)?, host_id, label, target, password)
+}
+
+pub fn get_password(app: &AppHandle, host_id: &str) -> Result<Option<String>, String> {
+    get_at(&store_path(app)?, host_id)
+}
+
+pub fn forget(app: &AppHandle, host_id: &str) -> Result<Vec<SavedDevice>, String> {
+    forget_at(&store_path(app)?, host_id)
+}
+
+fn list_at(path: &Path) -> Result<Vec<SavedDevice>, String> {
+    Ok(load_store(path).devices.iter().map(to_saved).collect())
+}
+
+fn save_at(
+    path: &Path,
+    host_id: &str,
+    label: &str,
+    target: &str,
+    password: &str,
+) -> Result<Vec<SavedDevice>, String> {
+    let host_id = host_id.trim();
+    if host_id.is_empty() || host_id.len() > 128 {
+        return Err("A saved password needs a valid remote device ID.".to_string());
+    }
+    if password.is_empty() || password.len() > 256 {
+        return Err("The password is empty or too long to save.".to_string());
+    }
+    let label = util::sanitize_label(label, 64);
+    let target = util::sanitize_target(target)
+        .ok_or_else(|| "The saved device address is not valid.".to_string())?;
+    let secret = protect(password)?;
+    let mut store = load_store(path);
+    store.devices.retain(|device| device.host_id != host_id);
+    store.devices.push(StoredDevice {
+        host_id: host_id.to_string(),
+        label,
+        target,
+        updated_at: util::now_ms(),
+        secret,
+    });
+    store
+        .devices
+        .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    write_store(path, &store)?;
+    Ok(store.devices.iter().map(to_saved).collect())
+}
+
+fn get_at(path: &Path, host_id: &str) -> Result<Option<String>, String> {
+    let Some(device) = load_store(path)
+        .devices
+        .into_iter()
+        .find(|device| device.host_id == host_id)
+    else {
+        return Ok(None);
+    };
+    let bytes = BASE64
+        .decode(device.secret.as_bytes())
+        .map_err(|e| format!("The saved password record is damaged: {e}"))?;
+    unprotect(&bytes).map(Some)
+}
+
+fn forget_at(path: &Path, host_id: &str) -> Result<Vec<SavedDevice>, String> {
+    let mut store = load_store(path);
+    store.devices.retain(|device| device.host_id != host_id);
+    write_store(path, &store)?;
+    Ok(store.devices.iter().map(to_saved).collect())
+}
+
+fn to_saved(device: &StoredDevice) -> SavedDevice {
+    SavedDevice {
+        host_id: device.host_id.clone(),
+        label: device.label.clone(),
+        target: device.target.clone(),
+        updated_at: device.updated_at,
+    }
+}
+
+fn load_store(path: &Path) -> Store {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Store::default();
+    };
+    match serde_json::from_str::<Store>(&raw) {
+        Ok(store) => store,
+        Err(_) => {
+            let backup = path.with_file_name(format!(
+                "saved_devices.corrupt.{}.json",
+                util::now_ms()
+            ));
+            let _ = fs::rename(path, &backup);
+            Store::default()
+        }
+    }
+}
+
+fn write_store(path: &Path, store: &Store) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(store)
+        .map_err(|e| format!("Could not serialize saved devices: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("Could not write {}: {e}", path.display()))
+}
+
+#[cfg(windows)]
+fn protect(plaintext: &str) -> Result<String, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let mut input = CRYPT_INTEGER_BLOB {
+        cbData: plaintext.len() as u32,
+        pbData: plaintext.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    let ok = unsafe {
+        CryptProtectData(
+            &mut input,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "Windows DPAPI could not encrypt the password: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
+    let encoded = BASE64.encode(bytes);
+    unsafe {
+        LocalFree(output.pbData as _);
+    }
+    Ok(encoded)
+}
+
+#[cfg(windows)]
+fn unprotect(ciphertext: &[u8]) -> Result<String, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let mut input = CRYPT_INTEGER_BLOB {
+        cbData: ciphertext.len() as u32,
+        pbData: ciphertext.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    let ok = unsafe {
+        CryptUnprotectData(
+            &mut input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "The saved password could not be decrypted for this Windows user: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
+    let result = String::from_utf8(bytes.to_vec())
+        .map_err(|_| "The saved password is not valid UTF-8".to_string());
+    unsafe {
+        LocalFree(output.pbData as _);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn protect(_plaintext: &str) -> Result<String, String> {
+    Err("Saving viewer passwords currently requires Windows DPAPI".to_string())
+}
+
+#[cfg(not(windows))]
+fn unprotect(_ciphertext: &[u8]) -> Result<String, String> {
+    Err("Reading saved viewer passwords currently requires Windows DPAPI".to_string())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dpapi_store_roundtrip_never_writes_plaintext() {
+        let dir = std::env::temp_dir().join(format!("rottmandesk-secrets-{}", util::random_hex(6)));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(STORE_FILE);
+
+        let devices = save_at(
+            &path,
+            "123456789",
+            "Lab PC",
+            "192.168.1.20:47100",
+            "s3cret-password",
+        )
+        .expect("save");
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].host_id, "123456789");
+
+        let raw = fs::read_to_string(&path).expect("store");
+        assert!(!raw.contains("s3cret-password"));
+        assert!(raw.contains("\"secret\""));
+
+        assert_eq!(
+            get_at(&path, "123456789").expect("get").as_deref(),
+            Some("s3cret-password")
+        );
+        assert!(forget_at(&path, "123456789").expect("forget").is_empty());
+        assert_eq!(get_at(&path, "123456789").expect("missing"), None);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+}

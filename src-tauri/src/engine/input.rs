@@ -1,0 +1,423 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::engine::capture::Monitor;
+use crate::engine::protocol::{ClientMsg, Mods, MouseButton};
+
+#[derive(Debug, Clone, Copy)]
+enum KeyAction {
+    Virtual(u16),
+    Unicode(u16),
+}
+
+pub struct InputState {
+    monitor: Monitor,
+    pressed_keys: HashMap<String, KeyAction>,
+    pressed_buttons: HashSet<MouseButton>,
+}
+
+impl InputState {
+    pub fn new(monitor: Monitor) -> Self {
+        Self {
+            monitor,
+            pressed_keys: HashMap::new(),
+            pressed_buttons: HashSet::new(),
+        }
+    }
+
+    pub fn apply(&mut self, msg: &ClientMsg) -> Result<(), String> {
+        match msg {
+            ClientMsg::Pointer { x, y } => self.move_abs(*x, *y),
+            ClientMsg::Button {
+                button,
+                down,
+                x,
+                y,
+            } => {
+                self.move_abs(*x, *y)?;
+                self.send_button(*button, *down)
+            }
+            ClientMsg::Wheel { dx, dy } => self.send_wheel(*dx, *dy),
+            ClientMsg::Key {
+                code,
+                key,
+                down,
+                mods,
+                ..
+            } => self.send_key(code, key, *down, *mods),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn release_all(&mut self) {
+        let keys: Vec<(String, KeyAction)> = self.pressed_keys.drain().collect();
+        for (_, action) in keys {
+            let _ = send_key_action(action, true);
+        }
+        let buttons: Vec<MouseButton> = self.pressed_buttons.drain().collect();
+        for button in buttons {
+            let _ = self.send_button(button, false);
+        }
+    }
+
+    fn move_abs(&mut self, nx: f32, ny: f32) -> Result<(), String> {
+        let nx = nx.clamp(0.0, 1.0) as f64;
+        let ny = ny.clamp(0.0, 1.0) as f64;
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                SM_YVIRTUALSCREEN,
+            };
+            let (vx, vy, vw, vh) = unsafe {
+                (
+                    GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+                )
+            };
+            let px = self.monitor.x as f64 + nx * (self.monitor.width.saturating_sub(1)) as f64;
+            let py = self.monitor.y as f64 + ny * (self.monitor.height.saturating_sub(1)) as f64;
+            let ax = (((px - vx as f64) * 65535.0) / (vw - 1).max(1) as f64).round() as i32;
+            let ay = (((py - vy as f64) * 65535.0) / (vh - 1).max(1) as f64).round() as i32;
+            send_mouse(flags::MOVE | flags::ABSOLUTE | flags::VIRTUALDESK, ax, ay, 0)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (nx, ny);
+            Ok(())
+        }
+    }
+
+    fn send_button(&mut self, button: MouseButton, down: bool) -> Result<(), String> {
+        if down {
+            self.pressed_buttons.insert(button);
+        } else {
+            self.pressed_buttons.remove(&button);
+        }
+        #[cfg(windows)]
+        {
+            let flag = match (button, down) {
+                (MouseButton::Left, true) => flags::LEFTDOWN,
+                (MouseButton::Left, false) => flags::LEFTUP,
+                (MouseButton::Right, true) => flags::RIGHTDOWN,
+                (MouseButton::Right, false) => flags::RIGHTUP,
+                (MouseButton::Middle, true) => flags::MIDDLEDOWN,
+                (MouseButton::Middle, false) => flags::MIDDLEUP,
+                (MouseButton::Back, true) => flags::XDOWN,
+                (MouseButton::Back, false) => flags::XUP,
+                (MouseButton::Forward, true) => flags::XDOWN,
+                (MouseButton::Forward, false) => flags::XUP,
+            };
+            let data = match button {
+                MouseButton::Back => 1,
+                MouseButton::Forward => 2,
+                _ => 0,
+            };
+            send_mouse(flag, 0, 0, data)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (button, down);
+            Ok(())
+        }
+    }
+
+    fn send_wheel(&mut self, dx: f32, dy: f32) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let vertical = (-dy).round() as i32;
+            if vertical != 0 {
+                send_mouse(flags::WHEEL, 0, 0, vertical as u32)?;
+            }
+            let horizontal = dx.round() as i32;
+            if horizontal != 0 {
+                send_mouse(flags::HWHEEL, 0, 0, horizontal as u32)?;
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (dx, dy);
+            Ok(())
+        }
+    }
+
+    fn send_key(
+        &mut self,
+        code: &str,
+        key: &str,
+        down: bool,
+        mods: Mods,
+    ) -> Result<(), String> {
+        if down {
+            let action = choose_key_action(code, key, mods);
+            if let Some(action) = action {
+                self.pressed_keys.insert(code.to_string(), action);
+                send_key_action(action, false)?;
+            }
+            Ok(())
+        } else {
+            let action = self
+                .pressed_keys
+                .remove(code)
+                .or_else(|| choose_key_action(code, key, mods));
+            if let Some(action) = action {
+                send_key_action(action, true)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn choose_key_action(code: &str, key: &str, mods: Mods) -> Option<KeyAction> {
+    if let Some(vk) = vk_for_code(code) {
+        // Modifier and control keys always use virtual keys. Printable text without
+        // Ctrl/Alt/Meta uses Unicode so the viewer's layout types the expected character.
+        if vk_is_modifier(vk) {
+            return Some(KeyAction::Virtual(vk));
+        }
+        if !mods.ctrl && !mods.alt && !mods.meta {
+            if let Some(unit) = single_utf16_unit(key) {
+                if !key.chars().all(|c| c.is_control()) && key != "\r" && key != "\n" {
+                    return Some(KeyAction::Unicode(unit));
+                }
+            }
+        }
+        return Some(KeyAction::Virtual(vk));
+    }
+    single_utf16_unit(key).map(KeyAction::Unicode)
+}
+
+fn single_utf16_unit(key: &str) -> Option<u16> {
+    let mut chars = key.chars();
+    let first = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    let value = first as u32;
+    if value <= 0xFFFF {
+        Some(value as u16)
+    } else {
+        None
+    }
+}
+
+fn vk_is_modifier(vk: u16) -> bool {
+    matches!(
+        vk,
+        0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5
+    )
+}
+
+fn vk_for_code(code: &str) -> Option<u16> {
+    let vk = match code {
+        "Escape" => 0x1B,
+        "Tab" => 0x09,
+        "CapsLock" => 0x14,
+        "Space" => 0x20,
+        "Backspace" => 0x08,
+        "Enter" | "NumpadEnter" => 0x0D,
+        "Insert" => 0x2D,
+        "Delete" => 0x2E,
+        "Home" => 0x24,
+        "End" => 0x23,
+        "PageUp" => 0x21,
+        "PageDown" => 0x22,
+        "ArrowLeft" => 0x25,
+        "ArrowUp" => 0x26,
+        "ArrowRight" => 0x27,
+        "ArrowDown" => 0x28,
+        "PrintScreen" => 0x2C,
+        "ScrollLock" => 0x91,
+        "Pause" => 0x13,
+        "NumLock" => 0x90,
+        "ShiftLeft" => 0xA0,
+        "ShiftRight" => 0xA1,
+        "ControlLeft" => 0xA2,
+        "ControlRight" => 0xA3,
+        "AltLeft" => 0xA4,
+        "AltRight" => 0xA5,
+        "MetaLeft" => 0x5B,
+        "MetaRight" => 0x5C,
+        "ContextMenu" => 0x5D,
+        "Semicolon" => 0xBA,
+        "Equal" => 0xBB,
+        "Comma" => 0xBC,
+        "Minus" => 0xBD,
+        "Period" => 0xBE,
+        "Slash" => 0xBF,
+        "Backquote" => 0xC0,
+        "BracketLeft" => 0xDB,
+        "Backslash" => 0xDC,
+        "BracketRight" => 0xDD,
+        "Quote" => 0xDE,
+        "IntlBackslash" => 0xE2,
+        "Numpad0" => 0x60,
+        "Numpad1" => 0x61,
+        "Numpad2" => 0x62,
+        "Numpad3" => 0x63,
+        "Numpad4" => 0x64,
+        "Numpad5" => 0x65,
+        "Numpad6" => 0x66,
+        "Numpad7" => 0x67,
+        "Numpad8" => 0x68,
+        "Numpad9" => 0x69,
+        "NumpadMultiply" => 0x6A,
+        "NumpadAdd" => 0x6B,
+        "NumpadSubtract" => 0x6D,
+        "NumpadDecimal" => 0x6E,
+        "NumpadDivide" => 0x6F,
+        other => {
+            if let Some(letter) = other.strip_prefix("Key").and_then(|s| s.chars().next()) {
+                if letter.is_ascii_uppercase() && other.len() == 4 {
+                    return Some(letter as u16);
+                }
+            }
+            if let Some(digit) = other.strip_prefix("Digit").and_then(|s| s.chars().next()) {
+                if digit.is_ascii_digit() && other.len() == 6 {
+                    return Some(0x30 + digit as u16 - '0' as u16);
+                }
+            }
+            if let Some(n) = other.strip_prefix('F').and_then(|s| s.parse::<u16>().ok()) {
+                if (1..=24).contains(&n) {
+                    return Some(0x70 + n - 1);
+                }
+            }
+            return None;
+        }
+    };
+    Some(vk)
+}
+
+#[cfg(windows)]
+mod flags {
+    pub const MOVE: u32 = windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE;
+    pub const ABSOLUTE: u32 =
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_ABSOLUTE;
+    pub const VIRTUALDESK: u32 =
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_VIRTUALDESK;
+    pub const LEFTDOWN: u32 =
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_LEFTDOWN;
+    pub const LEFTUP: u32 = windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_LEFTUP;
+    pub const RIGHTDOWN: u32 =
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_RIGHTDOWN;
+    pub const RIGHTUP: u32 = windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_RIGHTUP;
+    pub const MIDDLEDOWN: u32 =
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MIDDLEDOWN;
+    pub const MIDDLEUP: u32 =
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MIDDLEUP;
+    pub const XDOWN: u32 = windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_XDOWN;
+    pub const XUP: u32 = windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_XUP;
+    pub const WHEEL: u32 = windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_WHEEL;
+    pub const HWHEEL: u32 = windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_HWHEEL;
+}
+
+#[cfg(windows)]
+fn send_mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
+    };
+    unsafe {
+        let mut input: INPUT = std::mem::zeroed();
+        input.r#type = INPUT_MOUSE;
+        input.Anonymous = INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        };
+        let sent = SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+        if sent != 1 {
+            return Err(format!(
+                "SendInput (mouse) failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn send_mouse(_flags: u32, _dx: i32, _dy: i32, _data: u32) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(windows)]
+fn send_key_action(action: KeyAction, up: bool) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        KEYEVENTF_UNICODE,
+    };
+    unsafe {
+        let mut input: INPUT = std::mem::zeroed();
+        input.r#type = INPUT_KEYBOARD;
+        match action {
+            KeyAction::Virtual(vk) => {
+                input.Anonymous = INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        wScan: 0,
+                        dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                };
+            }
+            KeyAction::Unicode(unit) => {
+                input.Anonymous = INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: 0,
+                        wScan: unit,
+                        dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { 0 },
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                };
+            }
+        }
+        let sent = SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+        if sent != 1 {
+            return Err(format!(
+                "SendInput (keyboard) failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn send_key_action(_action: KeyAction, _up: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_common_codes() {
+        assert_eq!(vk_for_code("KeyA"), Some(0x41));
+        assert_eq!(vk_for_code("Digit7"), Some(0x37));
+        assert_eq!(vk_for_code("F12"), Some(0x7B));
+        assert_eq!(vk_for_code("ArrowLeft"), Some(0x25));
+        assert_eq!(vk_for_code("Numpad5"), Some(0x65));
+        assert_eq!(vk_for_code("UnknownKey"), None);
+    }
+
+    #[test]
+    fn printable_keys_prefer_unicode_without_modifiers() {
+        let action = choose_key_action("KeyA", "a", Mods::default()).unwrap();
+        assert!(matches!(action, KeyAction::Unicode(0x61)));
+        let action = choose_key_action("KeyA", "a", Mods { ctrl: true, ..Default::default() })
+            .unwrap();
+        assert!(matches!(action, KeyAction::Virtual(0x41)));
+        let action = choose_key_action("ShiftLeft", "Shift", Mods::default()).unwrap();
+        assert!(matches!(action, KeyAction::Virtual(0xA0)));
+    }
+}

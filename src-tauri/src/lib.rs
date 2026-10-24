@@ -1,0 +1,48 @@
+mod commands;
+mod config;
+mod engine;
+mod secrets;
+mod state;
+mod util;
+
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // tokio-tungstenite enables rustls without selecting a crypto provider.
+    // Install one before any relay (`wss://`) connection is attempted.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    #[cfg(windows)]
+    engine::capture::enable_dpi_awareness();
+
+    tauri::Builder::default()
+        .setup(|app| {
+            let state = state::AppState::new(app.handle()).map_err(std::io::Error::other)?;
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_config,
+            commands::save_config,
+            commands::get_local_info,
+            commands::list_monitors,
+            commands::start_host,
+            commands::stop_host,
+            commands::get_host_status,
+            commands::set_host_input_enabled,
+            commands::regenerate_password,
+            commands::regenerate_id,
+            commands::discover_peers,
+            commands::contact_peer,
+            commands::connect_peer,
+            commands::disconnect_peer,
+            commands::respond_connection_request,
+            commands::list_saved_devices,
+            commands::save_device_password,
+            commands::get_saved_password,
+            commands::forget_device_password,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running RottmanDesk");
+}

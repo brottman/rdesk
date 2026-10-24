@@ -1,0 +1,151 @@
+export interface AppConfig {
+  id: string;
+  password: string;
+  hostPort: number;
+  discoveryPort: number;
+  monitorIndex: number;
+  allowInput: boolean;
+  autoStart: boolean;
+  viewerPreset: string;
+  relayUrl: string;
+  relaySecret: string;
+}
+
+export interface Monitor {
+  index: number;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
+export interface HostStatus {
+  running: boolean;
+  port: number;
+  connected: boolean;
+  peer: string | null;
+  fps: number;
+  kbps: number;
+  width: number;
+  height: number;
+  monitor: string;
+  allowInput: boolean;
+  relay: boolean;
+}
+
+export interface Peer {
+  id: string;
+  hostname: string;
+  ip: string;
+  port: number;
+  version: string;
+}
+
+export interface LocalInfo {
+  localIp: string;
+  hostname: string;
+  version: string;
+}
+
+export type PresetId = "speed" | "balanced" | "quality";
+export type AuthMode = "approval" | "password";
+
+export interface ConnectInfo {
+  wsUrl: string;
+  hostId: string;
+  authMode: AuthMode;
+  hostname: string;
+  width: number;
+  height: number;
+  monitor: string;
+  sessionId: string;
+  peerAddr: string;
+  inputEnabled: boolean;
+  preset: PresetId;
+}
+
+export interface SavedDevice {
+  hostId: string;
+  label: string;
+  target: string;
+  updatedAt: number;
+}
+
+export interface ContactInfo {
+  hostId: string;
+  hostname: string;
+  address: string;
+  port: number;
+}
+
+export interface ApprovalWaiting {
+  code: string;
+  peer: string;
+  address: string;
+}
+
+export interface ConnectionRequest {
+  requestId: string;
+  peer: string;
+  name: string;
+  code: string;
+}
+
+export interface ViewerClosed {
+  reason: string;
+}
+
+export const PRESETS: Record<
+  PresetId,
+  { label: string; short: string; fps: number; quality: number; maxWidth: number; hint: string }
+> = {
+  speed: {
+    label: "Speed",
+    short: "Speed",
+    fps: 15,
+    quality: 45,
+    maxWidth: 1280,
+    hint: "Lower bandwidth · 15 fps",
+  },
+  balanced: {
+    label: "Balanced",
+    short: "Balanced",
+    fps: 20,
+    quality: 62,
+    maxWidth: 1600,
+    hint: "Recommended for LAN · 20 fps",
+  },
+  quality: {
+    label: "Quality",
+    short: "Quality",
+    fps: 30,
+    quality: 80,
+    maxWidth: 1920,
+    hint: "Sharper image · 30 fps",
+  },
+};
+
+export function presetId(value: string): PresetId {
+  return value === "speed" || value === "quality" ? value : "balanced";
+}
+
+export function formatId(id: string): string {
+  const compact = id.replace(/\D/g, "");
+  if (compact.length === 9) {
+    return `${compact.slice(0, 3)} ${compact.slice(3, 6)} ${compact.slice(6, 9)}`;
+  }
+  return compact || id;
+}
+
+export function formatRate(kbps: number): string {
+  if (!Number.isFinite(kbps) || kbps <= 0) return "0 Mbps";
+  const mbps = kbps / 1000;
+  if (mbps < 1) return `${Math.round(kbps)} Kbps`;
+  return `${mbps.toFixed(mbps >= 10 ? 0 : 1)} Mbps`;
+}
+
+export function formatResolution(width: number, height: number): string {
+  return width > 0 && height > 0 ? `${width} × ${height}` : "—";
+}

@@ -1,0 +1,143 @@
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+use crate::config::{self, Config};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostStatus {
+    pub running: bool,
+    pub port: u16,
+    pub connected: bool,
+    pub peer: Option<String>,
+    pub fps: f32,
+    pub kbps: f32,
+    pub width: u32,
+    pub height: u32,
+    pub monitor: String,
+    pub allow_input: bool,
+    pub relay: bool,
+}
+
+impl HostStatus {
+    fn initial(config: &Config) -> Self {
+        Self {
+            running: false,
+            port: config.host_port,
+            connected: false,
+            peer: None,
+            fps: 0.0,
+            kbps: 0.0,
+            width: 0,
+            height: 0,
+            monitor: "Display 1".to_string(),
+            allow_input: config.allow_input,
+            relay: false,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerClosed {
+    pub reason: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionRequestEvent {
+    pub request_id: String,
+    pub peer: String,
+    pub name: String,
+    pub code: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalWaiting {
+    pub code: String,
+    pub peer: String,
+    pub address: String,
+}
+
+pub struct PendingRequest {
+    pub id: String,
+    pub sender: oneshot::Sender<bool>,
+}
+
+pub struct HostRuntime {
+    pub id: u64,
+    pub cancel: CancellationToken,
+    pub input_enabled: Arc<AtomicBool>,
+}
+
+pub struct ViewerRuntime {
+    pub id: u64,
+    pub cancel: CancellationToken,
+}
+
+pub struct AppState {
+    pub config: Mutex<Config>,
+    pub host: Mutex<Option<HostRuntime>>,
+    pub viewer: Mutex<Option<ViewerRuntime>>,
+    pub pending_request: Mutex<Option<PendingRequest>>,
+    pub host_status: Mutex<HostStatus>,
+    runtime_seq: AtomicU64,
+}
+
+impl AppState {
+    pub fn new(app: &AppHandle) -> Result<Self, String> {
+        let config = config::load(app)?;
+        let status = HostStatus::initial(&config);
+        Ok(Self {
+            config: Mutex::new(config),
+            host: Mutex::new(None),
+            viewer: Mutex::new(None),
+            pending_request: Mutex::new(None),
+            host_status: Mutex::new(status),
+            runtime_seq: AtomicU64::new(1),
+        })
+    }
+
+    pub fn config(&self) -> Config {
+        self.config.lock().expect("config lock poisoned").clone()
+    }
+
+    pub fn save_config(&self, app: &AppHandle, config: &Config) -> Result<(), String> {
+        config::save(app, config)?;
+        *self.config.lock().expect("config lock poisoned") = config.clone();
+        Ok(())
+    }
+
+    pub fn next_runtime_id(&self) -> u64 {
+        self.runtime_seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+}
+
+pub fn update_host_status(app: &AppHandle, update: impl FnOnce(&mut HostStatus)) {
+    let state = app.state::<AppState>();
+    let status = {
+        let mut guard = state.host_status.lock().expect("host status lock poisoned");
+        update(&mut guard);
+        guard.clone()
+    };
+    let _ = app.emit("host-status", status);
+}
+
+pub fn emit_host_error(app: &AppHandle, message: impl Into<String>) {
+    let _ = app.emit("host-error", message.into());
+}
+
+pub fn emit_viewer_closed(app: &AppHandle, reason: impl Into<String>) {
+    let _ = app.emit(
+        "viewer-closed",
+        ViewerClosed {
+            reason: reason.into(),
+        },
+    );
+}

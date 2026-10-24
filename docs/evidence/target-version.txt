@@ -1,0 +1,33 @@
+RustDesk target evidence
+=======================
+
+REA version: 6.7.0
+Target: RustDesk 1.5.0+68 (Purslane Tech Pte. Ltd.)
+Installed at: C:\Program Files\RustDesk
+Analysis date: 2026-10-22
+
+Files:
+  RustDesk.exe
+    bytes: 369520
+    sha256: 7f6d1e09e5a9924f567962aa57a6b126b409bed4775d98074c727420438768dc
+    format: PE32+ (x86_64)
+  librustdesk.dll
+    bytes: 40680304
+    sha256: da4889603c26c6c29fdaa4bb3aec857f9e714e9e795a2c031184bff78fe7c597
+    format: PE x86_64
+  flutter_windows.dll
+    bytes: 18058096
+  data/flutter_assets/... (Flutter application assets)
+
+REA evidence:
+  analyze: ev_93c8dd91403f2bb46d4e8bb2323591118cd7d16a7cea260eecb5a80cb0fd3706
+  inspect-rust-binary: ev_f9d23909079a3c68917a227b854b7efa8e23500bb43dc4f3bc9b814e47b27584
+  inspect-pe-resources: ev_ed1a2e6dfef31cbe72e92d1c3f0c843d3a33e3e0724eac022ffe2a09af88ef2c
+
+Observed limitations:
+  - No .dep-v0 Cargo-auditable section in librustdesk.dll.
+  - REA's JavaScript analyzer found only Flutter manifest/shim assets; no Electron IPC.
+  - REA Flutter support in 6.7.0 is APK-oriented; Windows Dart AOT was not recovered.
+  - Deep native analysis requires Ghidra/IDA/Hopper and was not performed.
+  - UI measurements were corroborated against rustdesk/rustdesk commit
+    828d1101afd2e656eb1c1d18511009bdf5336238 (read-only reference).

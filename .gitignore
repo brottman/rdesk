@@ -1,0 +1,10 @@
+node_modules
+dist
+dist-ssr
+src-tauri/target
+src-tauri/gen
+relay/target
+*.local
+.DS_Store
+Thumbs.db
+*.log

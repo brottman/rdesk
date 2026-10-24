@@ -1,0 +1,75 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AppConfig,
+  AuthMode,
+  ConnectInfo,
+  ContactInfo,
+  HostStatus,
+  LocalInfo,
+  Monitor,
+  Peer,
+  PresetId,
+  SavedDevice,
+} from "./types";
+
+export const api = {
+  getConfig: () => invoke<AppConfig>("get_config"),
+  saveConfig: (config: AppConfig) => invoke<AppConfig>("save_config", { config }),
+  getLocalInfo: () => invoke<LocalInfo>("get_local_info"),
+  listMonitors: () => invoke<Monitor[]>("list_monitors"),
+  getHostStatus: () => invoke<HostStatus>("get_host_status"),
+  startHost: (monitorIndex: number, allowInput: boolean) =>
+    invoke<HostStatus>("start_host", { monitorIndex, allowInput }),
+  stopHost: () => invoke<void>("stop_host"),
+  setHostInputEnabled: (enabled: boolean) =>
+    invoke<AppConfig>("set_host_input_enabled", { enabled }),
+  regeneratePassword: () => invoke<AppConfig>("regenerate_password"),
+  regenerateId: () => invoke<AppConfig>("regenerate_id"),
+  discoverPeers: (timeoutMs = 2400) =>
+    invoke<Peer[]>("discover_peers", { timeoutMs }),
+  contactPeer: (target: string) =>
+    invoke<ContactInfo>("contact_peer", { target }),
+  connectPeer: (
+    target: string,
+    address: string,
+    mode: AuthMode,
+    password: string,
+    preset: PresetId,
+  ) =>
+    invoke<ConnectInfo>("connect_peer", {
+      target,
+      address,
+      mode,
+      password,
+      preset,
+    }),
+  disconnectPeer: () => invoke<void>("disconnect_peer"),
+  respondConnectionRequest: (requestId: string, accept: boolean) =>
+    invoke<void>("respond_connection_request", { requestId, accept }),
+  listSavedDevices: () => invoke<SavedDevice[]>("list_saved_devices"),
+  saveDevicePassword: (
+    hostId: string,
+    label: string,
+    target: string,
+    password: string,
+  ) =>
+    invoke<SavedDevice[]>("save_device_password", {
+      hostId,
+      label,
+      target,
+      password,
+    }),
+  getSavedPassword: (hostId: string) =>
+    invoke<string | null>("get_saved_password", { hostId }),
+  forgetDevicePassword: (hostId: string) =>
+    invoke<SavedDevice[]>("forget_device_password", { hostId }),
+};
+
+export function errorText(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === "object" && "message" in error) {
+    return String((error as { message: unknown }).message);
+  }
+  return String(error);
+}

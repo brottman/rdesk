@@ -1,0 +1,112 @@
+import {
+  BookUser,
+  CircleHelp,
+  Folder,
+  Monitor,
+  Settings,
+  Wifi,
+} from "lucide-react";
+import { Logo } from "./Logo";
+
+export type NavPage = "home" | "settings";
+export type NavItem = "remote" | "files" | "address" | "settings";
+
+const ITEMS: { id: NavItem; label: string; icon: typeof Monitor; page?: NavPage }[] = [
+  { id: "remote", label: "Remote Control", icon: Monitor, page: "home" },
+  { id: "files", label: "File Transfer", icon: Folder },
+  { id: "address", label: "Address Book", icon: BookUser },
+  { id: "settings", label: "Settings", icon: Settings, page: "settings" },
+];
+
+export function Sidebar({
+  page,
+  running,
+  connected,
+  peer,
+  relay,
+  relayConfigured,
+  version,
+  onNavigate,
+  onSoon,
+}: {
+  page: NavPage;
+  running: boolean;
+  connected: boolean;
+  peer: string | null;
+  relay: boolean;
+  relayConfigured: boolean;
+  version: string;
+  onNavigate: (page: NavPage) => void;
+  onSoon: (feature: string) => void;
+}) {
+  return (
+    <aside className="sidebar">
+      <div className="brand">
+        <Logo size={36} />
+        <div className="brand-text">
+          <span className="brand-name">Rottman Desk</span>
+          <span className="brand-sub">Remote Desktop</span>
+        </div>
+      </div>
+
+      <nav className="nav" aria-label="Main navigation">
+        <div className="nav-label">Workspace</div>
+        {ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active =
+            (item.id === "remote" && page === "home") ||
+            (item.id === "settings" && page === "settings");
+          return (
+            <button
+              key={item.id}
+              className={`nav-item ${active ? "active" : ""}`}
+              onClick={() => {
+                if (item.page) onNavigate(item.page);
+                else onSoon(item.label);
+              }}
+              aria-current={active ? "page" : undefined}
+            >
+              <Icon size={19} strokeWidth={active ? 2.2 : 1.8} />
+              <span>{item.label}</span>
+              {!item.page && <span className="soon">Soon</span>}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="sidebar-spacer" />
+
+      <button className="help-link" onClick={() => onSoon("Help")}>
+        <CircleHelp size={17} />
+        <span>Help &amp; connection guide</span>
+      </button>
+
+      <div className={`host-card ${connected ? "in-session" : ""}`}>
+        <div className="host-card-head">
+          <span className={`status-dot ${connected ? "session" : running ? "online" : "offline"}`} />
+          <span>
+            {connected ? "Session active" : running ? "Host online" : "Host offline"}
+          </span>
+          <Wifi size={15} className="host-wifi" />
+        </div>
+        <p>
+          {connected
+            ? `${peer || "A viewer"} is connected to this device.`
+            : running
+              ? `Listening for encrypted ${relayConfigured ? "LAN and relay" : "LAN"} sessions.`
+              : "Start remote control to accept connections."}
+        </p>
+        <div className="host-card-foot">
+          <span>
+            {relayConfigured
+              ? relay
+                ? "LAN + relay"
+                : "LAN · relay offline"
+              : "LAN only"}
+          </span>
+          <span>v{version}</span>
+        </div>
+      </div>
+    </aside>
+  );
+}

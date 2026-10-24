@@ -1,0 +1,512 @@
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use tauri::{AppHandle, Manager, State};
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+
+use crate::config::{Config, APP_VERSION};
+use crate::engine::capture;
+use crate::engine::client;
+use crate::engine::discovery;
+use crate::engine::host;
+use crate::engine::protocol::CaptureSettings;
+use crate::engine::relay::RelayConfig;
+use crate::secrets::{self, SavedDevice};
+use crate::state::{
+    emit_viewer_closed, update_host_status, AppState, HostRuntime, HostStatus, ViewerRuntime,
+};
+use crate::util;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalInfo {
+    pub local_ip: String,
+    pub hostname: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectInfo {
+    pub ws_url: String,
+    pub host_id: String,
+    pub auth_mode: String,
+    pub hostname: String,
+    pub width: u32,
+    pub height: u32,
+    pub monitor: String,
+    pub session_id: String,
+    pub peer_addr: String,
+    pub input_enabled: bool,
+    pub preset: String,
+}
+
+#[tauri::command]
+pub fn get_config(state: State<'_, AppState>) -> Config {
+    state.config()
+}
+
+fn relay_config(config: &Config) -> Result<Option<RelayConfig>, String> {
+    if config.relay_url.trim().is_empty() {
+        return Ok(None);
+    }
+    RelayConfig::from_settings(&config.relay_url, &config.relay_secret)
+        .map(Some)
+        .ok_or_else(|| {
+            "The relay server address is not valid. Open Settings and check it.".to_string()
+        })
+}
+
+#[tauri::command]
+pub fn get_local_info() -> LocalInfo {
+    LocalInfo {
+        local_ip: util::local_ip(),
+        hostname: util::hostname(),
+        version: APP_VERSION.to_string(),
+    }
+}
+
+#[tauri::command]
+pub fn list_monitors() -> Result<Vec<capture::Monitor>, String> {
+    capture::list_monitors()
+}
+
+#[tauri::command]
+pub async fn save_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: Config,
+) -> Result<Config, String> {
+    let next = config.validate_for_save()?;
+    let current = state.config();
+    let host_running = state
+        .host
+        .lock()
+        .expect("host lock poisoned")
+        .is_some();
+
+    if host_running
+        && (next.password != current.password
+            || next.host_port != current.host_port
+            || next.discovery_port != current.discovery_port
+            || next.monitor_index != current.monitor_index
+            || next.relay_url != current.relay_url
+            || next.relay_secret != current.relay_secret)
+    {
+        return Err(
+            "Stop remote control before changing the password, port, display, or relay settings."
+                .to_string(),
+        );
+    }
+
+    state.save_config(&app, &next)?;
+
+    if let Some(host) = state.host.lock().expect("host lock poisoned").as_ref() {
+        host.input_enabled
+            .store(next.allow_input, Ordering::Relaxed);
+    }
+    update_host_status(&app, |status| {
+        status.port = next.host_port;
+        status.allow_input = next.allow_input;
+    });
+    Ok(next)
+}
+
+#[tauri::command]
+pub async fn start_host(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    monitor_index: usize,
+    allow_input: bool,
+) -> Result<HostStatus, String> {
+    if state.host.lock().expect("host lock poisoned").is_some() {
+        return Ok(state
+            .host_status
+            .lock()
+            .expect("host status lock poisoned")
+            .clone());
+    }
+
+    let mut config = state.config();
+    config.monitor_index = monitor_index;
+    config.allow_input = allow_input;
+    let config = config.validate()?;
+    let relay_cfg = relay_config(&config)?;
+    let monitors = capture::list_monitors()?;
+    let monitor = monitors
+        .iter()
+        .find(|monitor| monitor.index == config.monitor_index)
+        .or_else(|| monitors.iter().find(|monitor| monitor.primary))
+        .or_else(|| monitors.first())
+        .cloned()
+        .ok_or_else(|| "No display is available for screen sharing".to_string())?;
+
+    let listener = TcpListener::bind(("0.0.0.0", config.host_port))
+        .await
+        .map_err(|e| {
+            format!(
+                "Could not listen on port {}: {e}. Choose another port in Settings.",
+                config.host_port
+            )
+        })?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Could not read the listening address: {e}"))?
+        .port();
+
+    let input_enabled = Arc::new(AtomicBool::new(config.allow_input));
+    let cancel = CancellationToken::new();
+    let runtime_id = state.next_runtime_id();
+    {
+        let mut host_slot = state.host.lock().expect("host lock poisoned");
+        if host_slot.is_some() {
+            return Ok(state
+                .host_status
+                .lock()
+                .expect("host status lock poisoned")
+                .clone());
+        }
+        *host_slot = Some(HostRuntime {
+            id: runtime_id,
+            cancel: cancel.clone(),
+            input_enabled: input_enabled.clone(),
+        });
+    }
+
+    let mut saved = config.clone();
+    saved.auto_start = true;
+    if let Err(err) = state.save_config(&app, &saved) {
+        state.host.lock().expect("host lock poisoned").take();
+        return Err(err);
+    }
+
+    let host_cfg = host::HostConfig {
+        id: config.id.clone(),
+        password: config.password.clone(),
+        hostname: util::hostname(),
+        port,
+        discovery_port: config.discovery_port,
+        monitor: monitor.clone(),
+        allow_input: input_enabled,
+        relay: relay_cfg,
+    };
+
+    update_host_status(&app, |status| {
+        status.running = true;
+        status.port = port;
+        status.connected = false;
+        status.peer = None;
+        status.fps = 0.0;
+        status.kbps = 0.0;
+        status.width = monitor.width;
+        status.height = monitor.height;
+        status.monitor = host::monitor_label(&monitor);
+        status.allow_input = config.allow_input;
+        status.relay = false;
+    });
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        host::run(app_handle.clone(), host_cfg, listener, cancel).await;
+        let state = app_handle.state::<AppState>();
+        let mut slot = state.host.lock().expect("host lock poisoned");
+        if slot.as_ref().is_some_and(|host| host.id == runtime_id) {
+            *slot = None;
+        }
+    });
+
+    Ok(state
+        .host_status
+        .lock()
+        .expect("host status lock poisoned")
+        .clone())
+}
+
+#[tauri::command]
+pub async fn stop_host(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let runtime = state.host.lock().expect("host lock poisoned").take();
+    if let Some(runtime) = runtime {
+        runtime.cancel.cancel();
+        if let Some(pending) = state
+            .pending_request
+            .lock()
+            .expect("pending request lock poisoned")
+            .take()
+        {
+            let _ = pending.sender.send(false);
+        }
+        // Give the listener and the WGC session a moment to release the port.
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    }
+    let mut config = state.config();
+    config.auto_start = false;
+    state.save_config(&app, &config)?;
+    update_host_status(&app, |status| {
+        status.running = false;
+        status.connected = false;
+        status.peer = None;
+        status.fps = 0.0;
+        status.kbps = 0.0;
+        status.relay = false;
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_host_status(state: State<'_, AppState>) -> HostStatus {
+    state
+        .host_status
+        .lock()
+        .expect("host status lock poisoned")
+        .clone()
+}
+
+#[tauri::command]
+pub async fn set_host_input_enabled(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<Config, String> {
+    let mut config = state.config();
+    config.allow_input = enabled;
+    state.save_config(&app, &config)?;
+    if let Some(host) = state.host.lock().expect("host lock poisoned").as_ref() {
+        host.input_enabled.store(enabled, Ordering::Relaxed);
+    }
+    update_host_status(&app, |status| {
+        status.allow_input = enabled;
+    });
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn regenerate_password(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Config, String> {
+    if state.host.lock().expect("host lock poisoned").is_some() {
+        return Err("Stop remote control before generating a new password.".to_string());
+    }
+    let mut config = state.config();
+    config.password = util::generate_password();
+    state.save_config(&app, &config)?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn regenerate_id(app: AppHandle, state: State<'_, AppState>) -> Result<Config, String> {
+    if state.host.lock().expect("host lock poisoned").is_some() {
+        return Err("Stop remote control before generating a new ID.".to_string());
+    }
+    let mut config = state.config();
+    config.id = util::generate_id();
+    state.save_config(&app, &config)?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn discover_peers(
+    state: State<'_, AppState>,
+    timeout_ms: u64,
+) -> Result<Vec<discovery::Peer>, String> {
+    let config = state.config();
+    discovery::discover(timeout_ms, config.discovery_port, Some(&config.id)).await
+}
+
+#[tauri::command]
+pub async fn contact_peer(
+    state: State<'_, AppState>,
+    target: String,
+) -> Result<client::ContactInfo, String> {
+    let config = state.config();
+    let relay_cfg = relay_config(&config)?;
+    client::contact(
+        &target,
+        config.discovery_port,
+        &config.id,
+        relay_cfg.as_ref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn connect_peer(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target: String,
+    address: String,
+    mode: String,
+    password: String,
+    preset: String,
+) -> Result<ConnectInfo, String> {
+    if state.viewer.lock().expect("viewer lock poisoned").is_some() {
+        return Err("A remote session is already open.".to_string());
+    }
+
+    let auth_mode = mode.parse::<client::AuthMode>()?;
+    let mut config = state.config();
+    let relay_cfg = relay_config(&config)?;
+    let settings = CaptureSettings::preset(&preset);
+    let connect_target = if address.trim().is_empty() {
+        target.as_str()
+    } else {
+        address.as_str()
+    };
+    let prepared = client::connect(
+        connect_target,
+        &password,
+        auth_mode,
+        config.discovery_port,
+        &config.id,
+        &app,
+        &util::hostname(),
+        relay_cfg.as_ref(),
+    )
+    .await?;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|e| format!("Could not open the local viewer stream: {e}"))?;
+    let ws_port = listener
+        .local_addr()
+        .map_err(|e| format!("Could not read the local viewer address: {e}"))?
+        .port();
+    let token = util::random_hex(24);
+    let ws_url = format!("ws://127.0.0.1:{ws_port}/?token={token}");
+    let cancel = CancellationToken::new();
+    let runtime_id = state.next_runtime_id();
+
+    {
+        let mut slot = state.viewer.lock().expect("viewer lock poisoned");
+        if slot.is_some() {
+            return Err("A remote session is already open.".to_string());
+        }
+        *slot = Some(ViewerRuntime {
+            id: runtime_id,
+            cancel: cancel.clone(),
+        });
+    }
+
+    config.viewer_preset = if matches!(preset.as_str(), "speed" | "balanced" | "quality") {
+        preset.clone()
+    } else {
+        "balanced".to_string()
+    };
+    let _ = state.save_config(&app, &config);
+
+    let hello = prepared.hello.clone();
+    let peer_addr = prepared.addr.to_string();
+    let result = ConnectInfo {
+        ws_url,
+        host_id: hello.host_id,
+        auth_mode: auth_mode.as_str().to_string(),
+        hostname: hello.hostname,
+        width: hello.width,
+        height: hello.height,
+        monitor: hello.monitor,
+        session_id: hello.session_id,
+        peer_addr,
+        input_enabled: hello.input_enabled,
+        preset: config.viewer_preset,
+    };
+
+    let app_handle = app.clone();
+    let local_hostname = util::hostname();
+    let connected_hostname = result.hostname.clone();
+    tauri::async_runtime::spawn(async move {
+        let outcome = client::run(
+            prepared,
+            listener,
+            token,
+            settings,
+            local_hostname,
+            cancel.clone(),
+        )
+        .await;
+        {
+            let state = app_handle.state::<AppState>();
+            let mut slot = state.viewer.lock().expect("viewer lock poisoned");
+            if slot.as_ref().is_some_and(|viewer| viewer.id == runtime_id) {
+                *slot = None;
+            }
+        }
+        let reason = match outcome {
+            Ok(()) => {
+                if cancel.is_cancelled() {
+                    "Disconnected".to_string()
+                } else {
+                    format!("Session with {connected_hostname} ended")
+                }
+            }
+            Err(err) => err,
+        };
+        emit_viewer_closed(&app_handle, reason);
+    });
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn disconnect_peer(state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(viewer) = state.viewer.lock().expect("viewer lock poisoned").take() {
+        viewer.cancel.cancel();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn respond_connection_request(
+    state: State<'_, AppState>,
+    request_id: String,
+    accept: bool,
+) -> Result<(), String> {
+    let pending = {
+        let mut slot = state
+            .pending_request
+            .lock()
+            .expect("pending request lock poisoned");
+        if slot.as_ref().is_some_and(|request| request.id == request_id) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    let Some(pending) = pending else {
+        return Err("That connection request is no longer active.".to_string());
+    };
+    pending
+        .sender
+        .send(accept)
+        .map_err(|_| "The requesting viewer disconnected.".to_string())
+}
+
+#[tauri::command]
+pub fn list_saved_devices(app: AppHandle) -> Result<Vec<SavedDevice>, String> {
+    secrets::list(&app)
+}
+
+#[tauri::command]
+pub fn save_device_password(
+    app: AppHandle,
+    host_id: String,
+    label: String,
+    target: String,
+    password: String,
+) -> Result<Vec<SavedDevice>, String> {
+    secrets::save(&app, &host_id, &label, &target, &password)
+}
+
+#[tauri::command]
+pub fn get_saved_password(app: AppHandle, host_id: String) -> Result<Option<String>, String> {
+    secrets::get_password(&app, &host_id)
+}
+
+#[tauri::command]
+pub fn forget_device_password(
+    app: AppHandle,
+    host_id: String,
+) -> Result<Vec<SavedDevice>, String> {
+    secrets::forget(&app, &host_id)
+}

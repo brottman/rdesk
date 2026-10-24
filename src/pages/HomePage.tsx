@@ -1,0 +1,804 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowRight,
+  Eye,
+  EyeOff,
+  Hash,
+  History,
+  KeyRound,
+  Loader2,
+  LockKeyhole,
+  Monitor,
+  MousePointer2,
+  Play,
+  Radar,
+  RefreshCw,
+  ShieldCheck,
+  Square,
+  Wifi,
+} from "lucide-react";
+import { CopyButton } from "../components/CopyButton";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { Switch } from "../components/Switch";
+import { api, errorText } from "../lib/api";
+import { readRecent, relativeTime, type RecentSession } from "../lib/recent";
+import {
+  PRESETS,
+  formatId,
+  presetId,
+  type AppConfig,
+  type HostStatus,
+  type LocalInfo,
+  type Monitor as MonitorInfo,
+  type ApprovalWaiting,
+  type AuthMode,
+  type ContactInfo,
+  type Peer,
+  type PresetId,
+  type SavedDevice,
+} from "../lib/types";
+import type { ToastKind } from "../components/Toast";
+
+interface HomePageProps {
+  config: AppConfig;
+  status: HostStatus | null;
+  local: LocalInfo | null;
+  monitors: MonitorInfo[];
+  onStartHost: () => Promise<boolean>;
+  onStopHost: () => Promise<boolean>;
+  onToggleAllowInput: (enabled: boolean) => Promise<boolean>;
+  onMonitorChange: (index: number) => Promise<boolean>;
+  onConnect: (
+    target: string,
+    password: string,
+    preset: PresetId,
+    address: string,
+    mode: AuthMode,
+  ) => Promise<boolean>;
+  approvalWaiting: ApprovalWaiting | null;
+  savedDevices: SavedDevice[];
+  onLoadSavedPassword: (hostId: string) => Promise<string | null>;
+  onRegeneratePassword: () => Promise<boolean>;
+  onOpenSettings: () => void;
+  notify: (message: string, kind?: ToastKind) => void;
+}
+
+export function HomePage({
+  config,
+  status,
+  local,
+  monitors,
+  onStartHost,
+  onStopHost,
+  onToggleAllowInput,
+  onMonitorChange,
+  onConnect,
+  approvalWaiting,
+  savedDevices,
+  onLoadSavedPassword,
+  onRegeneratePassword,
+  onOpenSettings,
+  notify,
+}: HomePageProps) {
+  const running = !!status?.running;
+  const connected = !!status?.connected;
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConnectPassword, setShowConnectPassword] = useState(false);
+  const [target, setTarget] = useState("");
+  const [password, setPassword] = useState("");
+  const [preset, setPreset] = useState<PresetId>(presetId(config.viewerPreset));
+  const [showRegen, setShowRegen] = useState(false);
+  const [hostBusy, setHostBusy] = useState(false);
+  const [contacting, setContacting] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [contact, setContact] = useState<(ContactInfo & { inputTarget: string }) | null>(
+    null,
+  );
+  const [authMode, setAuthMode] = useState<AuthMode>("approval");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"recent" | "nearby">("recent");
+  const [recent, setRecent] = useState<RecentSession[]>([]);
+  const [peers, setPeers] = useState<Peer[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [scanned, setScanned] = useState(false);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const scanningRef = useRef(false);
+  const contactSeq = useRef(0);
+
+  useEffect(() => {
+    setRecent(readRecent());
+  }, []);
+
+  useEffect(() => {
+    setPreset(presetId(config.viewerPreset));
+  }, [config.viewerPreset]);
+
+  const savedByHost = useMemo(
+    () => new Map(savedDevices.map((device) => [device.hostId, device])),
+    [savedDevices],
+  );
+
+  const displayName = useMemo(() => {
+    const monitor = monitors.find((item) => item.index === config.monitorIndex);
+    if (!monitor) return "Primary display";
+    return `Display ${monitor.index + 1}${monitor.primary ? " · Primary" : ""} — ${monitor.width}×${monitor.height}`;
+  }, [config.monitorIndex, monitors]);
+
+  const directAddress = `${local?.localIp || "127.0.0.1"}:${status?.port || config.hostPort}`;
+
+  async function withHostBusy(action: () => Promise<unknown>) {
+    if (hostBusy) return;
+    setHostBusy(true);
+    try {
+      await action();
+    } finally {
+      setHostBusy(false);
+    }
+  }
+
+  async function scan() {
+    if (scanningRef.current) return;
+    scanningRef.current = true;
+    setScanning(true);
+    setScanned(true);
+    try {
+      const found = await api.discoverPeers(2400);
+      setPeers(found);
+      if (found.length === 0) {
+        notify("No nearby devices answered. Ask the other device to start remote control.", "info");
+      }
+    } catch (error) {
+      notify(errorText(error), "error");
+    } finally {
+      scanningRef.current = false;
+      setScanning(false);
+    }
+  }
+
+  async function loadRememberedPassword(hostId: string, seq?: number) {
+    const saved = await onLoadSavedPassword(hostId);
+    if (saved === null) return;
+    if (seq !== undefined && seq !== contactSeq.current) return;
+    setPassword(saved);
+    notify("Saved password loaded", "success");
+  }
+
+  async function startContact(targetToUse: string, expectedHostId?: string) {
+    const cleanTarget = targetToUse.trim();
+    if (!cleanTarget) {
+      setFormError("Enter a remote ID or an IP address.");
+      return;
+    }
+    if (connecting) return;
+    const seq = ++contactSeq.current;
+    setFormError(null);
+    setContact(null);
+    setPassword("");
+    setContacting(true);
+    try {
+      const found = await api.contactPeer(cleanTarget);
+      if (seq !== contactSeq.current) return;
+      setContact({ ...found, inputTarget: cleanTarget });
+      setAuthMode("approval");
+      const hostId = found.hostId || expectedHostId || "";
+      if (hostId && savedByHost.has(hostId)) {
+        void loadRememberedPassword(hostId, seq);
+      }
+      window.setTimeout(() => passwordRef.current?.focus(), 60);
+    } catch (error) {
+      if (seq === contactSeq.current) setFormError(errorText(error));
+    } finally {
+      if (seq === contactSeq.current) setContacting(false);
+    }
+  }
+
+  function resetContact() {
+    contactSeq.current += 1;
+    setContact(null);
+    setPassword("");
+    setAuthMode("approval");
+    setFormError(null);
+    setContacting(false);
+    window.setTimeout(() => {
+      document.querySelector<HTMLInputElement>("#remote-target")?.focus();
+    }, 30);
+  }
+
+  function chooseNearby(peer: Peer) {
+    const next = `${peer.ip}:${peer.port}`;
+    setTarget(next);
+    void startContact(next, peer.id);
+  }
+
+  function chooseRecent(item: RecentSession) {
+    setTarget(item.target);
+    void startContact(item.target, item.hostId);
+  }
+
+  async function submitFlow(event: React.FormEvent) {
+    event.preventDefault();
+    if (!contact) {
+      void startContact(target);
+      return;
+    }
+    if (connecting) return;
+    if (authMode === "password" && !password) {
+      setFormError("Enter the password shown on the remote device.");
+      passwordRef.current?.focus();
+      return;
+    }
+    setFormError(null);
+    setConnecting(true);
+    try {
+      const ok = await onConnect(
+        contact.inputTarget,
+        authMode === "password" ? password : "",
+        preset,
+        contact.address,
+        authMode,
+      );
+      if (ok) setPassword("");
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  function switchToPassword() {
+    setAuthMode("password");
+    setFormError(null);
+    window.setTimeout(() => passwordRef.current?.focus(), 40);
+  }
+
+  function switchToApproval() {
+    setAuthMode("approval");
+    setFormError(null);
+  }
+
+  return (
+    <div className="page home-page">
+      <header className="page-header">
+        <div>
+          <div className="eyebrow-row">
+            <span className="eyebrow">Remote control</span>
+            <span className="mini-pill">
+              <Wifi size={13} /> LAN + relay
+            </span>
+          </div>
+          <h1>Your desktop, within reach.</h1>
+          <p className="page-sub">
+            Securely view and control another PC on your local network or through your
+            own relay. No account.
+          </p>
+        </div>
+        <div className={`security-pill ${running ? "active" : ""}`}>
+          <ShieldCheck size={17} />
+          <div>
+            <strong>{running ? "Encrypted and listening" : "Encrypted sessions"}</strong>
+            <span>X25519 approval · AES-256-GCM</span>
+          </div>
+        </div>
+      </header>
+
+      {connected && (
+        <div className="session-banner" role="status">
+          <span className="pulse-dot" />
+          <div className="session-banner-text">
+            <strong>Remote session in progress</strong>
+            <span>
+              {status?.peer} is connected
+              {status && status.width > 0 ? ` · ${status.width}×${status.height}` : ""}
+              {status ? ` · ${Math.round(status.fps)} fps` : ""}
+            </span>
+          </div>
+          <span className={`mini-pill ${status?.allowInput ? "control" : "view"}`}>
+            <MousePointer2 size={13} />
+            {status?.allowInput ? "Full control" : "View only"}
+          </span>
+          <button
+            className="button danger small"
+            onClick={() => void withHostBusy(onStopHost)}
+            disabled={hostBusy}
+          >
+            End session
+          </button>
+        </div>
+      )}
+
+      <div className="home-grid">
+        <section className="card device-card">
+          <div className="card-topline">
+            <span className="panel-kicker">This device</span>
+            <span className={`status-chip ${running ? "online" : ""}`}>
+              <span className="status-dot" />
+              {running ? (connected ? "In session" : "Online") : "Offline"}
+            </span>
+          </div>
+
+          <div className="id-section">
+            <div className="field-label">Your ID</div>
+            <div className="id-line">
+              <span className="id-value">{formatId(config.id)}</span>
+              <CopyButton
+                value={formatId(config.id)}
+                label="Copy ID"
+                onCopied={() => notify("ID copied", "success")}
+              />
+            </div>
+            <div className="direct-address">
+              <span>Direct address</span>
+              <code>{directAddress}</code>
+              <CopyButton
+                value={directAddress}
+                label="Copy address"
+                onCopied={() => notify("Address copied", "success")}
+              />
+            </div>
+            {config.relayUrl && (
+              <div className="direct-address">
+                <span>Relay</span>
+                <code>
+                  {running ? (status?.relay ? "connected" : "offline") : "idle"}
+                </code>
+              </div>
+            )}
+          </div>
+
+          <div className="divider" />
+
+          <div className="password-section">
+            <div className="field-label">Password</div>
+            <div className="password-line">
+              <code className="password-value">
+                {showPassword ? config.password : "••••••••••"}
+              </code>
+              <button
+                className="icon-button"
+                title={showPassword ? "Hide password" : "Show password"}
+                onClick={() => setShowPassword((value) => !value)}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+              <CopyButton
+                value={config.password}
+                label="Copy password"
+                onCopied={() => notify("Password copied", "success")}
+              />
+              <button
+                className="icon-button"
+                title={running ? "Stop hosting to change the password" : "Generate a new password"}
+                disabled={running}
+                onClick={() => setShowRegen(true)}
+              >
+                <RefreshCw size={16} />
+              </button>
+            </div>
+            <p className="hint">
+              {running
+                ? "Used only for password access. Viewers can otherwise request access and you accept on this device."
+                : "Optional fallback for password access. The normal flow is an on-device approval."}
+            </p>
+          </div>
+
+          <div className="divider" />
+
+          <div className="host-toggle">
+            <div className="host-toggle-text">
+              <span className={`status-dot ${running ? "online" : "offline"}`} />
+              <div>
+                <strong>{running ? "Ready for connections" : "Remote control is off"}</strong>
+                <span>
+                  {running
+                    ? `Listening on port ${status?.port ?? config.hostPort}${
+                        config.relayUrl
+                          ? status?.relay
+                            ? " · Relay connected"
+                            : " · Relay offline"
+                          : ""
+                      }`
+                    : "Start hosting to accept encrypted sessions on your LAN or relay."}
+                </span>
+              </div>
+            </div>
+            <button
+              className={`button ${running ? "secondary" : "primary"} small`}
+              onClick={() =>
+                void withHostBusy(async () => {
+                  if (running) await onStopHost();
+                  else await onStartHost();
+                })
+              }
+              disabled={hostBusy}
+            >
+              {hostBusy ? (
+                <Loader2 size={15} className="spin" />
+              ) : running ? (
+                <Square size={14} />
+              ) : (
+                <Play size={15} />
+              )}
+              {running ? "Stop" : "Start"}
+            </button>
+          </div>
+
+          <div className="device-options">
+            <div className="mini-field">
+              <label htmlFor="home-monitor">
+                <Monitor size={14} /> Shared display
+              </label>
+              <select
+                id="home-monitor"
+                value={config.monitorIndex}
+                disabled={running || monitors.length === 0}
+                onChange={(event) =>
+                  void withHostBusy(() => onMonitorChange(Number(event.target.value)))
+                }
+              >
+                {monitors.length === 0 && <option value={0}>Primary display</option>}
+                {monitors.map((monitor) => (
+                  <option key={monitor.index} value={monitor.index}>
+                    Display {monitor.index + 1}
+                    {monitor.primary ? " · Primary" : ""} ({monitor.width}×{monitor.height})
+                  </option>
+                ))}
+              </select>
+              <span className="mini-hint">{displayName}</span>
+            </div>
+
+            <div className="mini-toggle">
+              <div>
+                <label>Allow remote input</label>
+                <span>Mouse and keyboard control</span>
+              </div>
+              <Switch
+                checked={config.allowInput}
+                label="Allow remote input"
+                onChange={(value) => void withHostBusy(() => onToggleAllowInput(value))}
+              />
+            </div>
+          </div>
+
+          <div className="device-footer">
+            <LockKeyhole size={13} />
+            <span>Keys never leave this device in plaintext.</span>
+          </div>
+        </section>
+
+        <section className="card connect-card">
+          <div className="card-topline">
+            <span className="panel-kicker">New session</span>
+            <span className="protocol-chip">Protocol v3</span>
+          </div>
+
+          <h2>Connect to a remote device</h2>
+          <p className="connect-sub">
+            Enter a 9-digit Rottman Desk ID on your LAN or through the relay, or a direct{" "}
+            <code>IP:port</code> address.
+          </p>
+
+          <form className="connect-form" onSubmit={submitFlow}>
+            {!contact ? (
+              <>
+                <div className="form-field">
+                  <label htmlFor="remote-target">Remote ID or address</label>
+                  <div className="input-shell">
+                    <Hash size={17} />
+                    <input
+                      id="remote-target"
+                      value={target}
+                      disabled={contacting}
+                      onChange={(event) => {
+                        setTarget(event.target.value);
+                        setContact(null);
+                        setPassword("");
+                        setFormError(null);
+                      }}
+                      placeholder="123 456 789  or  203.0.113.20:47100"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </div>
+                </div>
+
+                {formError && <div className="form-error">{formError}</div>}
+
+                <div className="contact-actions">
+                  <span className="contact-hint">
+                    We contact the device first. Then request access, or use the
+                    password fallback.
+                  </span>
+                  <button
+                    type="submit"
+                    className="button primary connect-button"
+                    disabled={contacting || !target.trim()}
+                  >
+                    {contacting ? (
+                      <>
+                        <Loader2 size={17} className="spin" /> Contacting…
+                      </>
+                    ) : (
+                      <>
+                        Continue <ArrowRight size={17} />
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="contact-result">
+                  <div className="contact-icon">
+                    <Monitor size={19} />
+                  </div>
+                  <div className="contact-info">
+                    <strong>
+                      {contact.hostId ? contact.hostname : "Remote device"}
+                    </strong>
+                    <span>
+                      {contact.hostId
+                        ? `${formatId(contact.hostId)} · ${
+                            contact.address.startsWith("relay:") ? "via relay" : contact.address
+                          }`
+                        : contact.address}
+                    </span>
+                  </div>
+                  <span className="contact-online">
+                    <span className="status-dot online" /> Contacted
+                  </span>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={resetContact}
+                  >
+                    Change
+                  </button>
+                </div>
+
+                {authMode === "password" ? (
+                  <div className="form-field">
+                    <label htmlFor="remote-password">Password</label>
+                    <div className="input-shell">
+                      <LockKeyhole size={17} />
+                      <input
+                        id="remote-password"
+                        ref={passwordRef}
+                        type={showConnectPassword ? "text" : "password"}
+                        value={password}
+                        onChange={(event) => {
+                          setPassword(event.target.value);
+                          setFormError(null);
+                        }}
+                        placeholder="Password shown on the remote device"
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        className="input-action"
+                        onClick={() => setShowConnectPassword((value) => !value)}
+                        aria-label={showConnectPassword ? "Hide password" : "Show password"}
+                      >
+                        {showConnectPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="approval-hint">
+                    <ShieldCheck size={16} />
+                    <span>
+                      No password needed. The target machine will show an accept prompt
+                      with a matching verification code.
+                    </span>
+                  </div>
+                )}
+
+                {formError && <div className="form-error">{formError}</div>}
+
+                {authMode === "approval" && approvalWaiting && connecting && (
+                  <div className="approval-wait">
+                    <Loader2 size={18} className="spin" />
+                    <div>
+                      <strong>Waiting for {contact.hostname} to accept…</strong>
+                      <span>
+                        Compare code{" "}
+                        <code>
+                          {approvalWaiting.code.slice(0, 3)}{" "}
+                          {approvalWaiting.code.slice(3)}
+                        </code>{" "}
+                        with the target machine
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="connect-actions">
+                  <div className="quality-inline">
+                    <label htmlFor="home-quality">Quality</label>
+                    <select
+                      id="home-quality"
+                      value={preset}
+                      onChange={(event) => setPreset(event.target.value as PresetId)}
+                    >
+                      {Object.entries(PRESETS).map(([id, item]) => (
+                        <option key={id} value={id}>
+                          {item.label} · {item.fps} fps
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="submit"
+                    className="button primary connect-button"
+                    disabled={connecting || (authMode === "approval" && !!approvalWaiting)}
+                  >
+                    {connecting ? (
+                      <>
+                        <Loader2 size={17} className="spin" />{" "}
+                        {authMode === "approval" ? "Waiting…" : "Connecting…"}
+                      </>
+                    ) : authMode === "approval" ? (
+                      <>
+                        Request access <ArrowRight size={17} />
+                      </>
+                    ) : (
+                      <>
+                        Connect <ArrowRight size={17} />
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  className="auth-switch"
+                  disabled={connecting}
+                  onClick={authMode === "approval" ? switchToPassword : switchToApproval}
+                >
+                  {authMode === "approval"
+                    ? "Use the host password instead"
+                    : "Request access instead (no password)"}
+                </button>
+              </>
+            )}
+          </form>
+
+          <div className="peer-tabs">
+            <div className="tab-buttons" role="tablist" aria-label="Connection sources">
+              <button
+                role="tab"
+                aria-selected={tab === "recent"}
+                className={tab === "recent" ? "active" : ""}
+                onClick={() => setTab("recent")}
+              >
+                <History size={15} /> Recent
+              </button>
+              <button
+                role="tab"
+                aria-selected={tab === "nearby"}
+                className={tab === "nearby" ? "active" : ""}
+                onClick={() => {
+                  setTab("nearby");
+                  if (!scanned) void scan();
+                }}
+              >
+                <Radar size={15} /> Nearby
+              </button>
+            </div>
+            <button className="text-button" onClick={() => void scan()} disabled={scanning}>
+              {scanning ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+              {scanning ? "Scanning" : "Scan LAN"}
+            </button>
+          </div>
+
+          <div className="peer-list" role="tabpanel">
+            {tab === "recent" ? (
+              recent.length === 0 ? (
+                <div className="empty-state">
+                  <History size={24} />
+                  <strong>No recent sessions</strong>
+                  <span>Devices you connect to will appear here.</span>
+                </div>
+              ) : (
+                recent.map((item) => (
+                  <button
+                    key={`${item.target}-${item.at}`}
+                    className="peer-row"
+                    onClick={() => chooseRecent(item)}
+                  >
+                    <span className="peer-avatar">
+                      <Monitor size={18} />
+                    </span>
+                    <span className="peer-info">
+                      <strong>{item.label}</strong>
+                      <span>
+                        {item.target} · {relativeTime(item.at)}
+                      </span>
+                    </span>
+                    {item.hostId && savedByHost.has(item.hostId) && (
+                      <span className="saved-pill">
+                        <KeyRound size={11} /> Saved
+                      </span>
+                    )}
+                    <span className="peer-action">Use</span>
+                  </button>
+                ))
+              )
+            ) : peers.length === 0 ? (
+              <div className="empty-state">
+                <Radar size={24} />
+                <strong>{scanning ? "Looking for devices…" : "No devices found yet"}</strong>
+                <span>
+                  {scanning
+                    ? "Listening for encrypted announcements on your LAN."
+                    : "Scan the LAN, or connect with an IP address above."}
+                </span>
+              </div>
+            ) : (
+              peers.map((peer) => (
+                <button
+                  key={peer.id}
+                  className="peer-row"
+                  onClick={() => chooseNearby(peer)}
+                >
+                  <span className="peer-avatar online">
+                    <Monitor size={18} />
+                  </span>
+                  <span className="peer-info">
+                    <strong>{peer.hostname}</strong>
+                    <span>
+                      {formatId(peer.id)} · {peer.ip}:{peer.port}
+                    </span>
+                  </span>
+                  {savedByHost.has(peer.id) && (
+                    <span className="saved-pill">
+                      <KeyRound size={11} /> Saved
+                    </span>
+                  )}
+                  <span className="peer-action">Use</span>
+                </button>
+              ))
+            )}
+          </div>
+
+          <div className="connect-footer">
+            <ShieldCheck size={14} />
+            <span>
+              Host-approved or password-authenticated, and encrypted. Only connect to
+              devices you own or are authorized to access.
+            </span>
+          </div>
+        </section>
+      </div>
+
+      <footer className="page-footer">
+        <div className="footer-status">
+          <span className={`status-dot ${running ? "online" : "offline"}`} />
+          <span>
+            {running
+              ? `Host ready on ${directAddress}`
+              : "Host is not listening. Start remote control when you are ready."}
+          </span>
+        </div>
+        <button className="text-button" onClick={onOpenSettings}>
+          Connection settings
+          <ArrowRight size={14} />
+        </button>
+      </footer>
+
+      <ConfirmDialog
+        open={showRegen}
+        title="Generate a new password?"
+        description={
+          <>
+            The current password will stop working immediately. Any active viewer will
+            stay connected, but new sessions will need the new password.
+          </>
+        }
+        confirmLabel="Generate password"
+        onCancel={() => setShowRegen(false)}
+        onConfirm={async () => {
+          setShowRegen(false);
+          await onRegeneratePassword();
+        }}
+      />
+    </div>
+  );
+}

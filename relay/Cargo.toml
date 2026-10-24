@@ -1,0 +1,24 @@
+[package]
+name = "rottmandesk-relay"
+version = "0.1.0"
+description = "Reverse-tunnel relay for RottmanDesk internet sessions"
+authors = ["RottmanDesk contributors"]
+license = "AGPL-3.0-or-later"
+edition = "2021"
+rust-version = "1.87"
+
+[[bin]]
+name = "rottmandesk-relay"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
+serde_json = "1"
+rand = "0.8"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

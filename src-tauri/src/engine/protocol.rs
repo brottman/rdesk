@@ -1,0 +1,167 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Mods {
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub meta: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum ClientMsg {
+    Start {
+        fps: u8,
+        quality: u8,
+        max_width: u16,
+        #[serde(default)]
+        name: String,
+    },
+    Pointer {
+        x: f32,
+        y: f32,
+    },
+    Button {
+        button: MouseButton,
+        down: bool,
+        x: f32,
+        y: f32,
+    },
+    Wheel {
+        dx: f32,
+        dy: f32,
+    },
+    Key {
+        code: String,
+        key: String,
+        down: bool,
+        #[serde(default)]
+        mods: Mods,
+        #[serde(default)]
+        repeat: bool,
+    },
+    RequestAccess {
+        #[serde(default)]
+        name: String,
+    },
+    Ping {
+        stamp: u64,
+    },
+    Bye,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum ServerMsg {
+    Hello {
+        #[serde(default)]
+        host_id: String,
+        hostname: String,
+        width: u32,
+        height: u32,
+        monitor: String,
+        session_id: String,
+        input_enabled: bool,
+    },
+    Stats {
+        fps: f32,
+        kbps: f32,
+        width: u32,
+        height: u32,
+        input_enabled: bool,
+    },
+    InputState {
+        enabled: bool,
+    },
+    Pong {
+        t: u64,
+    },
+    AccessDecision {
+        accepted: bool,
+        #[serde(default)]
+        reason: String,
+    },
+    Info {
+        message: String,
+    },
+    Error {
+        message: String,
+    },
+    Bye {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureSettings {
+    pub fps: u8,
+    pub quality: u8,
+    pub max_width: u16,
+}
+
+impl CaptureSettings {
+    pub fn clamped(fps: u8, quality: u8, max_width: u16) -> Self {
+        Self {
+            fps: fps.clamp(5, 30),
+            quality: quality.clamp(30, 90),
+            max_width: max_width.clamp(640, 3840),
+        }
+    }
+
+    pub fn preset(name: &str) -> Self {
+        match name {
+            "speed" => Self::clamped(15, 45, 1280),
+            "quality" => Self::clamped(30, 80, 1920),
+            _ => Self::clamped(20, 62, 1600),
+        }
+    }
+
+}
+
+pub struct Frame {
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_json_is_camel_case_and_tagged() {
+        let msg = ClientMsg::Button {
+            button: MouseButton::Left,
+            down: true,
+            x: 0.25,
+            y: 0.75,
+        };
+        let value = serde_json::to_value(&msg).unwrap();
+        assert_eq!(value["t"], "button");
+        assert_eq!(value["button"], "left");
+        assert_eq!(value["down"], true);
+        let back: ClientMsg = serde_json::from_value(value).unwrap();
+        assert!(matches!(back, ClientMsg::Button { down: true, .. }));
+    }
+
+    #[test]
+    fn settings_are_clamped() {
+        let s = CaptureSettings::clamped(200, 1, 100);
+        assert_eq!((s.fps, s.quality, s.max_width), (30, 30, 640));
+    }
+}
