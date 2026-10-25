@@ -17,6 +17,9 @@ pub fn run() {
     engine::capture::enable_dpi_awareness();
 
     tauri::Builder::default()
+        // Restore the last window size, position, and maximized/fullscreen
+        // state, and save it again when the window closes.
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             let state = state::AppState::new(app.handle()).map_err(std::io::Error::other)?;
             app.manage(state);
@@ -32,11 +35,13 @@ pub fn run() {
             commands::stop_host,
             commands::get_host_status,
             commands::set_host_input_enabled,
+            commands::set_password,
             commands::regenerate_password,
             commands::regenerate_id,
             commands::discover_peers,
             commands::contact_peer,
             commands::connect_peer,
+            commands::send_password_proof,
             commands::disconnect_peer,
             commands::respond_connection_request,
             commands::list_saved_devices,
