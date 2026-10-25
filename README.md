@@ -24,7 +24,9 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 - **No-password access**: the viewer requests access and the target machine shows an
   Accept/Deny prompt with a matching 6-digit verification code. The viewer is admitted
   only if the host accepts.
-- **Optional password fallback** for unattended access, selectable from the same screen.
+- **Optional password** for unattended access: after contact the host prompt opens
+  immediately; a correct password (saved or typed) authorizes the same request without
+  waiting for the host.
 - **LAN discovery** over UDP broadcast; connect with an ID, or directly with `IP:port`.
 - **Optional self-hosted relay** so the same 9-digit ID works over the internet behind
   NAT, with no inbound port or port forwarding. The relay only forwards ciphertext.
@@ -37,7 +39,7 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
   password fallback) and AES-256-GCM records, with a fresh salt/key per connection.
 - **Session statistics** — FPS, bitrate, latency, remote resolution.
 - **Recent sessions** and a nearby-device scanner.
-- **Remember passwords** for password-mode sessions, offered only after the stream starts.
+- **Remember passwords** for password-authenticated sessions, offered only after the stream starts.
   They are encrypted at rest with Windows DPAPI, keyed by the remote 9-digit ID, and can
   be managed or forgotten in Settings. Approval-mode sessions never ask to save one.
 - **Local settings** for device ID, password, ports, display, auto-start, and input policy.
@@ -77,8 +79,8 @@ Tauri opens the desktop app. On the host:
 
 1. Click **Start** under *This device* (or leave auto-start enabled after the first run).
 2. Allow **Rottman Desk** through Windows Firewall for **Private networks** if prompted.
-3. Share the displayed 9-digit ID with the viewer. The password is only needed if the
-   viewer uses the optional password fallback.
+3. Share the displayed 9-digit ID with the viewer. The password is optional: enter it on
+   the viewer to connect without a prompt, or leave it blank and accept on the host.
 
 On the other PC:
 
@@ -86,10 +88,11 @@ On the other PC:
 2. Enter the **9-digit ID**, or the host's direct address (`192.168.1.20:47100`), and
    click **Continue**. Rottman Desk tries LAN discovery first, then the relay if one is
    configured, and verifies that the endpoint speaks the Rottman Desk protocol.
-3. Click **Request access**. The target machine shows an Accept/Deny prompt with a
-   matching verification code. Nothing is sent until the host accepts.
-4. To use the optional fallback instead, click **Use the host password instead**, enter
-   the password, and click **Connect**.
+3. The target immediately shows an Accept/Deny prompt with a matching verification code
+   as soon as contact is made. You can accept there, or enter the host password in the
+   viewer and click **Use password** to connect immediately.
+4. A password saved from a previous session is sent with the request, so it connects
+   without a prompt. A manually typed password is verified inside the live request.
 
 ### Over the internet
 
@@ -105,12 +108,12 @@ Windows Firewall rule is needed for relay sessions. All session bytes — includ
 handshake — stay inside the existing end-to-end encryption; the relay cannot read frames
 or input.
 
-After a **password** connection's stream starts, Rottman Desk asks whether to save this
-machine's password. Nothing is saved before the connection is authenticated and the first
-frame arrives. Saved passwords are encrypted with Windows DPAPI, keyed by the remote
-9-digit ID, and can be removed in **Settings → Saved machines**. Clicking a saved
-Recent/Nearby entry fills the password automatically when using password mode. Approval
-connections never prompt to save a password.
+After a password-authenticated connection's stream starts, Rottman Desk asks whether to
+save this machine's password. Nothing is saved before the connection is authenticated and
+the first frame arrives. Saved passwords are encrypted with Windows DPAPI, keyed by the
+remote 9-digit ID, and can be removed in **Settings → Saved machines**. Clicking a saved
+Recent/Nearby entry fills the password automatically. Connections accepted without a
+password never prompt to save one.
 
 The host can stop accepting sessions with **Stop**, or disable remote input with the
 **Allow remote input** switch.
@@ -158,10 +161,10 @@ Host                                              Viewer
              └──────────────────────────────────────────────────
 ```
 
-- The host listens on TCP `47100`. The viewer reads an unauthenticated protocol intro,
-  then chooses host approval (X25519 key agreement) or the password fallback. After the
-  host accepts — or the password proof verifies — it sends encrypted `Hello`, `Stats`,
-  and JPEG frame records, and applies validated input events.
+- The host listens on TCP `47100`. The viewer reads an unauthenticated protocol intro and
+  performs X25519 approval, optionally including a password proof inside the encrypted
+  request. After the host accepts — or the proof verifies — it sends encrypted `Hello`,
+  `Stats`, and JPEG frame records, and applies validated input events.
 - The viewer authenticates, receives frames, and exposes them to the Tauri webview over
   a one-shot `127.0.0.1` WebSocket protected by a random token. This avoids high-frequency
   base64 IPC and keeps frame delivery binary.

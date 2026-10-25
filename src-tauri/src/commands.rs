@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, State};
 use tokio::net::TcpListener;
@@ -102,15 +102,14 @@ pub async fn save_config(
         .is_some();
 
     if host_running
-        && (next.password != current.password
-            || next.host_port != current.host_port
+        && (next.host_port != current.host_port
             || next.discovery_port != current.discovery_port
             || next.monitor_index != current.monitor_index
             || next.relay_url != current.relay_url
             || next.relay_secret != current.relay_secret)
     {
         return Err(
-            "Stop remote control before changing the password, port, display, or relay settings."
+            "Stop remote control before changing the port, display, or relay settings."
                 .to_string(),
         );
     }
@@ -120,6 +119,10 @@ pub async fn save_config(
     if let Some(host) = state.host.lock().expect("host lock poisoned").as_ref() {
         host.input_enabled
             .store(next.allow_input, Ordering::Relaxed);
+        *host
+            .password
+            .lock()
+            .expect("host password lock poisoned") = next.password.clone();
     }
     update_host_status(&app, |status| {
         status.port = next.host_port;
@@ -171,6 +174,7 @@ pub async fn start_host(
         .port();
 
     let input_enabled = Arc::new(AtomicBool::new(config.allow_input));
+    let password = Arc::new(Mutex::new(config.password.clone()));
     let cancel = CancellationToken::new();
     let runtime_id = state.next_runtime_id();
     {
@@ -186,6 +190,7 @@ pub async fn start_host(
             id: runtime_id,
             cancel: cancel.clone(),
             input_enabled: input_enabled.clone(),
+            password: password.clone(),
         });
     }
 
@@ -198,7 +203,7 @@ pub async fn start_host(
 
     let host_cfg = host::HostConfig {
         id: config.id.clone(),
-        password: config.password.clone(),
+        password,
         hostname: util::hostname(),
         port,
         discovery_port: config.discovery_port,
@@ -296,16 +301,40 @@ pub async fn set_host_input_enabled(
 }
 
 #[tauri::command]
+pub async fn set_password(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<Config, String> {
+    if password.len() < 6 || password.len() > 64 {
+        return Err("Password must be between 6 and 64 characters.".to_string());
+    }
+    let mut config = state.config();
+    config.password = password.clone();
+    state.save_config(&app, &config)?;
+    if let Some(host) = state.host.lock().expect("host lock poisoned").as_ref() {
+        *host
+            .password
+            .lock()
+            .expect("host password lock poisoned") = password;
+    }
+    Ok(config)
+}
+
+#[tauri::command]
 pub async fn regenerate_password(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Config, String> {
-    if state.host.lock().expect("host lock poisoned").is_some() {
-        return Err("Stop remote control before generating a new password.".to_string());
-    }
     let mut config = state.config();
     config.password = util::generate_password();
     state.save_config(&app, &config)?;
+    if let Some(host) = state.host.lock().expect("host lock poisoned").as_ref() {
+        *host
+            .password
+            .lock()
+            .expect("host password lock poisoned") = config.password.clone();
+    }
     Ok(config)
 }
 
@@ -481,6 +510,14 @@ pub async fn connect_peer(
     });
 
     Ok(result)
+}
+
+#[tauri::command]
+pub async fn send_password_proof(app: AppHandle, password: String) -> Result<(), String> {
+    if password.is_empty() {
+        return Err("Enter a password first.".to_string());
+    }
+    client::submit_password(&app, &password).await
 }
 
 #[tauri::command]

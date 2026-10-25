@@ -2,6 +2,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
@@ -23,7 +26,7 @@ use crate::util;
 #[derive(Clone)]
 pub struct HostConfig {
     pub id: String,
-    pub password: String,
+    pub password: Arc<Mutex<String>>,
     pub hostname: String,
     pub port: u16,
     pub discovery_port: u16,
@@ -245,12 +248,18 @@ async fn session(
     };
     crate::state::log_event(&app, format!("host session from {peer}: mode {mode}"));
 
+    let intro = host_intro.intro;
     let mut approval_code = None;
     let key = match mode {
         crypto::MODE_PASSWORD => {
+            let password = cfg
+                .password
+                .lock()
+                .expect("host password lock poisoned")
+                .clone();
             match timeout(
                 Duration::from_secs(12),
-                crypto::password_host_finish(&mut reader, &cfg.password, &host_intro.intro),
+                crypto::password_host_finish(&mut reader, &password, &host_intro.intro),
             )
             .await
             {
@@ -286,64 +295,152 @@ async fn session(
     let channel = ChannelCrypto::new(&key);
     let session_id = util::random_hex(8);
 
+    // `read_record` is not cancellation safe. A prompt, stats tick, or
+    // cancellation must not interrupt a partially read viewer record, so read
+    // in a dedicated task and feed complete messages into the session.
+    let (input_tx, mut input_rx) = mpsc::channel::<ViewerInput>(32);
+    let reader_crypto = channel.clone();
+    let reader_task = tokio::spawn(async move {
+        loop {
+            match crypto::read_record(&mut reader, &reader_crypto).await {
+                Ok((KIND_JSON, data)) => {
+                    let message = match serde_json::from_slice::<ClientMsg>(&data) {
+                        Ok(message) => ViewerInput::Message(message),
+                        Err(err) => {
+                            ViewerInput::Failed(format!("Viewer sent an invalid command: {err}"))
+                        }
+                    };
+                    let failed = matches!(&message, ViewerInput::Failed(_));
+                    if input_tx.send(message).await.is_err() || failed {
+                        break;
+                    }
+                }
+                Ok((KIND_FRAME, _)) | Ok((_, _)) => {}
+                Err(crypto::CryptoError::Io(_)) => {
+                    let _ = input_tx.send(ViewerInput::Closed).await;
+                    break;
+                }
+                Err(err) => {
+                    let _ = input_tx
+                        .send(ViewerInput::Failed(format!(
+                            "Viewer connection ended: {err}"
+                        )))
+                        .await;
+                    break;
+                }
+            }
+        }
+    });
+
     if let Some(code) = approval_code {
-        let viewer_name = match timeout(
+        let (viewer_name, password_ok) = match timeout(
             Duration::from_secs(10),
-            read_client_message(&mut reader, &channel),
+            input_rx.recv(),
         )
         .await
         {
-            Ok(Ok(ClientMsg::RequestAccess { name })) => util::sanitize_label(&name, 64),
-            Ok(Ok(_)) => return Err("Viewer sent an unexpected approval request".to_string()),
-            Ok(Err(err)) => return Err(format!("Approval request failed: {err}")),
+            Ok(Some(ViewerInput::Message(ClientMsg::RequestAccess {
+                name,
+                password_proof,
+            }))) => {
+                let viewer_name = util::sanitize_label(&name, 64);
+                let password_ok = password_proof
+                    .as_deref()
+                    .and_then(|encoded| BASE64.decode(encoded).ok())
+                    .map(|proof| {
+                        let password = cfg
+                            .password
+                            .lock()
+                            .expect("host password lock poisoned")
+                            .clone();
+                        crypto::verify_password_proof(&password, &intro, &proof)
+                    })
+                    .unwrap_or(false);
+                (viewer_name, password_ok)
+            }
+            Ok(Some(ViewerInput::Message(_))) => {
+                return Err("Viewer sent an unexpected approval request".to_string())
+            }
+            Ok(Some(ViewerInput::Closed)) | Ok(None) => {
+                return Err("Viewer disconnected before requesting access".to_string())
+            }
+            Ok(Some(ViewerInput::Failed(err))) => return Err(err),
             Err(_) => return Err("Viewer did not request access in time".to_string()),
         };
 
-        let request_id = util::random_hex(8);
-        let (decision_tx, decision_rx) = oneshot::channel();
-        {
-            let state = app.state::<AppState>();
-            let mut slot = state
-                .pending_request
-                .lock()
-                .expect("pending request lock poisoned");
-            if slot.is_some() {
-                return Err("Another access request is already pending".to_string());
+        let accepted = if password_ok {
+            // A correct password authorizes the session immediately.
+            crate::state::log_event(&app, format!("host password accepted for {peer}"));
+            true
+        } else {
+            // No password (or a wrong one): the host decides.
+            let request_id = util::random_hex(8);
+            let (decision_tx, mut decision_rx) = oneshot::channel();
+            {
+                let state = app.state::<AppState>();
+                let mut slot = state
+                    .pending_request
+                    .lock()
+                    .expect("pending request lock poisoned");
+                if slot.is_some() {
+                    return Err("Another access request is already pending".to_string());
+                }
+                *slot = Some(PendingRequest {
+                    id: request_id.clone(),
+                    sender: decision_tx,
+                });
             }
-            *slot = Some(PendingRequest {
-                id: request_id.clone(),
-                sender: decision_tx,
-            });
-        }
 
-        let _ = app.emit(
-            "connection-request",
-            ConnectionRequestEvent {
-                request_id: request_id.clone(),
-                peer: peer.clone(),
-                name: viewer_name.clone(),
-                code,
-            },
-        );
+            let _ = app.emit(
+                "connection-request",
+                ConnectionRequestEvent {
+                    request_id: request_id.clone(),
+                    peer: peer.clone(),
+                    name: viewer_name.clone(),
+                    code,
+                },
+            );
 
-        let accepted = tokio::select! {
-            _ = cancel.cancelled() => false,
-            result = timeout(Duration::from_secs(60), decision_rx) => {
-                matches!(result, Ok(Ok(true)))
+            let accepted = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => false,
+                result = &mut decision_rx => matches!(result, Ok(true)),
+                result = timeout(Duration::from_secs(60), async {
+                    loop {
+                        match input_rx.recv().await {
+                            Some(ViewerInput::Message(ClientMsg::PasswordProof { proof })) => {
+                                if let Ok(proof) = BASE64.decode(proof) {
+                                    let password = cfg
+                                        .password
+                                        .lock()
+                                        .expect("host password lock poisoned")
+                                        .clone();
+                                    if crypto::verify_password_proof(&password, &intro, &proof) {
+                                        break true;
+                                    }
+                                }
+                            }
+                            Some(ViewerInput::Message(_)) => {}
+                            Some(ViewerInput::Closed) | None => break false,
+                            Some(ViewerInput::Failed(_)) => break false,
+                        }
+                    }
+                }) => result.unwrap_or(false),
+            };
+
+            {
+                let state = app.state::<AppState>();
+                let mut slot = state
+                    .pending_request
+                    .lock()
+                    .expect("pending request lock poisoned");
+                if slot.as_ref().is_some_and(|request| request.id == request_id) {
+                    slot.take();
+                }
             }
+            let _ = app.emit("connection-request-closed", request_id.clone());
+            accepted
         };
-
-        {
-            let state = app.state::<AppState>();
-            let mut slot = state
-                .pending_request
-                .lock()
-                .expect("pending request lock poisoned");
-            if slot.as_ref().is_some_and(|request| request.id == request_id) {
-                slot.take();
-            }
-        }
-        let _ = app.emit("connection-request-closed", request_id.clone());
 
         let decision = ServerMsg::AccessDecision {
             accepted,
@@ -391,20 +488,20 @@ async fn session(
     .map_err(|_| "Viewer did not accept the host hello in time".to_string())?
     .map_err(|e| format!("Could not send the host hello: {e}"))?;
 
-    let start = match timeout(
-        Duration::from_secs(12),
-        read_client_message(&mut reader, &channel),
-    )
-    .await
-    {
-        Ok(Ok(ClientMsg::Start {
+    let start = match timeout(Duration::from_secs(12), input_rx.recv()).await {
+        Ok(Some(ViewerInput::Message(ClientMsg::Start {
             fps,
             quality,
             max_width,
             name,
-        })) => (CaptureSettings::clamped(fps, quality, max_width), name),
-        Ok(Ok(_)) => return Err("Viewer sent an unexpected first message".to_string()),
-        Ok(Err(err)) => return Err(format!("Viewer handshake ended early: {err}")),
+        }))) => (CaptureSettings::clamped(fps, quality, max_width), name),
+        Ok(Some(ViewerInput::Message(_))) => {
+            return Err("Viewer sent an unexpected first message".to_string())
+        }
+        Ok(Some(ViewerInput::Closed)) | Ok(None) => {
+            return Err("Viewer handshake ended early".to_string())
+        }
+        Ok(Some(ViewerInput::Failed(err))) => return Err(err),
         Err(_) => return Err("Viewer did not request a screen stream in time".to_string()),
     };
 
@@ -415,43 +512,6 @@ async fn session(
             start.0.fps, start.0.quality, start.0.max_width
         ),
     );
-
-    // `read_record` is not cancellation safe. A stats tick or a cancellation
-    // must not interrupt a partially read viewer record, so read in a dedicated
-    // task and feed complete messages into the main loop.
-    let (input_tx, mut input_rx) = mpsc::channel::<ViewerInput>(32);
-    let reader_crypto = channel.clone();
-    let reader_task = tokio::spawn(async move {
-        loop {
-            match crypto::read_record(&mut reader, &reader_crypto).await {
-                Ok((KIND_JSON, data)) => {
-                    let message = match serde_json::from_slice::<ClientMsg>(&data) {
-                        Ok(message) => ViewerInput::Message(message),
-                        Err(err) => {
-                            ViewerInput::Failed(format!("Viewer sent an invalid command: {err}"))
-                        }
-                    };
-                    let failed = matches!(&message, ViewerInput::Failed(_));
-                    if input_tx.send(message).await.is_err() || failed {
-                        break;
-                    }
-                }
-                Ok((KIND_FRAME, _)) | Ok((_, _)) => {}
-                Err(crypto::CryptoError::Io(_)) => {
-                    let _ = input_tx.send(ViewerInput::Closed).await;
-                    break;
-                }
-                Err(err) => {
-                    let _ = input_tx
-                        .send(ViewerInput::Failed(format!(
-                            "Viewer connection ended: {err}"
-                        )))
-                        .await;
-                    break;
-                }
-            }
-        }
-    });
 
     let settings = start.0;
     let viewer_name = util::sanitize_label(&start.1, 64);
@@ -646,6 +706,7 @@ async fn session(
                             }
                         }
                     }
+                    Some(ViewerInput::Message(ClientMsg::PasswordProof { .. })) => {}
                     Some(ViewerInput::Closed) | None => break Ok(()),
                     Some(ViewerInput::Failed(message)) => break Err(message),
                 }
@@ -672,20 +733,6 @@ async fn session(
     });
 
     result
-}
-
-async fn read_client_message(
-    reader: &mut tokio::io::ReadHalf<BoxedIo>,
-    channel: &ChannelCrypto,
-) -> Result<ClientMsg, String> {
-    loop {
-        let (kind, data) = crypto::read_record(reader, channel)
-            .await
-            .map_err(|e| e.to_string())?;
-        if kind == KIND_JSON {
-            return serde_json::from_slice(&data).map_err(|e| format!("invalid message: {e}"));
-        }
-    }
 }
 
 

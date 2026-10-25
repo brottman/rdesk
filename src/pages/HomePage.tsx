@@ -10,6 +10,7 @@ import {
   LockKeyhole,
   Monitor,
   MousePointer2,
+  Pencil,
   Play,
   Radar,
   RefreshCw,
@@ -60,6 +61,7 @@ interface HomePageProps {
   approvalWaiting: ApprovalWaiting | null;
   savedDevices: SavedDevice[];
   onLoadSavedPassword: (hostId: string) => Promise<string | null>;
+  onChangePassword: (password: string) => Promise<boolean>;
   onRegeneratePassword: () => Promise<boolean>;
   onOpenSettings: () => void;
   notify: (message: string, kind?: ToastKind) => void;
@@ -80,6 +82,7 @@ export function HomePage({
   approvalWaiting,
   savedDevices,
   onLoadSavedPassword,
+  onChangePassword,
   onRegeneratePassword,
   onOpenSettings,
   notify,
@@ -92,13 +95,16 @@ export function HomePage({
   const [password, setPassword] = useState("");
   const [preset, setPreset] = useState<PresetId>(presetId(config.viewerPreset));
   const [showRegen, setShowRegen] = useState(false);
+  const [editingPassword, setEditingPassword] = useState(false);
+  const [passwordDraft, setPasswordDraft] = useState("");
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
   const [hostBusy, setHostBusy] = useState(false);
   const [contacting, setContacting] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [contact, setContact] = useState<(ContactInfo & { inputTarget: string }) | null>(
     null,
   );
-  const [authMode, setAuthMode] = useState<AuthMode>("approval");
   const [formError, setFormError] = useState<string | null>(null);
   const [tab, setTab] = useState<"recent" | "nearby">("recent");
   const [recent, setRecent] = useState<RecentSession[]>([]);
@@ -192,12 +198,25 @@ export function HomePage({
     }
   }
 
-  async function loadRememberedPassword(hostId: string, seq?: number) {
-    const saved = await onLoadSavedPassword(hostId);
-    if (saved === null) return;
-    if (seq !== undefined && seq !== contactSeq.current) return;
-    setPassword(saved);
-    notify("Saved password loaded", "success");
+  async function beginConnect(
+    confirmed: ContactInfo & { inputTarget: string },
+    initialPassword: string,
+  ) {
+    if (connecting) return;
+    setFormError(null);
+    setConnecting(true);
+    try {
+      const ok = await onConnect(
+        confirmed.inputTarget,
+        initialPassword,
+        preset,
+        confirmed.address,
+        "approval",
+      );
+      if (ok) setPassword("");
+    } finally {
+      setConnecting(false);
+    }
   }
 
   async function startContact(targetToUse: string, expectedHostId?: string) {
@@ -216,12 +235,21 @@ export function HomePage({
       const found = await api.contactPeer(cleanTarget);
       if (seq !== contactSeq.current) return;
       setContact({ ...found, inputTarget: cleanTarget });
-      setAuthMode("approval");
       const hostId = found.hostId || expectedHostId || "";
+      let initialPassword = "";
       if (hostId && savedByHost.has(hostId)) {
-        void loadRememberedPassword(hostId, seq);
+        const saved = await onLoadSavedPassword(hostId);
+        if (seq !== contactSeq.current) return;
+        if (saved !== null) {
+          initialPassword = saved;
+          setPassword(saved);
+          notify("Saved password loaded", "success");
+        }
       }
       window.setTimeout(() => passwordRef.current?.focus(), 60);
+      // Start the request immediately so the target can accept while the
+      // viewer decides whether to use a password.
+      void beginConnect({ ...found, inputTarget: cleanTarget }, initialPassword);
     } catch (error) {
       if (seq === contactSeq.current) setFormError(errorText(error));
     } finally {
@@ -233,7 +261,6 @@ export function HomePage({
     contactSeq.current += 1;
     setContact(null);
     setPassword("");
-    setAuthMode("approval");
     setFormError(null);
     setContacting(false);
     window.setTimeout(() => {
@@ -258,37 +285,36 @@ export function HomePage({
       void startContact(target);
       return;
     }
-    if (connecting) return;
-    if (authMode === "password" && !password) {
-      setFormError("Enter the password shown on the remote device.");
-      passwordRef.current?.focus();
+    if (connecting) {
+      if (!password) {
+        setFormError("Enter the password, or wait for the target to accept.");
+        return;
+      }
+      setFormError(null);
+      try {
+        await api.sendPasswordProof(password);
+      } catch (error) {
+        setFormError(errorText(error));
+      }
       return;
     }
-    setFormError(null);
-    setConnecting(true);
-    try {
-      const ok = await onConnect(
-        contact.inputTarget,
-        authMode === "password" ? password : "",
-        preset,
-        contact.address,
-        authMode,
-      );
-      if (ok) setPassword("");
-    } finally {
-      setConnecting(false);
+    await beginConnect(contact, password);
+  }
+
+  async function savePassword(event: React.FormEvent) {
+    event.preventDefault();
+    if (passwordBusy) return;
+    if (passwordDraft.length < 6 || passwordDraft.length > 64) {
+      setPasswordError("Use between 6 and 64 characters.");
+      return;
     }
-  }
-
-  function switchToPassword() {
-    setAuthMode("password");
-    setFormError(null);
-    window.setTimeout(() => passwordRef.current?.focus(), 40);
-  }
-
-  function switchToApproval() {
-    setAuthMode("approval");
-    setFormError(null);
+    setPasswordBusy(true);
+    const saved = await onChangePassword(passwordDraft);
+    setPasswordBusy(false);
+    if (saved) {
+      setEditingPassword(false);
+      setPasswordError(null);
+    }
   }
 
   let relayTone = "";
@@ -430,34 +456,81 @@ export function HomePage({
 
           <div className="password-section">
             <div className="field-label">Password</div>
-            <div className="password-line">
-              <code className="password-value">
-                {showPassword ? config.password : "••••••••••"}
-              </code>
-              <button
-                className="icon-button"
-                title={showPassword ? "Hide password" : "Show password"}
-                onClick={() => setShowPassword((value) => !value)}
-              >
-                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-              <CopyButton
-                value={config.password}
-                label="Copy password"
-                onCopied={() => notify("Password copied", "success")}
-              />
-              <button
-                className="icon-button"
-                title={running ? "Stop hosting to change the password" : "Generate a new password"}
-                disabled={running}
-                onClick={() => setShowRegen(true)}
-              >
-                <RefreshCw size={16} />
-              </button>
-            </div>
+            {editingPassword ? (
+              <form className="password-edit" onSubmit={savePassword}>
+                <input
+                  className="password-input"
+                  type="text"
+                  value={passwordDraft}
+                  maxLength={64}
+                  autoFocus
+                  spellCheck={false}
+                  aria-label="New password"
+                  onChange={(event) => {
+                    setPasswordDraft(event.target.value);
+                    setPasswordError(null);
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="button primary small"
+                  disabled={passwordBusy || passwordDraft.length < 6}
+                >
+                  {passwordBusy ? "Saving…" : "Save"}
+                </button>
+                <button
+                  type="button"
+                  className="button secondary small"
+                  disabled={passwordBusy}
+                  onClick={() => {
+                    setEditingPassword(false);
+                    setPasswordError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </form>
+            ) : (
+              <div className="password-line">
+                <code className="password-value">
+                  {showPassword ? config.password : "••••••••••"}
+                </code>
+                <button
+                  className="icon-button"
+                  title={showPassword ? "Hide password" : "Show password"}
+                  onClick={() => setShowPassword((value) => !value)}
+                >
+                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+                <CopyButton
+                  value={config.password}
+                  label="Copy password"
+                  onCopied={() => notify("Password copied", "success")}
+                />
+                <button
+                  className="icon-button"
+                  title="Change password"
+                  onClick={() => {
+                    setPasswordDraft(config.password);
+                    setPasswordError(null);
+                    setEditingPassword(true);
+                  }}
+                >
+                  <Pencil size={16} />
+                </button>
+                <button
+                  className="icon-button"
+                  title="Generate a new password"
+                  onClick={() => setShowRegen(true)}
+                >
+                  <RefreshCw size={16} />
+                </button>
+              </div>
+            )}
+            {passwordError && <p className="password-error">{passwordError}</p>}
             <p className="hint">
               {running
-                ? "Used only for password access. Viewers can otherwise request access and you accept on this device."
+                ? "New connections use the current password. Active sessions stay connected."
                 : "Optional fallback for password access. The normal flow is an on-device approval."}
             </p>
           </div>
@@ -639,52 +712,47 @@ export function HomePage({
                   <button
                     type="button"
                     className="text-button"
+                    disabled={connecting}
                     onClick={resetContact}
                   >
                     Change
                   </button>
                 </div>
 
-                {authMode === "password" ? (
-                  <div className="form-field">
-                    <label htmlFor="remote-password">Password</label>
-                    <div className="input-shell">
-                      <LockKeyhole size={17} />
-                      <input
-                        id="remote-password"
-                        ref={passwordRef}
-                        type={showConnectPassword ? "text" : "password"}
-                        value={password}
-                        onChange={(event) => {
-                          setPassword(event.target.value);
-                          setFormError(null);
-                        }}
-                        placeholder="Password shown on the remote device"
-                        autoComplete="off"
-                      />
-                      <button
-                        type="button"
-                        className="input-action"
-                        onClick={() => setShowConnectPassword((value) => !value)}
-                        aria-label={showConnectPassword ? "Hide password" : "Show password"}
-                      >
-                        {showConnectPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                      </button>
-                    </div>
+                <div className="form-field">
+                  <label htmlFor="remote-password">Password (optional)</label>
+                  <div className="input-shell">
+                    <LockKeyhole size={17} />
+                    <input
+                      id="remote-password"
+                      ref={passwordRef}
+                      type={showConnectPassword ? "text" : "password"}
+                      value={password}
+                      onChange={(event) => {
+                        setPassword(event.target.value);
+                        setFormError(null);
+                      }}
+                      placeholder="Password shown on the remote device"
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      className="input-action"
+                      onClick={() => setShowConnectPassword((value) => !value)}
+                      aria-label={showConnectPassword ? "Hide password" : "Show password"}
+                    >
+                      {showConnectPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
                   </div>
-                ) : (
-                  <div className="approval-hint">
-                    <ShieldCheck size={16} />
-                    <span>
-                      No password needed. The target machine will show an accept prompt
-                      with a matching verification code.
-                    </span>
-                  </div>
-                )}
+                  <span className="mini-hint">
+                    The target has been asked to accept. Enter the password here to
+                    connect immediately instead.
+                  </span>
+                </div>
 
                 {formError && <div className="form-error">{formError}</div>}
 
-                {authMode === "approval" && approvalWaiting && connecting && (
+                {approvalWaiting && connecting && (
                   <div className="approval-wait">
                     <Loader2 size={18} className="spin" />
                     <div>
@@ -719,17 +787,18 @@ export function HomePage({
                   <button
                     type="submit"
                     className="button primary connect-button"
-                    disabled={connecting || (authMode === "approval" && !!approvalWaiting)}
+                    disabled={connecting && !password}
                   >
                     {connecting ? (
-                      <>
-                        <Loader2 size={17} className="spin" />{" "}
-                        {authMode === "approval" ? "Waiting…" : "Connecting…"}
-                      </>
-                    ) : authMode === "approval" ? (
-                      <>
-                        Request access <ArrowRight size={17} />
-                      </>
+                      password ? (
+                        <>
+                          <KeyRound size={17} /> Use password
+                        </>
+                      ) : (
+                        <>
+                          <Loader2 size={17} className="spin" /> Waiting for target…
+                        </>
+                      )
                     ) : (
                       <>
                         Connect <ArrowRight size={17} />
@@ -737,17 +806,6 @@ export function HomePage({
                     )}
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  className="auth-switch"
-                  disabled={connecting}
-                  onClick={authMode === "approval" ? switchToPassword : switchToApproval}
-                >
-                  {authMode === "approval"
-                    ? "Use the host password instead"
-                    : "Request access instead (no password)"}
-                </button>
               </>
             )}
           </form>

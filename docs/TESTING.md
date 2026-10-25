@@ -77,7 +77,7 @@ testing is recommended for latency/input evaluation.
    networks. Confirm the host card says **Ready for connections**.
 4. On the viewer, open **Nearby** and click **Scan LAN**; the host should appear within a
    few seconds. If not, enter `host-ip:47100` directly.
-5. Click **Request access** and accept the prompt on the host; compare the verification
+5. After contact, accept the prompt on the host (or enter the password and click **Use password**); compare the verification
    codes. Optionally repeat with **Use the host password instead**.
 6. Verify:
    - remote screen updates,

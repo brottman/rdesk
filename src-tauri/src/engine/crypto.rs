@@ -219,6 +219,21 @@ where
     Ok(key)
 }
 
+/// Password proof sent inside the authenticated approval channel. A viewer that
+/// knows the host password can be accepted without an on-device prompt.
+pub fn password_proof(password: &str, intro: &Intro) -> [u8; 32] {
+    let key = derive_key(password, &intro.salt);
+    auth_proof(&key, &intro.host_public)
+}
+
+pub fn verify_password_proof(password: &str, intro: &Intro, proof: &[u8]) -> bool {
+    let Ok(proof) = <&[u8; 32]>::try_from(proof) else {
+        return false;
+    };
+    let key = derive_key(password, &intro.salt);
+    verify_proof(&key, &intro.host_public, proof)
+}
+
 pub struct ApprovalKeys {
     pub key: [u8; 32],
     pub code: String,
@@ -445,6 +460,36 @@ mod tests {
         assert_eq!(kind, KIND_FRAME);
         assert_eq!(data, b"frame");
         server_task.await.unwrap();
+    }
+
+    #[test]
+    fn password_proof_is_bound_to_the_intro() {
+        let secret = EphemeralSecret::random_from_rng(OsRng);
+        let host_public = PublicKey::from(&secret).to_bytes();
+        let intro = Intro {
+            salt: [9u8; 16],
+            host_public,
+        };
+        let proof = password_proof("correct horse battery", &intro);
+        assert!(verify_password_proof(
+            "correct horse battery",
+            &intro,
+            &proof
+        ));
+        assert!(!verify_password_proof("wrong password", &intro, &proof));
+        assert!(!verify_password_proof(
+            "correct horse battery",
+            &Intro {
+                salt: [10u8; 16],
+                host_public,
+            },
+            &proof
+        ));
+        assert!(!verify_password_proof(
+            "correct horse battery",
+            &intro,
+            &proof[..31]
+        ));
     }
 
     #[tokio::test]

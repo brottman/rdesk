@@ -26,6 +26,8 @@ export const api = {
   stopHost: () => invoke<void>("stop_host"),
   setHostInputEnabled: (enabled: boolean) =>
     invoke<AppConfig>("set_host_input_enabled", { enabled }),
+  setPassword: (password: string) =>
+    invoke<AppConfig>("set_password", { password }),
   regeneratePassword: () => invoke<AppConfig>("regenerate_password"),
   regenerateId: () => invoke<AppConfig>("regenerate_id"),
   discoverPeers: (timeoutMs = 2400) =>
@@ -46,6 +48,8 @@ export const api = {
       password,
       preset,
     }),
+  sendPasswordProof: (password: string) =>
+    invoke<void>("send_password_proof", { password }),
   disconnectPeer: () => invoke<void>("disconnect_peer"),
   respondConnectionRequest: (requestId: string, accept: boolean) =>
     invoke<void>("respond_connection_request", { requestId, accept }),

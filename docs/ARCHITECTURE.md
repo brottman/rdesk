@@ -135,10 +135,14 @@ key    = HKDF-SHA256(shared, salt, "rottmandesk-approval-v3", 32 bytes)
 ```
 
 The host verifies `viewer_confirm` and replies with the corresponding host confirmation.
-The viewer then sends an encrypted `RequestAccess { name }`. The host UI displays the
-viewer name/IP and a 6-digit code derived from the session key. The viewer displays the
-same code. On Accept, the host sends `AccessDecision { accepted: true }`; on Deny or a
-60-second timeout it sends `accepted: false` and closes. The host approval is the
+The viewer then sends an encrypted `RequestAccess { name, passwordProof? }`. The host
+renames the session at contact time, before the viewer types anything: it displays the
+viewer name/IP and a 6-digit code derived from the session key, while the viewer shows
+the password field. A saved password is included in the first request and authorizes it
+immediately. A password typed while the prompt is open is sent as an encrypted
+`PasswordProof` on the same stream. On Accept (or a valid proof), the host sends
+`AccessDecision { accepted: true }`; on Deny or a 60-second timeout it sends
+`accepted: false` and closes. The host approval or the password proof is the
 authorization boundary. The verification code lets both users detect a key-exchange
 man-in-the-middle.
 
@@ -219,11 +223,14 @@ motion produces new frames at up to the configured rate. This is expected behavi
    and validates the public intro, then returns hostname/address metadata and
    disconnects. For a relay target it asks `/presence` instead, because the intro only
    exists after the relayed session starts. This command never receives a password.
-2. `commands::connect_peer` connects to the confirmed address and performs either the
-   approval or password handshake. In approval mode it emits `approval-waiting` with the
-   verification code, sends `RequestAccess`, and waits up to 70 seconds for
-   `AccessDecision`. It then reads `Hello`, binds an ephemeral loopback TCP listener, and
-   returns a `ws://127.0.0.1:<port>/?token=...` URL plus peer metadata.
+2. `commands::connect_peer` connects to the confirmed address and performs the approval
+   handshake, attaching an optional password proof from the same screen. It emits
+   `approval-waiting` with the verification code, sends `RequestAccess`, and waits up to
+   70 seconds for `AccessDecision`. The request starts immediately after contact, so the
+   host prompt and the viewer's password field are live at the same time. A password
+   typed during the wait is sent on the same stream as `PasswordProof`.
+   It then reads `Hello`, binds an ephemeral loopback TCP listener, and returns a
+   `ws://127.0.0.1:<port>/?token=...` URL plus peer metadata.
 3. `client::run` accepts exactly one WebSocket connection. The request is rejected unless
    its query token matches the random 24-byte hex token.
 4. It sends `Hello` JSON to the webview and `Start` to the host.

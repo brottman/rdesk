@@ -2,10 +2,13 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::WriteHalf;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{self, Config};
+use crate::engine::crypto::{ChannelCrypto, Intro};
+use crate::engine::BoxedIo;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +76,7 @@ pub struct HostRuntime {
     pub id: u64,
     pub cancel: CancellationToken,
     pub input_enabled: Arc<AtomicBool>,
+    pub password: Arc<Mutex<String>>,
 }
 
 pub struct ViewerRuntime {
@@ -80,11 +84,20 @@ pub struct ViewerRuntime {
     pub cancel: CancellationToken,
 }
 
+/// The viewer's approval stream while the host prompt is open. A password typed
+/// in that window is written over this same authenticated connection.
+pub struct PendingPassword {
+    pub write: WriteHalf<BoxedIo>,
+    pub channel: ChannelCrypto,
+    pub intro: Intro,
+}
+
 pub struct AppState {
     pub config: Mutex<Config>,
     pub host: Mutex<Option<HostRuntime>>,
     pub viewer: Mutex<Option<ViewerRuntime>>,
     pub pending_request: Mutex<Option<PendingRequest>>,
+    pub pending_password: tokio::sync::Mutex<Option<PendingPassword>>,
     pub host_status: Mutex<HostStatus>,
     runtime_seq: AtomicU64,
 }
@@ -98,6 +111,7 @@ impl AppState {
             host: Mutex::new(None),
             viewer: Mutex::new(None),
             pending_request: Mutex::new(None),
+            pending_password: tokio::sync::Mutex::new(None),
             host_status: Mutex::new(status),
             runtime_seq: AtomicU64::new(1),
         })

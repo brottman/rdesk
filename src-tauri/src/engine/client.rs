@@ -1,10 +1,12 @@
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::json;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -20,7 +22,7 @@ use crate::engine::protocol::{CaptureSettings, ClientMsg, ServerMsg};
 use crate::engine::relay::{self, RelayConfig};
 use crate::engine::BoxedIo;
 use crate::engine::discovery;
-use crate::state::ApprovalWaiting;
+use crate::state::{AppState, ApprovalWaiting, PendingPassword};
 use crate::util;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,8 +203,14 @@ pub async fn connect(
                     address: peer_label.clone(),
                 },
             );
+            let password_proof = if password.is_empty() {
+                None
+            } else {
+                Some(BASE64.encode(crypto::password_proof(password, &intro)))
+            };
             let request = ClientMsg::RequestAccess {
                 name: util::sanitize_label(local_hostname, 64),
+                password_proof,
             };
             let data = serde_json::to_vec(&request)
                 .map_err(|e| format!("Could not encode the access request: {e}"))?;
@@ -214,12 +222,33 @@ pub async fn connect(
             .map_err(|_| "Could not send the access request in time".to_string())?
             .map_err(|e| format!("Could not send the access request: {e}"))?;
 
-            match timeout(
+            // While the host prompt is open, a password typed in the viewer is
+            // written over this same authenticated stream by `submit_password`.
+            {
+                let state = app.state::<AppState>();
+                *state.pending_password.lock().await = Some(PendingPassword {
+                    write,
+                    channel: channel.clone(),
+                    intro,
+                });
+            }
+
+            let decision = timeout(
                 Duration::from_secs(70),
                 read_server_message(&mut read, &channel),
             )
-            .await
-            {
+            .await;
+            let pending = {
+                let state = app.state::<AppState>();
+                let mut guard = state.pending_password.lock().await;
+                guard.take()
+            };
+            let Some(pending) = pending else {
+                return Err("The password channel is no longer available".to_string());
+            };
+            write = pending.write;
+
+            match decision {
                 Ok(Ok(ServerMsg::AccessDecision { accepted, reason })) => {
                     if !accepted {
                         return Err(if reason.is_empty() {
@@ -418,6 +447,23 @@ async fn resolve_target(
         id: None,
         hostname: None,
     })
+}
+
+/// Write a password proof over an approval stream whose host prompt is still
+/// open. Called by the viewer UI while the password field is visible.
+pub async fn submit_password(app: &AppHandle, password: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut guard = state.pending_password.lock().await;
+    let Some(pending) = guard.as_mut() else {
+        return Err("No connection is waiting for a password.".to_string());
+    };
+    let proof = BASE64.encode(crypto::password_proof(password, &pending.intro));
+    send_client_message(
+        &mut pending.write,
+        &pending.channel,
+        &ClientMsg::PasswordProof { proof },
+    )
+    .await
 }
 
 #[derive(Debug)]

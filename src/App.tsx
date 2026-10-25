@@ -367,6 +367,21 @@ export default function App() {
     [notify],
   );
 
+  const changePassword = useCallback(
+    async (password: string) => {
+      try {
+        const next = await api.setPassword(password);
+        setConfig(next);
+        notify("Password updated", "success");
+        return true;
+      } catch (error) {
+        notify(errorText(error), "error");
+        return false;
+      }
+    },
+    [notify],
+  );
+
   const regeneratePassword = useCallback(async () => {
     try {
       const next = await api.regeneratePassword();
@@ -519,6 +534,7 @@ export default function App() {
             approvalWaiting={approvalWaiting}
             savedDevices={savedDevices}
             onLoadSavedPassword={loadSavedPassword}
+            onChangePassword={changePassword}
             onRegeneratePassword={regeneratePassword}
             onOpenSettings={() => setPage("settings")}
             notify={notify}

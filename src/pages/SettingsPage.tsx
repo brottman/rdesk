@@ -288,7 +288,6 @@ export function SettingsPage({
                 <input
                   type={showPassword ? "text" : "password"}
                   value={draft.password}
-                  disabled={running}
                   onChange={(event) => update("password", event.target.value)}
                   aria-label="Device password"
                 />
@@ -303,7 +302,6 @@ export function SettingsPage({
               </div>
               <button
                 className="button secondary small"
-                disabled={running}
                 onClick={() => setConfirmPassword(true)}
               >
                 <RefreshCw size={14} /> Generate

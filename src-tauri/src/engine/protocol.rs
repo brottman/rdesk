@@ -58,6 +58,14 @@ pub enum ClientMsg {
     RequestAccess {
         #[serde(default)]
         name: String,
+        /// Base64 HMAC of the host password. Sent inside the approval channel so
+        /// a correct password can authorize the session.
+        #[serde(default)]
+        password_proof: Option<String>,
+    },
+    /// Sent while the host prompt is open when the viewer types the password.
+    PasswordProof {
+        proof: String,
     },
     Ping {
         stamp: u64,
