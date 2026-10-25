@@ -39,7 +39,7 @@ impl Default for Config {
             auto_start: false,
             viewer_preset: "balanced".to_string(),
             relay_url: String::new(),
-            relay_secret: util::random_hex(24),
+            relay_secret: String::new(),
         }
     }
 }
@@ -50,6 +50,12 @@ impl Config {
     pub fn validate_for_save(self) -> Result<Self, String> {
         if !self.relay_url.trim().is_empty() {
             crate::engine::relay::normalize_base(&self.relay_url)?;
+            if self.relay_secret.trim().len() < 16 {
+                return Err(
+                    "The relay secret must be at least 16 characters. Paste the value from the relay server."
+                        .to_string(),
+                );
+            }
         }
         self.validate()
     }
@@ -83,9 +89,6 @@ impl Config {
             crate::engine::relay::normalize_base(&self.relay_url).unwrap_or_default()
         };
         self.relay_secret = self.relay_secret.trim().to_string();
-        if self.relay_secret.is_empty() && !self.relay_url.is_empty() {
-            self.relay_secret = util::random_hex(24);
-        }
         Ok(self)
     }
 }

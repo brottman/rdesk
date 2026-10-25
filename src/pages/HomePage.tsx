@@ -55,6 +55,8 @@ interface HomePageProps {
     address: string,
     mode: AuthMode,
   ) => Promise<boolean>;
+  connectError: string | null;
+  onDismissConnectError: () => void;
   approvalWaiting: ApprovalWaiting | null;
   savedDevices: SavedDevice[];
   onLoadSavedPassword: (hostId: string) => Promise<string | null>;
@@ -73,6 +75,8 @@ export function HomePage({
   onToggleAllowInput,
   onMonitorChange,
   onConnect,
+  connectError,
+  onDismissConnectError,
   approvalWaiting,
   savedDevices,
   onLoadSavedPassword,
@@ -101,9 +105,14 @@ export function HomePage({
   const [peers, setPeers] = useState<Peer[]>([]);
   const [scanning, setScanning] = useState(false);
   const [scanned, setScanned] = useState(false);
+  const [testingRelay, setTestingRelay] = useState(false);
+  const [relayCheck, setRelayCheck] = useState<{ ok: boolean; text: string } | null>(
+    null,
+  );
   const passwordRef = useRef<HTMLInputElement>(null);
   const scanningRef = useRef(false);
   const contactSeq = useRef(0);
+  const lastRelayCheck = useRef("");
 
   useEffect(() => {
     setRecent(readRecent());
@@ -112,6 +121,34 @@ export function HomePage({
   useEffect(() => {
     setPreset(presetId(config.viewerPreset));
   }, [config.viewerPreset]);
+
+  useEffect(() => {
+    const url = config.relayUrl.trim();
+    const secret = config.relaySecret.trim();
+    if (!url || secret.length < 16) return;
+    const key = `${url}\n${secret}`;
+    if (lastRelayCheck.current === key) return;
+    lastRelayCheck.current = key;
+    void checkRelay(url, config.relaySecret);
+  }, [config.relayUrl, config.relaySecret]);
+
+  async function checkRelay(url: string, secret: string) {
+    setTestingRelay(true);
+    setRelayCheck(null);
+    try {
+      const result = await api.testRelay(url, secret);
+      setRelayCheck({
+        ok: true,
+        text: result.online
+          ? `connected · ${result.latencyMs} ms · registered`
+          : `reachable · ${result.latencyMs} ms`,
+      });
+    } catch (failure) {
+      setRelayCheck({ ok: false, text: errorText(failure) });
+    } finally {
+      setTestingRelay(false);
+    }
+  }
 
   const savedByHost = useMemo(
     () => new Map(savedDevices.map((device) => [device.hostId, device])),
@@ -254,6 +291,21 @@ export function HomePage({
     setFormError(null);
   }
 
+  let relayTone = "";
+  let relaySummary = "not checked";
+  if (running) {
+    relayTone = status?.relay ? "ok" : "fail";
+    relaySummary = status?.relay ? "connected" : "offline";
+  } else if (testingRelay) {
+    relaySummary = "checking…";
+  } else if (config.relayUrl.trim() && config.relaySecret.trim().length < 16) {
+    relayTone = "fail";
+    relaySummary = "secret missing";
+  } else if (relayCheck) {
+    relayTone = relayCheck.ok ? "ok" : "fail";
+    relaySummary = relayCheck.ok ? relayCheck.text : "unreachable";
+  }
+
   return (
     <div className="page home-page">
       <header className="page-header">
@@ -333,13 +385,44 @@ export function HomePage({
                 onCopied={() => notify("Address copied", "success")}
               />
             </div>
-            {config.relayUrl && (
-              <div className="direct-address">
-                <span>Relay</span>
-                <code>
-                  {running ? (status?.relay ? "connected" : "offline") : "idle"}
-                </code>
-              </div>
+            <div
+              className="direct-address"
+              title={config.relayUrl || "No relay server configured"}
+            >
+              <span>Relay</span>
+              {config.relayUrl ? (
+                <>
+                  <code className={relayTone}>{relaySummary}</code>
+                  <button
+                    type="button"
+                    className="relay-test-button"
+                    onClick={() => void checkRelay(config.relayUrl, config.relaySecret)}
+                    disabled={testingRelay || config.relaySecret.trim().length < 16}
+                    title="Test relay connection"
+                  >
+                    {testingRelay ? (
+                      <Loader2 size={12} className="spin" />
+                    ) : (
+                      <RefreshCw size={12} />
+                    )}
+                    {testingRelay ? "Testing" : "Test"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <code>not configured</code>
+                  <button
+                    type="button"
+                    className="relay-test-button"
+                    onClick={onOpenSettings}
+                  >
+                    Set up
+                  </button>
+                </>
+              )}
+            </div>
+            {config.relayUrl && !running && relayCheck && !relayCheck.ok && (
+              <p className="relay-error">{relayCheck.text}</p>
             )}
           </div>
 
@@ -474,6 +557,15 @@ export function HomePage({
             Enter a 9-digit Rottman Desk ID on your LAN or through the relay, or a direct{" "}
             <code>IP:port</code> address.
           </p>
+
+          {connectError && (
+            <div className="form-error connect-error" role="alert">
+              <span>{connectError}</span>
+              <button type="button" onClick={onDismissConnectError}>
+                Dismiss
+              </button>
+            </div>
+          )}
 
           <form className="connect-form" onSubmit={submitFlow}>
             {!contact ? (

@@ -129,15 +129,39 @@ pub fn update_host_status(app: &AppHandle, update: impl FnOnce(&mut HostStatus))
     let _ = app.emit("host-status", status);
 }
 
+/// Append a timestamped diagnostic line to `session.log` in the app config
+/// directory. Session errors otherwise only appear in a transient toast.
+pub fn log_event(app: &AppHandle, message: impl AsRef<str>) {
+    use std::io::Write;
+
+    let Ok(dir) = app.path().app_config_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("session.log");
+    if std::fs::metadata(&path)
+        .map(|meta| meta.len() > 512 * 1024)
+        .unwrap_or(false)
+    {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(file, "{} {}", crate::util::now_ms(), message.as_ref());
+    }
+}
+
 pub fn emit_host_error(app: &AppHandle, message: impl Into<String>) {
-    let _ = app.emit("host-error", message.into());
+    let message = message.into();
+    log_event(app, format!("host error: {message}"));
+    let _ = app.emit("host-error", message);
 }
 
 pub fn emit_viewer_closed(app: &AppHandle, reason: impl Into<String>) {
-    let _ = app.emit(
-        "viewer-closed",
-        ViewerClosed {
-            reason: reason.into(),
-        },
-    );
+    let reason = reason.into();
+    log_event(app, format!("viewer closed: {reason}"));
+    let _ = app.emit("viewer-closed", ViewerClosed { reason });
 }

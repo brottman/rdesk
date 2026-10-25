@@ -738,6 +738,48 @@ code,
   height: 24px;
 }
 
+.direct-address code.ok {
+  color: var(--green);
+  border-color: rgba(50, 190, 166, 0.3);
+}
+
+.direct-address code.fail {
+  color: var(--red);
+  border-color: rgba(224, 79, 95, 0.3);
+}
+
+.relay-test-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-soft);
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.relay-test-button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+
+.relay-test-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.relay-error {
+  margin: 5px 0 0;
+  max-width: 430px;
+  color: var(--red);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
 .divider {
   height: 1px;
   background: var(--border-soft);
@@ -1051,6 +1093,25 @@ code,
 .input-action:hover {
   color: var(--text-soft);
   background: rgba(255, 255, 255, 0.05);
+}
+
+.connect-error {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.connect-error button {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 11px;
+  padding: 0;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .form-error {
@@ -1775,6 +1836,28 @@ code,
   color: var(--green);
   border-color: rgba(50, 190, 166, 0.3);
   background: var(--green-soft);
+}
+
+.relay-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: -4px 0 0;
+  padding-left: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.relay-check svg {
+  flex: 0 0 auto;
+}
+
+.relay-check.ok {
+  color: var(--green);
+}
+
+.relay-check.fail {
+  color: var(--red);
 }
 
 .number-input {

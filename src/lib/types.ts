@@ -35,6 +35,11 @@ export interface HostStatus {
   relay: boolean;
 }
 
+export interface RelayCheck {
+  online: boolean;
+  latencyMs: number;
+}
+
 export interface Peer {
   id: string;
   hostname: string;

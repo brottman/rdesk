@@ -26,6 +26,7 @@ pub fn run() {
             commands::get_config,
             commands::save_config,
             commands::get_local_info,
+            commands::test_relay,
             commands::list_monitors,
             commands::start_host,
             commands::stop_host,
@@ -44,5 +45,5 @@ pub fn run() {
             commands::forget_device_password,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running RottmanDesk");
+        .expect("error while running Rottman Desk");
 }

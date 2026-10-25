@@ -12,7 +12,7 @@ use crate::engine::client;
 use crate::engine::discovery;
 use crate::engine::host;
 use crate::engine::protocol::CaptureSettings;
-use crate::engine::relay::RelayConfig;
+use crate::engine::relay::{self, RelayConfig};
 use crate::secrets::{self, SavedDevice};
 use crate::state::{
     emit_viewer_closed, update_host_status, AppState, HostRuntime, HostStatus, ViewerRuntime,
@@ -66,6 +66,20 @@ pub fn get_local_info() -> LocalInfo {
         hostname: util::hostname(),
         version: APP_VERSION.to_string(),
     }
+}
+
+#[tauri::command]
+pub async fn test_relay(
+    state: State<'_, AppState>,
+    url: String,
+    secret: String,
+) -> Result<relay::RelayCheck, String> {
+    if url.trim().is_empty() {
+        return Err("Enter a relay server address first.".to_string());
+    }
+    let cfg = RelayConfig::from_settings(&url, &secret)
+        .ok_or_else(|| "The relay server address is not valid.".to_string())?;
+    relay::check(&cfg, &state.config().id).await
 }
 
 #[tauri::command]
@@ -354,7 +368,14 @@ pub async fn connect_peer(
     } else {
         address.as_str()
     };
-    let prepared = client::connect(
+    crate::state::log_event(
+        &app,
+        format!(
+            "viewer connecting: target={target} address={address} mode={mode} relay={:?}",
+            relay_cfg.as_ref().map(|relay| relay.url.as_str())
+        ),
+    );
+    let prepared = match client::connect(
         connect_target,
         &password,
         auth_mode,
@@ -364,7 +385,21 @@ pub async fn connect_peer(
         &util::hostname(),
         relay_cfg.as_ref(),
     )
-    .await?;
+    .await
+    {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            crate::state::log_event(&app, format!("viewer connect failed: {err}"));
+            return Err(err);
+        }
+    };
+    crate::state::log_event(
+        &app,
+        format!(
+            "viewer connected: peer={} host={}",
+            prepared.addr, prepared.hello.hostname
+        ),
+    );
 
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await

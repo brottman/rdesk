@@ -53,6 +53,7 @@ export default function App() {
   );
   const [incomingRequest, setIncomingRequest] =
     useState<ConnectionRequest | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastData[]>([]);
   const [bootError, setBootError] = useState<string | null>(null);
   const [booted, setBooted] = useState(false);
@@ -239,6 +240,7 @@ export default function App() {
       mode: AuthMode,
     ) => {
       setApprovalWaiting(null);
+      setConnectError(null);
       try {
         const info = await api.connectPeer(
           target,
@@ -270,8 +272,10 @@ export default function App() {
         }
         return true;
       } catch (error) {
+        const message = errorText(error);
         setApprovalWaiting(null);
-        notify(errorText(error), "error");
+        setConnectError(message);
+        notify(message, "error");
         return false;
       }
     },
@@ -510,6 +514,8 @@ export default function App() {
             onToggleAllowInput={toggleAllowInput}
             onMonitorChange={changeMonitor}
             onConnect={connect}
+            connectError={connectError}
+            onDismissConnectError={() => setConnectError(null)}
             approvalWaiting={approvalWaiting}
             savedDevices={savedDevices}
             onLoadSavedPassword={loadSavedPassword}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Copy,
@@ -20,6 +20,7 @@ import {
 import { CopyButton } from "../components/CopyButton";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Switch } from "../components/Switch";
+import { api, errorText } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import {
   PRESETS,
@@ -67,22 +68,32 @@ export function SettingsPage({
   const [confirmPassword, setConfirmPassword] = useState(false);
   const [confirmId, setConfirmId] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [testingRelay, setTestingRelay] = useState(false);
+  const [relayCheck, setRelayCheck] = useState<{ ok: boolean; text: string } | null>(
+    null,
+  );
   const dirty = JSON.stringify(draft) !== JSON.stringify(config);
 
   useEffect(() => {
     setDraft(config);
+    setRelayCheck(null);
   }, [config]);
+
+  const lastAutoCheck = useRef("");
+  useEffect(() => {
+    const url = config.relayUrl.trim();
+    const secret = config.relaySecret.trim();
+    if (!url || secret.length < 16) return;
+    const key = `${url}\n${secret}`;
+    if (lastAutoCheck.current === key) return;
+    lastAutoCheck.current = key;
+    void runRelayCheck(url, config.relaySecret);
+  }, [config.relayUrl, config.relaySecret]);
 
   function update<K extends keyof AppConfig>(key: K, value: AppConfig[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
     setError(null);
-  }
-
-  function generateRelaySecret() {
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    const secret = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-    update("relaySecret", secret);
+    setRelayCheck(null);
   }
 
   function relayUrlError(value: string): string | null {
@@ -98,6 +109,44 @@ export function SettingsPage({
       return "The relay server address cannot contain spaces, a query, or a fragment.";
     }
     return null;
+  }
+
+  async function runRelayCheck(url: string, secret: string) {
+    setTestingRelay(true);
+    setRelayCheck(null);
+    try {
+      const result = await api.testRelay(url, secret);
+      setRelayCheck({
+        ok: true,
+        text: `Reachable in ${result.latencyMs} ms${
+          result.online ? " · this device ID is registered" : ""
+        }`,
+      });
+    } catch (failure) {
+      setRelayCheck({ ok: false, text: errorText(failure) });
+    } finally {
+      setTestingRelay(false);
+    }
+  }
+
+  async function testRelay() {
+    if (testingRelay) return;
+    const trimmed = draft.relayUrl.trim();
+    if (!trimmed) {
+      setError("Enter a relay server address first.");
+      return;
+    }
+    const problem = relayUrlError(trimmed);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    if (draft.relaySecret.trim().length < 16) {
+      setError("The relay secret must be at least 16 characters.");
+      return;
+    }
+    setError(null);
+    await runRelayCheck(trimmed, draft.relaySecret);
   }
 
   async function save() {
@@ -131,6 +180,29 @@ export function SettingsPage({
       setSaving(false);
     }
   }
+
+  const relayStatus = (() => {
+    if (running && draft.relayUrl.trim()) {
+      return status?.relay
+        ? { tone: "ok", text: "Relay connected · this device is registered" }
+        : { tone: "fail", text: "Relay offline — retrying in the background" };
+    }
+    if (draft.relayUrl.trim() && draft.relaySecret.trim().length < 16) {
+      return {
+        tone: "fail",
+        text: "Relay secret missing — paste the RELAY_SECRET from your relay server.",
+      };
+    }
+    if (relayCheck) {
+      return { tone: relayCheck.ok ? "ok" : "fail", text: relayCheck.text };
+    }
+    return {
+      tone: "",
+      text: draft.relayUrl.trim()
+        ? "Not checked yet — press Test to verify the address and secret."
+        : "No relay configured. LAN only.",
+    };
+  })();
 
   return (
     <div className="page settings-page">
@@ -327,16 +399,38 @@ export function SettingsPage({
                   spellCheck={false}
                 />
               </div>
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={() => void testRelay()}
+                disabled={testingRelay || !draft.relayUrl.trim()}
+                title="Test the relay with the address and secret above"
+              >
+                {testingRelay ? "Testing…" : "Test"}
+              </button>
               <span className={`relay-state ${status?.relay ? "online" : ""}`}>
                 {running ? (status?.relay ? "Connected" : "Offline") : "Idle"}
               </span>
             </div>
           </div>
 
+          <p className={`relay-check ${relayStatus.tone}`} role="status">
+            {relayStatus.tone === "ok" ? (
+              <Check size={13} />
+            ) : relayStatus.tone === "fail" ? (
+              <TriangleAlert size={13} />
+            ) : (
+              <Info size={13} />
+            )}
+            {relayStatus.text}
+          </p>
+
           <div className="settings-row">
             <div className="settings-label">
               <strong>Relay secret</strong>
-              <span>Must match RELAY_SECRET on your relay server.</span>
+              <span>
+                Paste the <code>RELAY_SECRET</code> generated by your relay deployment.
+              </span>
             </div>
             <div className="settings-control">
               <div className="input-shell compact">
@@ -346,6 +440,7 @@ export function SettingsPage({
                   value={draft.relaySecret}
                   disabled={running}
                   onChange={(event) => update("relaySecret", event.target.value)}
+                  placeholder="Paste the relay's RELAY_SECRET"
                   aria-label="Relay secret"
                   spellCheck={false}
                 />
@@ -358,13 +453,6 @@ export function SettingsPage({
                   {showRelaySecret ? <EyeOff size={15} /> : <Eye size={15} />}
                 </button>
               </div>
-              <button
-                className="button secondary small"
-                disabled={running}
-                onClick={generateRelaySecret}
-              >
-                <RefreshCw size={14} /> Generate
-              </button>
               <CopyButton
                 value={draft.relaySecret}
                 label="Copy relay secret"
@@ -375,8 +463,10 @@ export function SettingsPage({
 
           <p className="settings-hint">
             <Info size={14} />
-            The relay forwards encrypted bytes only. Start it with this secret as{" "}
-            <code>RELAY_SECRET</code>; see <code>relay/README.md</code> for the Caddy and
+            The relay forwards encrypted bytes only. Paste the secret that your relay
+            deployment generated for <code>RELAY_SECRET</code>; the relay listens on port{" "}
+            <code>8790</code> by default (put a TLS proxy in front for{" "}
+            <code>wss://</code>). See <code>relay/README.md</code> for the Caddy and
             systemd setup.
           </p>
 
