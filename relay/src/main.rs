@@ -1,8 +1,8 @@
-//! RottmanDesk relay server.
+//! Rottman Desk relay server.
 //!
 //! The relay lets a host behind NAT accept sessions without opening an inbound
 //! port. It never sees plaintext: the host and viewer keep running the normal
-//! RottmanDesk handshake (X25519 + AES-256-GCM) inside the tunnel.
+//! Rottman Desk handshake (X25519 + AES-256-GCM) inside the tunnel.
 //!
 //! Topology:
 //!
@@ -18,7 +18,7 @@
 //! binary itself speaks plain WebSocket; it is meant to bind to loopback.
 //!
 //! Environment:
-//!   RELAY_BIND              listen address (default 127.0.0.1:8787)
+//!   RELAY_BIND              listen address (default 127.0.0.1:8790)
 //!   RELAY_SECRET            shared secret required from every client
 //!   RELAY_ALLOW_ANONYMOUS   1 to run without a secret (local testing only)
 //!   RELAY_MAX_PER_IP        concurrent sockets per source IP (default 24)
@@ -206,7 +206,7 @@ async fn main() {
 }
 
 fn load_settings() -> Result<Settings, String> {
-    let bind = env::var("RELAY_BIND").unwrap_or_else(|_| "127.0.0.1:8787".to_string());
+    let bind = env::var("RELAY_BIND").unwrap_or_else(|_| "127.0.0.1:8790".to_string());
     bind.parse::<SocketAddr>()
         .map_err(|_| format!("RELAY_BIND is not a valid socket address: {bind}"))?;
 

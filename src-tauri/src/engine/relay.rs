@@ -1,6 +1,6 @@
 //! Optional relay transport for internet sessions.
 //!
-//! The relay never terminates the RottmanDesk protocol: it forwards an already
+//! The relay never terminates the Rottman Desk protocol: it forwards an already
 //! encrypted byte stream between a host and a viewer. The host keeps an
 //! outbound control connection to the relay, so no inbound port or NAT
 //! traversal is required.
@@ -18,19 +18,20 @@
 //! ```
 //!
 //! A session token is single use and short lived. Both ends still exchange the
-//! normal RottmanDesk intro and handshake inside the tunnel, so the relay only
+//! normal Rottman Desk intro and handshake inside the tunnel, so the relay only
 //! ever sees ciphertext.
 
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
@@ -69,6 +70,15 @@ impl RelayConfig {
             secret: secret.trim().to_string(),
         })
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayCheck {
+    /// Whether the supplied device ID is currently registered with the relay.
+    pub online: bool,
+    /// Round-trip time for the WebSocket handshake and the presence reply.
+    pub latency_ms: u64,
 }
 
 /// Accept `https://`, `http://`, `wss://`, `ws://`, or a bare host and return a
@@ -140,6 +150,26 @@ pub async fn probe(cfg: &RelayConfig, id: &str) -> Result<(), String> {
         ),
         Control::Error { message } => Err(if message.is_empty() {
             "The relay rejected the request".to_string()
+        } else {
+            message
+        }),
+        _ => Err("The relay server sent an unexpected response".to_string()),
+    }
+}
+
+/// Verify that the relay answers and accepts our secret. Unlike [`probe`], this
+/// succeeds even when the device ID is offline, so Settings can confirm the
+/// server before hosting starts.
+pub async fn check(cfg: &RelayConfig, id: &str) -> Result<RelayCheck, String> {
+    let started = std::time::Instant::now();
+    let mut ws = dial(cfg, "/presence", "id", id).await?;
+    let control = wait_control(&mut ws, CONTROL_TIMEOUT).await?;
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match control {
+        Control::Presence { online } => Ok(RelayCheck { online, latency_ms }),
+        Control::Error { message } => Err(if message.is_empty() {
+            "The relay rejected the check".to_string()
         } else {
             message
         }),
@@ -224,6 +254,7 @@ async fn host_connection(
     }
 
     *backoff = 1;
+    crate::state::log_event(app, format!("relay registered: {} id={id}", cfg.url));
     update_host_status(app, |status| status.relay = true);
 
     let (mut sink, mut stream) = ws.split();
@@ -304,7 +335,12 @@ async fn dial(cfg: &RelayConfig, path: &str, param: &str, value: &str) -> Result
     let result = tokio::time::timeout(DIAL_TIMEOUT, connect_async(request))
         .await
         .map_err(|_| format!("The relay server did not answer within {} seconds", DIAL_TIMEOUT.as_secs()))?
-        .map_err(|e| format!("Could not connect to the relay server: {e}"))?;
+        .map_err(|err| match err {
+            WsError::Http(response) if matches!(response.status().as_u16(), 401 | 403) => {
+                "The relay rejected the connection. Check the relay secret.".to_string()
+            }
+            other => format!("Could not connect to the relay server: {other}"),
+        })?;
 
     Ok(result.0)
 }
@@ -399,8 +435,8 @@ mod tests {
             "wss://relay.example.com"
         );
         assert_eq!(
-            normalize_base("http://127.0.0.1:8787").unwrap(),
-            "ws://127.0.0.1:8787"
+            normalize_base("http://127.0.0.1:8790").unwrap(),
+            "ws://127.0.0.1:8790"
         );
         assert_eq!(
             normalize_base("wss://example.com/relay/").unwrap(),

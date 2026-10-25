@@ -1,9 +1,9 @@
-# RottmanDesk relay
+# Rottman Desk relay
 
-A small reverse-tunnel relay that lets a RottmanDesk host behind NAT accept sessions
+A small reverse-tunnel relay that lets a Rottman Desk host behind NAT accept sessions
 over the internet **without port forwarding**.
 
-The relay is a byte pipe. It never runs the RottmanDesk handshake and never sees
+The relay is a byte pipe. It never runs the Rottman Desk handshake and never sees
 plaintext: the host and viewer still perform the normal X25519 approval (or
 PBKDF2 password proof) and AES-256-GCM record encryption end to end. The relay only
 sees source addresses, device IDs, session timing, and ciphertext sizes.
@@ -46,7 +46,7 @@ The binary is `relay/target/release/rottmandesk-relay`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `RELAY_BIND` | `127.0.0.1:8787` | Listen address. Keep it on loopback behind a TLS proxy. |
+| `RELAY_BIND` | `127.0.0.1:8790` | Listen address. Keep it on loopback behind a TLS proxy. |
 | `RELAY_SECRET` | — | Shared secret. Required unless anonymous mode is enabled. Minimum 16 characters. |
 | `RELAY_ALLOW_ANONYMOUS` | — | `1` disables the secret check. Local testing only. |
 | `RELAY_MAX_PER_IP` | `24` | Concurrent sockets per source IP. |
@@ -71,7 +71,7 @@ certificates are not supported unless you also replace the trust store in a cust
 
 ```caddyfile
 relay.example.com {
-    reverse_proxy 127.0.0.1:8787
+    reverse_proxy 127.0.0.1:8790
 }
 ```
 
@@ -81,12 +81,12 @@ Systemd unit at `/etc/systemd/system/rottmandesk-relay.service`:
 
 ```ini
 [Unit]
-Description=RottmanDesk relay
+Description=Rottman Desk relay
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-Environment=RELAY_BIND=127.0.0.1:8787
+Environment=RELAY_BIND=127.0.0.1:8790
 Environment=RELAY_SECRET=replace-with-the-same-secret-as-the-app
 ExecStart=/usr/local/bin/rottmandesk-relay
 Restart=always
@@ -109,7 +109,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now rottmandesk-relay
 ```
 
-Open 80/443 for Caddy. Do **not** open 8787.
+Open 80/443 for Caddy. Do **not** open 8790.
 
 ### Docker
 
@@ -124,11 +124,11 @@ FROM debian:bookworm-slim
 RUN useradd --system --uid 10001 relay
 COPY --from=build /src/relay/target/release/rottmandesk-relay /usr/local/bin/
 USER relay
-EXPOSE 8787
+EXPOSE 8790
 ENTRYPOINT ["/usr/local/bin/rottmandesk-relay"]
 ```
 
-Run it on an internal network and let your TLS proxy reach `rottmandesk-relay:8787`.
+Run it on an internal network and let your TLS proxy reach `rottmandesk-relay:8790`.
 
 ## Using it
 
