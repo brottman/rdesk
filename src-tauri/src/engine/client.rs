@@ -92,7 +92,7 @@ struct ResolvedTarget {
 }
 
 /// Resolve a target, connect, and read the host's unauthenticated challenge
-/// offer. This confirms the machine is reachable and speaks RottmanDesk without
+/// offer. This confirms the machine is reachable and speaks Rottman Desk without
 /// asking for, sending, or checking a password.
 pub async fn contact(
     target: &str,
@@ -476,6 +476,29 @@ pub async fn run(
     let (frame_tx, mut frame_rx) = mpsc::channel::<Vec<u8>>(3);
     let (fail_tx, mut fail_rx) = mpsc::unbounded_channel::<String>();
 
+    // `read_record` is not cancellation safe. Keeping it in the select loop
+    // below means any local viewer message (a mouse move, key press, or ping)
+    // can cancel a partially read record and desynchronize the stream. Read in
+    // a dedicated task instead and hand complete records to the loop.
+    let (record_tx, mut record_rx) =
+        mpsc::channel::<Result<(u8, Vec<u8>), crypto::CryptoError>>(4);
+    let reader_crypto = channel.clone();
+    let reader_task = tokio::spawn(async move {
+        loop {
+            match crypto::read_record(&mut read, &reader_crypto).await {
+                Ok(record) => {
+                    if record_tx.send(Ok(record)).await.is_err() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    let _ = record_tx.send(Err(err)).await;
+                    break;
+                }
+            }
+        }
+    });
+
     let _ = ctrl_tx.send(WsOut::Json(
         json!({
             "type": "hello",
@@ -577,12 +600,12 @@ pub async fn run(
                     }
                 }
             }
-            record = crypto::read_record(&mut read, &channel) => {
+            record = record_rx.recv() => {
                 match record {
-                    Ok((KIND_FRAME, jpeg)) => {
+                    Some(Ok((KIND_FRAME, jpeg))) => {
                         let _ = frame_tx.try_send(jpeg);
                     }
-                    Ok((KIND_JSON, data)) => {
+                    Some(Ok((KIND_JSON, data))) => {
                         match serde_json::from_slice::<ServerMsg>(&data) {
                             Ok(ServerMsg::Stats { fps, kbps, width, height, input_enabled }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
@@ -633,12 +656,12 @@ pub async fn run(
                             }
                         }
                     }
-                    Ok((_, _)) => {}
-                    Err(crypto::CryptoError::Io(_)) => {
+                    Some(Ok((_, _))) => {}
+                    Some(Err(crypto::CryptoError::Io(_))) | None => {
                         end_reason = "The remote host closed the connection".to_string();
                         break Err(end_reason.clone());
                     }
-                    Err(err) => {
+                    Some(Err(err)) => {
                         end_reason = format!("Remote session error: {err}");
                         break Err(end_reason.clone());
                     }
@@ -647,6 +670,7 @@ pub async fn run(
         }
     };
 
+    reader_task.abort();
     let _ = ctrl_tx.send(WsOut::Close(end_reason.clone()));
     tokio::time::sleep(Duration::from_millis(80)).await;
     writer_task.abort();

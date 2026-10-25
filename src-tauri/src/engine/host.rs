@@ -147,6 +147,7 @@ fn spawn_session(
     let session_app = app.clone();
     let session_cfg = cfg.clone();
     let active_ref = active.clone();
+    let log_peer = peer.clone();
     tokio::spawn(async move {
         let result = session(
             session_app.clone(),
@@ -156,6 +157,13 @@ fn spawn_session(
             session_cancel.clone(),
         )
         .await;
+        match &result {
+            Ok(()) => crate::state::log_event(
+                &session_app,
+                format!("host session ended: {log_peer}"),
+            ),
+            Err(_) => {}
+        }
         if let Err(err) = result {
             if !session_cancel.is_cancelled() {
                 emit_host_error(&session_app, err);
@@ -209,6 +217,12 @@ fn queue_relay_session(
     });
 }
 
+enum ViewerInput {
+    Message(ClientMsg),
+    Closed,
+    Failed(String),
+}
+
 async fn session(
     app: AppHandle,
     cfg: HostConfig,
@@ -229,6 +243,7 @@ async fn session(
         Ok(Err(crypto::CryptoError::Io(_))) | Err(_) => return Ok(()),
         Ok(Err(err)) => return Err(format!("Viewer handshake failed: {err}")),
     };
+    crate::state::log_event(&app, format!("host session from {peer}: mode {mode}"));
 
     let mut approval_code = None;
     let key = match mode {
@@ -340,6 +355,13 @@ async fn session(
         };
         let data = serde_json::to_vec(&decision)
             .map_err(|e| format!("Could not encode the access decision: {e}"))?;
+        crate::state::log_event(
+            &app,
+            format!(
+                "host access {} for {peer}",
+                if accepted { "accepted" } else { "declined" }
+            ),
+        );
         let _ = timeout(
             Duration::from_secs(5),
             crypto::write_record(&mut writer, &channel, KIND_JSON, &data),
@@ -386,6 +408,51 @@ async fn session(
         Err(_) => return Err("Viewer did not request a screen stream in time".to_string()),
     };
 
+    crate::state::log_event(
+        &app,
+        format!(
+            "host stream requested by {peer}: {} fps, quality {}, max width {}",
+            start.0.fps, start.0.quality, start.0.max_width
+        ),
+    );
+
+    // `read_record` is not cancellation safe. A stats tick or a cancellation
+    // must not interrupt a partially read viewer record, so read in a dedicated
+    // task and feed complete messages into the main loop.
+    let (input_tx, mut input_rx) = mpsc::channel::<ViewerInput>(32);
+    let reader_crypto = channel.clone();
+    let reader_task = tokio::spawn(async move {
+        loop {
+            match crypto::read_record(&mut reader, &reader_crypto).await {
+                Ok((KIND_JSON, data)) => {
+                    let message = match serde_json::from_slice::<ClientMsg>(&data) {
+                        Ok(message) => ViewerInput::Message(message),
+                        Err(err) => {
+                            ViewerInput::Failed(format!("Viewer sent an invalid command: {err}"))
+                        }
+                    };
+                    let failed = matches!(&message, ViewerInput::Failed(_));
+                    if input_tx.send(message).await.is_err() || failed {
+                        break;
+                    }
+                }
+                Ok((KIND_FRAME, _)) | Ok((_, _)) => {}
+                Err(crypto::CryptoError::Io(_)) => {
+                    let _ = input_tx.send(ViewerInput::Closed).await;
+                    break;
+                }
+                Err(err) => {
+                    let _ = input_tx
+                        .send(ViewerInput::Failed(format!(
+                            "Viewer connection ended: {err}"
+                        )))
+                        .await;
+                    break;
+                }
+            }
+        }
+    });
+
     let settings = start.0;
     let viewer_name = util::sanitize_label(&start.1, 64);
     let peer_label = if viewer_name == "Unknown" || viewer_name.is_empty() {
@@ -416,8 +483,31 @@ async fn session(
     let frame_width = Arc::new(AtomicU32::new(0));
     let frame_height = Arc::new(AtomicU32::new(0));
 
-    let mut capture_session = capture::CaptureSession::start(&cfg.monitor, live.clone())
-        .map_err(|e| format!("Could not start screen capture: {e}"))?;
+    let mut capture_session = match capture::CaptureSession::start(&cfg.monitor, live.clone()) {
+        Ok(session) => {
+            if let Some(note) = session.startup_note() {
+                crate::state::log_event(&app, format!("host capture fallback: {note}"));
+            }
+            crate::state::log_event(
+                &app,
+                format!("host capture started ({})", session.backend_name()),
+            );
+            session
+        }
+        Err(err) => {
+            let message = format!("Could not start screen capture: {err}");
+            if let Ok(data) = serde_json::to_vec(&ServerMsg::Error {
+                message: message.clone(),
+            }) {
+                let _ = timeout(
+                    Duration::from_secs(2),
+                    crypto::write_record(&mut writer, &channel, KIND_JSON, &data),
+                )
+                .await;
+            }
+            return Err(message);
+        }
+    };
     let capture_error_handle = capture_session.error_handle();
     let capture_frames = capture_session
         .take_frames()
@@ -534,48 +624,36 @@ async fn session(
                     status.allow_input = allowed;
                 });
             }
-            record = crypto::read_record(&mut reader, &channel) => {
-                match record {
-                    Ok((KIND_JSON, data)) => {
-                        match serde_json::from_slice::<ClientMsg>(&data) {
-                            Ok(ClientMsg::Start { fps, quality, max_width, name }) => {
-                                live.set(CaptureSettings::clamped(fps, quality, max_width));
-                                if !name.trim().is_empty() {
-                                    update_host_status(&app, |status| {
-                                        status.peer = Some(format!("{} · {peer}", util::sanitize_label(&name, 64)));
-                                    });
-                                }
-                            }
-                            Ok(ClientMsg::Ping { stamp }) => {
-                                let _ = ctrl_tx.send(ServerMsg::Pong { t: stamp });
-                            }
-                            Ok(ClientMsg::Bye) => break Ok(()),
-                            Ok(ClientMsg::RequestAccess { .. }) => {}
-                            Ok(message @ (ClientMsg::Pointer { .. } | ClientMsg::Button { .. } | ClientMsg::Wheel { .. } | ClientMsg::Key { .. })) => {
-                                if cfg.allow_input.load(Ordering::Relaxed) {
-                                    if let Err(err) = input_state.apply(&message) {
-                                        eprintln!("input injection warning: {err}");
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                break Err(format!("Viewer sent an invalid command: {err}"));
+            input = input_rx.recv() => {
+                match input {
+                    Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name })) => {
+                        live.set(CaptureSettings::clamped(fps, quality, max_width));
+                        if !name.trim().is_empty() {
+                            update_host_status(&app, |status| {
+                                status.peer = Some(format!("{} · {peer}", util::sanitize_label(&name, 64)));
+                            });
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::Ping { stamp })) => {
+                        let _ = ctrl_tx.send(ServerMsg::Pong { t: stamp });
+                    }
+                    Some(ViewerInput::Message(ClientMsg::Bye)) => break Ok(()),
+                    Some(ViewerInput::Message(ClientMsg::RequestAccess { .. })) => {}
+                    Some(ViewerInput::Message(message @ (ClientMsg::Pointer { .. } | ClientMsg::Button { .. } | ClientMsg::Wheel { .. } | ClientMsg::Key { .. }))) => {
+                        if cfg.allow_input.load(Ordering::Relaxed) {
+                            if let Err(err) = input_state.apply(&message) {
+                                eprintln!("input injection warning: {err}");
                             }
                         }
                     }
-                    Ok((KIND_FRAME, _)) => {}
-                    Ok((_, _)) => {}
-                    Err(err) => {
-                        break match err {
-                            crypto::CryptoError::Io(_) => Ok(()),
-                            other => Err(format!("Viewer connection ended: {other}")),
-                        };
-                    }
+                    Some(ViewerInput::Closed) | None => break Ok(()),
+                    Some(ViewerInput::Failed(message)) => break Err(message),
                 }
             }
         }
     };
 
+    reader_task.abort();
     capture_session.stop();
     let _ = capture_forward.join();
     input_state.release_all();

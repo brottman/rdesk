@@ -127,8 +127,10 @@ impl LiveSettings {
 mod stream_impl {
     use super::*;
     use std::error::Error;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
     use std::sync::Mutex;
+    use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
     use fast_image_resize::images::Image as FirImage;
@@ -148,60 +150,54 @@ mod stream_impl {
     type CaptureError = Box<dyn Error + Send + Sync>;
 
     pub struct CaptureSession {
-        control: Option<CaptureControl<WgcHandler, CaptureError>>,
+        backend: Backend,
         frames: Option<Receiver<crate::engine::protocol::Frame>>,
         error: Arc<Mutex<Option<String>>>,
+        startup_note: Option<String>,
+    }
+
+    enum Backend {
+        Wgc(Option<CaptureControl<WgcHandler, CaptureError>>),
+        Gdi(GdiCapture),
+    }
+
+    struct GdiCapture {
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
     }
 
     impl CaptureSession {
         pub fn start(monitor: &Monitor, settings: Arc<LiveSettings>) -> Result<Self, String> {
-            let by_name = WgcMonitor::enumerate().ok().and_then(|monitors| {
-                monitors.into_iter().find(|candidate| {
-                    candidate
-                        .device_name()
-                        .map(|name| name == monitor.name)
-                        .unwrap_or(false)
-                })
-            });
-            let wgc_monitor = by_name
-                .or_else(|| WgcMonitor::from_index(monitor.index + 1).ok())
-                .ok_or_else(|| {
-                    format!("Could not select display {} for capture", monitor.index + 1)
-                })?;
             let (frame_tx, frame_rx) = sync_channel(3);
             let error = Arc::new(Mutex::new(None));
-            let make_settings = |border: DrawBorderSettings| {
-                Settings::new(
-                    wgc_monitor,
-                    CursorCaptureSettings::WithCursor,
-                    border,
-                    SecondaryWindowSettings::Include,
-                    MinimumUpdateIntervalSettings::Custom(Duration::from_millis(10)),
-                    DirtyRegionSettings::Default,
-                    ColorFormat::Bgra8,
-                    (settings.clone(), frame_tx.clone(), error.clone()),
-                )
-            };
-            // Hiding the capture border needs Windows 11. Fall back to the
-            // system default on older Windows builds so streaming still starts.
-            let control = match WgcHandler::start_free_threaded(make_settings(
-                DrawBorderSettings::WithoutBorder,
-            )) {
-                Ok(control) => control,
-                Err(first) => WgcHandler::start_free_threaded(make_settings(
-                    DrawBorderSettings::Default,
-                ))
-                .map_err(|second| {
-                    format!(
-                        "Could not start Windows Graphics Capture: {first}; fallback failed: {second}"
-                    )
-                })?,
-            };
-            Ok(Self {
-                control: Some(control),
-                frames: Some(frame_rx),
-                error,
-            })
+
+            match start_wgc(monitor, settings.clone(), frame_tx.clone(), error.clone()) {
+                Ok(control) => Ok(Self {
+                    backend: Backend::Wgc(Some(control)),
+                    frames: Some(frame_rx),
+                    error,
+                    startup_note: None,
+                }),
+                Err(wgc_error) => {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let thread = start_gdi(
+                        monitor,
+                        settings,
+                        frame_tx,
+                        error.clone(),
+                        stop.clone(),
+                    )?;
+                    Ok(Self {
+                        backend: Backend::Gdi(GdiCapture {
+                            stop,
+                            thread: Some(thread),
+                        }),
+                        frames: Some(frame_rx),
+                        error,
+                        startup_note: Some(wgc_error),
+                    })
+                }
+            }
         }
 
         pub fn take_frames(&mut self) -> Option<Receiver<crate::engine::protocol::Frame>> {
@@ -212,9 +208,30 @@ mod stream_impl {
             self.error.clone()
         }
 
+        pub fn backend_name(&self) -> &'static str {
+            match &self.backend {
+                Backend::Wgc(_) => "Windows Graphics Capture",
+                Backend::Gdi(_) => "GDI BitBlt fallback",
+            }
+        }
+
+        pub fn startup_note(&self) -> Option<&str> {
+            self.startup_note.as_deref()
+        }
+
         pub fn stop(&mut self) {
-            if let Some(control) = self.control.take() {
-                let _ = control.stop();
+            match &mut self.backend {
+                Backend::Wgc(control) => {
+                    if let Some(control) = control.take() {
+                        let _ = control.stop();
+                    }
+                }
+                Backend::Gdi(gdi) => {
+                    gdi.stop.store(true, Ordering::Relaxed);
+                    if let Some(thread) = gdi.thread.take() {
+                        let _ = thread.join();
+                    }
+                }
             }
             self.frames.take();
         }
@@ -223,6 +240,52 @@ mod stream_impl {
     impl Drop for CaptureSession {
         fn drop(&mut self) {
             self.stop();
+        }
+    }
+
+    fn start_wgc(
+        monitor: &Monitor,
+        settings: Arc<LiveSettings>,
+        frame_tx: SyncSender<crate::engine::protocol::Frame>,
+        error: Arc<Mutex<Option<String>>>,
+    ) -> Result<CaptureControl<WgcHandler, CaptureError>, String> {
+        let by_name = WgcMonitor::enumerate().ok().and_then(|monitors| {
+            monitors.into_iter().find(|candidate| {
+                candidate
+                    .device_name()
+                    .map(|name| name == monitor.name)
+                    .unwrap_or(false)
+            })
+        });
+        let wgc_monitor = by_name
+            .or_else(|| WgcMonitor::from_index(monitor.index + 1).ok())
+            .ok_or_else(|| {
+                format!("Could not select display {} for capture", monitor.index + 1)
+            })?;
+        let make_settings = |border: DrawBorderSettings| {
+            Settings::new(
+                wgc_monitor,
+                CursorCaptureSettings::WithCursor,
+                border,
+                SecondaryWindowSettings::Include,
+                MinimumUpdateIntervalSettings::Custom(Duration::from_millis(10)),
+                DirtyRegionSettings::Default,
+                ColorFormat::Bgra8,
+                (settings.clone(), frame_tx.clone(), error.clone()),
+            )
+        };
+        // Hiding the capture border needs Windows 11. Fall back to the system
+        // default on older Windows builds so streaming still starts.
+        match WgcHandler::start_free_threaded(make_settings(DrawBorderSettings::WithoutBorder)) {
+            Ok(control) => Ok(control),
+            Err(first) => WgcHandler::start_free_threaded(make_settings(
+                DrawBorderSettings::Default,
+            ))
+            .map_err(|second| {
+                format!(
+                    "Windows Graphics Capture failed ({first}); retry failed ({second})"
+                )
+            }),
         }
     }
 
@@ -283,50 +346,251 @@ mod stream_impl {
                 return Ok(());
             }
             let data = buffer.as_nopadding_buffer(&mut self.scratch);
-            let target_width = width.min(settings.max_width as u32).max(1);
-            let target_height = ((height as u64 * target_width as u64) / width as u64).max(1) as u32;
+            encode_bgra(data, width, height, settings, &self.tx)
+        }
+    }
 
-            let mut jpeg = Vec::new();
-            if target_width == width {
-                let encoder = Encoder::new(&mut jpeg, settings.quality);
-                encoder
-                    .encode(data, width as u16, height as u16, ColorType::Bgra)
-                    .map_err(|e| format!("JPEG encode failed: {e}"))?;
-                let frame = crate::engine::protocol::Frame {
-                    jpeg,
-                    width,
-                    height,
-                };
-                let _ = self.tx.try_send(frame);
-            } else {
-                let source = FirImage::from_vec_u8(
-                    width,
-                    height,
-                    data.to_vec(),
-                    PixelType::U8x4,
+    fn encode_bgra(
+        data: &[u8],
+        width: u32,
+        height: u32,
+        settings: CaptureSettings,
+        tx: &SyncSender<crate::engine::protocol::Frame>,
+    ) -> Result<(), String> {
+        let target_width = width.min(settings.max_width as u32).max(1);
+        let target_height = ((height as u64 * target_width as u64) / width as u64).max(1) as u32;
+
+        let mut jpeg = Vec::new();
+        if target_width == width {
+            let encoder = Encoder::new(&mut jpeg, settings.quality);
+            encoder
+                .encode(data, width as u16, height as u16, ColorType::Bgra)
+                .map_err(|e| format!("JPEG encode failed: {e}"))?;
+            let frame = crate::engine::protocol::Frame {
+                jpeg,
+                width,
+                height,
+            };
+            let _ = tx.try_send(frame);
+        } else {
+            let source =
+                FirImage::from_vec_u8(width, height, data.to_vec(), PixelType::U8x4)
+                    .map_err(|e| format!("Could not prepare frame for resizing: {e}"))?;
+            let mut destination = FirImage::new(target_width, target_height, PixelType::U8x4);
+            Resizer::new()
+                .resize(&source, &mut destination, None)
+                .map_err(|e| format!("Could not resize the captured frame: {e}"))?;
+            let encoder = Encoder::new(&mut jpeg, settings.quality);
+            encoder
+                .encode(
+                    destination.buffer(),
+                    target_width as u16,
+                    target_height as u16,
+                    ColorType::Bgra,
                 )
-                .map_err(|e| format!("Could not prepare frame for resizing: {e}"))?;
-                let mut destination = FirImage::new(target_width, target_height, PixelType::U8x4);
-                Resizer::new()
-                    .resize(&source, &mut destination, None)
-                    .map_err(|e| format!("Could not resize the captured frame: {e}"))?;
-                let encoder = Encoder::new(&mut jpeg, settings.quality);
-                encoder
-                    .encode(
-                        destination.buffer(),
-                        target_width as u16,
-                        target_height as u16,
-                        ColorType::Bgra,
-                    )
-                    .map_err(|e| format!("JPEG encode failed: {e}"))?;
-                let frame = crate::engine::protocol::Frame {
-                    jpeg,
-                    width: target_width,
-                    height: target_height,
-                };
-                let _ = self.tx.try_send(frame);
+                .map_err(|e| format!("JPEG encode failed: {e}"))?;
+            let frame = crate::engine::protocol::Frame {
+                jpeg,
+                width: target_width,
+                height: target_height,
+            };
+            let _ = tx.try_send(frame);
+        }
+        Ok(())
+    }
+
+    /// BitBlt fallback for desktops where Windows Graphics Capture cannot start
+    /// (older builds, some VMs, and some remote sessions).
+    fn start_gdi(
+        monitor: &Monitor,
+        settings: Arc<LiveSettings>,
+        frame_tx: SyncSender<crate::engine::protocol::Frame>,
+        error: Arc<Mutex<Option<String>>>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<JoinHandle<()>, String> {
+        // Capture one frame up front so an unsupported desktop is reported now,
+        // not after the session claims to have started.
+        let first = capture_gdi_frame(monitor)?;
+        let monitor = monitor.clone();
+        std::thread::Builder::new()
+            .name("rottmandesk-gdi-capture".to_string())
+            .spawn(move || {
+                let mut next = Some(first);
+                let mut last = Instant::now() - Duration::from_secs(1);
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let current = settings.get();
+                    let interval =
+                        Duration::from_millis(1000 / current.fps.max(5) as u64);
+                    if last.elapsed() < interval {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    last = Instant::now();
+                    let data = match next.take() {
+                        Some(data) => data,
+                        None => match capture_gdi_frame(&monitor) {
+                            Ok(data) => data,
+                            Err(err) => {
+                                if let Ok(mut slot) = error.lock() {
+                                    *slot = Some(err);
+                                }
+                                break;
+                            }
+                        },
+                    };
+                    if let Err(err) =
+                        encode_bgra(&data, monitor.width, monitor.height, current, &frame_tx)
+                    {
+                        if let Ok(mut slot) = error.lock() {
+                            *slot = Some(err);
+                        }
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("Could not start the GDI capture thread: {e}"))
+    }
+
+    fn capture_gdi_frame(monitor: &Monitor) -> Result<Vec<u8>, String> {
+        use std::mem::{size_of, zeroed};
+        use windows_sys::Win32::Graphics::Gdi::{
+            BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
+            ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+            DIB_RGB_COLORS, SRCCOPY,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DrawIconEx, GetCursorInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL,
+        };
+
+        let width = monitor.width.max(1) as i32;
+        let height = monitor.height.max(1) as i32;
+
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            if screen.is_null() {
+                return Err("Could not get the screen device context".to_string());
             }
-            Ok(())
+            let memory = CreateCompatibleDC(screen);
+            if memory.is_null() {
+                ReleaseDC(std::ptr::null_mut(), screen);
+                return Err("Could not create a capture device context".to_string());
+            }
+
+            let mut info: BITMAPINFO = zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..zeroed()
+            };
+
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(
+                screen,
+                &info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
+            if bitmap.is_null() || bits.is_null() {
+                DeleteDC(memory);
+                ReleaseDC(std::ptr::null_mut(), screen);
+                return Err("Could not allocate the capture bitmap".to_string());
+            }
+
+            let previous = SelectObject(memory, bitmap);
+            let copied = BitBlt(
+                memory,
+                0,
+                0,
+                width,
+                height,
+                screen,
+                monitor.x,
+                monitor.y,
+                SRCCOPY | CAPTUREBLT,
+            );
+            if copied != 0 {
+                // BitBlt does not include the pointer, so draw the real cursor
+                // into the frame. The viewer hides its local cursor.
+                let mut cursor: CURSORINFO = zeroed();
+                cursor.cbSize = size_of::<CURSORINFO>() as u32;
+                let got_cursor = GetCursorInfo(&mut cursor);
+                if got_cursor != 0
+                    && cursor.flags & CURSOR_SHOWING != 0
+                    && !cursor.hCursor.is_null()
+                {
+                    let cursor_x = cursor.ptScreenPos.x - monitor.x;
+                    let cursor_y = cursor.ptScreenPos.y - monitor.y;
+                    if cursor_x >= 0 && cursor_y >= 0 && cursor_x < width && cursor_y < height
+                    {
+                        DrawIconEx(
+                            memory,
+                            cursor_x,
+                            cursor_y,
+                            cursor.hCursor,
+                            0,
+                            0,
+                            0,
+                            std::ptr::null_mut(),
+                            DI_NORMAL,
+                        );
+                    }
+                }
+            }
+            SelectObject(memory, previous);
+
+            let result = if copied != 0 {
+                let len = width as usize * height as usize * 4;
+                Ok(std::slice::from_raw_parts(bits as *const u8, len).to_vec())
+            } else {
+                Err("BitBlt failed; the desktop may be locked or unavailable".to_string())
+            };
+
+            DeleteObject(bitmap);
+            DeleteDC(memory);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            result
+        }
+    }
+
+    #[cfg(test)]
+    mod gdi_tests {
+        use super::*;
+
+        #[test]
+        #[ignore = "requires an interactive Windows desktop"]
+        fn gdi_fallback_captures_a_frame() {
+            let monitors = crate::engine::capture::list_monitors().expect("monitors");
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(
+                    monitors[0].x + 400,
+                    monitors[0].y + 400,
+                );
+            }
+            std::thread::sleep(Duration::from_millis(80));
+            let live = Arc::new(LiveSettings::new(CaptureSettings::clamped(15, 72, 1600)));
+            let (tx, rx) = sync_channel(3);
+            let error = Arc::new(Mutex::new(None));
+            let stop = Arc::new(AtomicBool::new(false));
+            let handle =
+                start_gdi(&monitors[0], live, tx, error.clone(), stop.clone()).expect("gdi start");
+            let frame = rx.recv_timeout(Duration::from_secs(5)).expect("a frame");
+            assert!(frame.width > 0 && frame.height > 0);
+            assert!(frame.jpeg.len() > 1000);
+            assert!(error.lock().expect("error lock").is_none());
+            let out = std::env::temp_dir().join("rottmandesk-gdi-test.jpg");
+            std::fs::write(&out, &frame.jpeg).expect("write frame");
+            eprintln!("gdi frame at {}", out.display());
+            stop.store(true, Ordering::Relaxed);
+            let _ = handle.join();
         }
     }
 }
