@@ -1,12 +1,12 @@
-# RottmanDesk
+# Rottman Desk
 
 **A RustDesk-inspired remote desktop, rebuilt with Tauri 2, Rust, and React.**
 
-![RottmanDesk home screen](docs/screenshots/home.png)
+![Rottman Desk home screen](docs/screenshots/home.png)
 
 ![Host approval prompt with verification code](docs/screenshots/approval.png)
 
-RottmanDesk is an independent recreation of the RustDesk remote-control experience for
+Rottman Desk is an independent recreation of the RustDesk remote-control experience for
 trusted Windows PCs, on a local network or through a relay you host yourself. It
 captures a Windows desktop with Windows Graphics Capture, streams JPEG frames over an
 AES-256-GCM encrypted channel, and injects mouse and keyboard input with Win32
@@ -20,7 +20,7 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 
 - **9-digit device ID + host approval** with a RustDesk-style home screen.
 - **Two-stage connection**: enter an ID/address and contact the machine first. No password
-  is requested until the endpoint answers as a RottmanDesk host.
+  is requested until the endpoint answers as a Rottman Desk host.
 - **No-password access**: the viewer requests access and the target machine shows an
   Accept/Deny prompt with a matching 6-digit verification code. The viewer is admitted
   only if the host accepts.
@@ -54,7 +54,7 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 | Address book, terminal, port forwarding, camera view | Navigation placeholders only |
 | Service mode, unattended install, elevation / UAC secure desktop | Not implemented |
 | Mobile / macOS / Linux host | Not implemented; Windows is the only validated host |
-| RustDesk protocol compatibility | Not attempted; RottmanDesk uses its own protocol |
+| RustDesk protocol compatibility | Not attempted; Rottman Desk uses its own protocol |
 
 ## Requirements
 
@@ -76,16 +76,16 @@ npm run tauri dev
 Tauri opens the desktop app. On the host:
 
 1. Click **Start** under *This device* (or leave auto-start enabled after the first run).
-2. Allow **RottmanDesk** through Windows Firewall for **Private networks** if prompted.
+2. Allow **Rottman Desk** through Windows Firewall for **Private networks** if prompted.
 3. Share the displayed 9-digit ID with the viewer. The password is only needed if the
    viewer uses the optional password fallback.
 
 On the other PC:
 
-1. Open RottmanDesk.
+1. Open Rottman Desk.
 2. Enter the **9-digit ID**, or the host's direct address (`192.168.1.20:47100`), and
-   click **Continue**. RottmanDesk tries LAN discovery first, then the relay if one is
-   configured, and verifies that the endpoint speaks the RottmanDesk protocol.
+   click **Continue**. Rottman Desk tries LAN discovery first, then the relay if one is
+   configured, and verifies that the endpoint speaks the Rottman Desk protocol.
 3. Click **Request access**. The target machine shows an Accept/Deny prompt with a
    matching verification code. Nothing is sent until the host accepts.
 4. To use the optional fallback instead, click **Use the host password instead**, enter
@@ -105,7 +105,7 @@ Windows Firewall rule is needed for relay sessions. All session bytes — includ
 handshake — stay inside the existing end-to-end encryption; the relay cannot read frames
 or input.
 
-After a **password** connection's stream starts, RottmanDesk asks whether to save this
+After a **password** connection's stream starts, Rottman Desk asks whether to save this
 machine's password. Nothing is saved before the connection is authenticated and the first
 frame arrives. Saved passwords are encrypted with Windows DPAPI, keyed by the remote
 9-digit ID, and can be removed in **Settings → Saved machines**. Clicking a saved
@@ -122,8 +122,11 @@ The host can stop accepting sessions with **Stop**, or disable remote input with
 | `47100` | TCP | Encrypted screen + input stream (configurable) |
 | `47101` | UDP | 9-digit ID discovery announcements (configurable) |
 | `443` | TCP | Outbound only, to your relay for internet sessions |
+| `8790` | TCP | Self-hosted relay WebSocket (server side, configurable via `RELAY_BIND`) |
 
-If ID discovery is blocked by the network, direct `IP:port` works without UDP.
+If ID discovery is blocked by the network, direct `IP:port` works without UDP. The
+relay port is only opened on the machine running the relay; put it behind a TLS proxy
+when it is reachable from the internet.
 
 ### Building
 
@@ -183,7 +186,7 @@ See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
 - **Relay:** an optional self-hosted relay forwards encrypted bytes between the two
   machines. It authenticates clients with a shared `RELAY_SECRET`, sees device IDs and
   traffic volumes, and cannot decrypt session content. The TLS connection to the relay
-  protects that secret in transit; the RottmanDesk encryption runs end to end inside it.
+  protects that secret in transit; the Rottman Desk encryption runs end to end inside it.
 - **Password fallback:** both sides derive a 256-bit key from the password using
   **PBKDF2-HMAC-SHA256** (120,000 rounds, 16-byte random salt). The viewer proves
   knowledge of the password with an HMAC; the password itself is never transmitted.
@@ -200,17 +203,17 @@ See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
 - Passwords saved for remote machines are **not** stored in plaintext. `saved_devices.json`
   contains only Windows DPAPI ciphertext, scoped to the current Windows user. They can be
   removed from **Settings → Saved machines**.
-- On first launch after the TauriDesk → RottmanDesk rename, existing settings and
+- On first launch after the TauriDesk → Rottman Desk rename, existing settings and
   DPAPI-encrypted saved passwords are copied from
   `%APPDATA%\com.tauridesk.desktop` to the new application folder. The rename also bumps
-  the wire protocol to v3, so old TauriDesk and new RottmanDesk builds cannot connect to
+  the wire protocol to v3, so old TauriDesk and new Rottman Desk builds cannot connect to
   each other.
 - Approval mode gives each session an ephemeral key. Anyone who can reach the port can
   *request* access, but the host must explicitly accept. Compare the 6-digit code on both
   screens if you want to detect a man-in-the-middle.
 - There is **no cloud identity**. The approval decision and the optional password are the
   trust boundary. This is designed for trusted LANs and a relay you control.
-- RottmanDesk is for devices you own or are explicitly authorized to access. Do not use it
+- Rottman Desk is for devices you own or are explicitly authorized to access. Do not use it
   to access other people's machines.
 
 More detail: [Security notes](docs/SECURITY.md).
@@ -285,7 +288,7 @@ checklists.
   screen may report low FPS/bitrate. That is expected and saves bandwidth.
 - **UAC secure desktop, the lock screen, and some protected content cannot be captured.**
 - **Ctrl+Alt+Delete and elevated windows** are not injectable from a normal-integrity
-  process. Run RottmanDesk at the same integrity level as the apps you need to control.
+  process. Run Rottman Desk at the same integrity level as the apps you need to control.
 - **Self-connect** (`127.0.0.1` on the same machine) works for diagnostics but creates a
   mirror and a pointer feedback loop. Use two machines for a real test.
 - **JPEG is bandwidth-heavy** compared with H.264/VP9. Balanced mode typically uses
@@ -296,7 +299,7 @@ checklists.
 
 ## License and attribution
 
-RottmanDesk is licensed under **AGPL-3.0-or-later**. It is an independent implementation
+Rottman Desk is licensed under **AGPL-3.0-or-later**. It is an independent implementation
 and is **not affiliated with, endorsed by, or a replacement for RustDesk**. RustDesk is a
 product of Purslane Tech Pte. Ltd. No RustDesk source code is included in this project;
 the public source was used only as a reference for observed UI measurements and

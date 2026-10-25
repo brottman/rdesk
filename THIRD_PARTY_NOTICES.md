@@ -1,6 +1,6 @@
 # Third-party notices
 
-RottmanDesk is an independent AGPL-3.0-or-later project. It depends on the following
+Rottman Desk is an independent AGPL-3.0-or-later project. It depends on the following
 open-source projects. This list is informational; the authoritative license text for
 each dependency is shipped by its package.
 
@@ -40,10 +40,10 @@ each dependency is shipped by its package.
 ## Reference material
 
 RustDesk is a separate project by Purslane Tech Pte. Ltd., licensed under AGPL-3.0.
-RottmanDesk is **not** a fork and does not include RustDesk source code or assets. The
+Rottman Desk is **not** a fork and does not include RustDesk source code or assets. The
 public RustDesk source was consulted read-only for observed UI measurements (see
 `docs/REA-SPEC.md`). RustDesk and its logos are trademarks of their owner; this project
 is not affiliated with or endorsed by RustDesk.
 
 REA (Reverse Engineer Anything) is a separate MIT-licensed project used locally for
-analysis. It is not a runtime dependency of RottmanDesk.
+analysis. It is not a runtime dependency of Rottman Desk.

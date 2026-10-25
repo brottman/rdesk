@@ -24,7 +24,7 @@ Last verified results (2026-10-24):
   bidirectional byte relay test.
 - `cargo check`: passed with no warnings.
 - Capture smoke test, release build, and installed-app checks below were verified on
-  2026-10-22 and were not re-run for the relay change or the RottmanDesk rename.
+  2026-10-22 and were not re-run for the relay change or the Rottman Desk rename.
 
 The ignored capture test requires an interactive Windows desktop:
 
@@ -72,7 +72,7 @@ testing is recommended for latency/input evaluation.
 ## Two-device checklist
 
 1. Put both Windows PCs on the same trusted LAN (or a VPN).
-2. Install/run RottmanDesk on both.
+2. Install/run Rottman Desk on both.
 3. On the host, click **Start**. Approve the Windows Firewall prompt for **Private**
    networks. Confirm the host card says **Ready for connections**.
 4. On the viewer, open **Nearby** and click **Scan LAN**; the host should appear within a
@@ -91,7 +91,7 @@ testing is recommended for latency/input evaluation.
 ## Relay checklist
 
 Run the relay locally first (`RELAY_SECRET=local-test-secret-123
-RELAY_BIND=127.0.0.1:8787 cargo run`), then set both apps to `ws://127.0.0.1:8787`
+RELAY_BIND=127.0.0.1:8790 cargo run`), then set both apps to `ws://127.0.0.1:8790`
 with the same 16+ character relay secret.
 
 1. Start the relay, then start hosting. The host card should show **Relay: connected**.

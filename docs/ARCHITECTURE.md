@@ -2,7 +2,7 @@
 
 ## Overview
 
-RottmanDesk has two roles in one Tauri application:
+Rottman Desk has two roles in one Tauri application:
 
 - **Host** — listens on TCP, authenticates a viewer, captures a display, streams JPEG
   frames, and applies input events. It can also register with a relay over an outbound
@@ -61,7 +61,7 @@ RottmanDesk has two roles in one Tauri application:
 2. The viewer resolves an ID via UDP discovery, then the relay, or parses `IP[:port]`.
 3. **Contact:** the viewer opens TCP, reads the host's unauthenticated 58-byte intro
    (protocol version, salt, host ephemeral public key), validates the magic/version, and
-   disconnects. This confirms the endpoint is reachable and is a RottmanDesk host. No
+   disconnects. This confirms the endpoint is reachable and is a Rottman Desk host. No
    password or key material is sent.
 4. The viewer reconnects and chooses an authentication mode:
    - **Approval** (default): ephemeral X25519 key agreement, a host Accept/Deny prompt,
@@ -80,7 +80,7 @@ byte stream instead; see [Relay transport](#relay-transport).
 
 The relay is optional and off unless `relay_url` is set. It exists so a host behind NAT
 can accept sessions without an inbound port. The relay never participates in the
-RottmanDesk handshake: it forwards bytes.
+Rottman Desk handshake: it forwards bytes.
 
 ```text
 Host                                              Relay                         Viewer
@@ -97,7 +97,7 @@ Host                                              Relay                         
    24-byte token and pushes `{"t":"session","token":...}` to the host's control channel.
 4. The host dials `/data?token=...`, the relay sends `{"t":"attached"}` to both data
    sockets, and then splices binary WebSocket messages. Everything after that point is
-   the normal RottmanDesk intro, handshake, and encrypted records.
+   the normal Rottman Desk intro, handshake, and encrypted records.
 5. One viewer per ID at a time, matching the app's single-session limit. The viewer is
    told `{"t":"error","message":...}` for offline, busy, or expired sessions.
 
