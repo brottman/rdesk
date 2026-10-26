@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{self, Config};
 use crate::engine::crypto::{ChannelCrypto, Intro};
 use crate::engine::BoxedIo;
+use rdesk_core::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,6 +191,127 @@ pub fn emit_viewer_closed(app: &AppHandle, viewer_id: u64, reason: impl Into<Str
             reason,
         },
     );
+}
+
+/// Tauri-backed host events for the portable, in-process host. The service and
+/// agent provide the same trait over their IPC pipe.
+pub struct TauriHostEvents {
+    app: AppHandle,
+}
+
+impl TauriHostEvents {
+    pub fn new(app: AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl HostEvents for TauriHostEvents {
+    fn log(&self, message: String) {
+        log_event(&self.app, message);
+    }
+
+    fn error(&self, message: String) {
+        emit_host_error(&self.app, message);
+    }
+
+    fn status(&self, update: HostStatusUpdate) {
+        update_host_status(&self.app, |status| apply_host_status(status, update));
+    }
+
+    fn open_approval(&self, request: ApprovalRequest) -> Result<oneshot::Receiver<bool>, String> {
+        let (sender, receiver) = oneshot::channel();
+        {
+            let state = self.app.state::<AppState>();
+            let mut slot = state
+                .pending_request
+                .lock()
+                .expect("pending request lock poisoned");
+            if slot.is_some() {
+                return Err("Another access request is already pending".to_string());
+            }
+            *slot = Some(PendingRequest {
+                id: request.request_id.clone(),
+                sender,
+            });
+        }
+        let _ = self.app.emit(
+            "connection-request",
+            ConnectionRequestEvent {
+                request_id: request.request_id,
+                peer: request.peer,
+                name: request.name,
+                code: request.code,
+            },
+        );
+        Ok(receiver)
+    }
+
+    fn close_approval(&self, request_id: &str) {
+        {
+            let state = self.app.state::<AppState>();
+            let mut slot = state
+                .pending_request
+                .lock()
+                .expect("pending request lock poisoned");
+            if slot.as_ref().is_some_and(|request| request.id == request_id) {
+                slot.take();
+            }
+        }
+        let _ = self
+            .app
+            .emit("connection-request-closed", request_id.to_string());
+    }
+}
+
+fn apply_host_status(status: &mut HostStatus, update: HostStatusUpdate) {
+    match update {
+        HostStatusUpdate::Connected {
+            peer,
+            monitor,
+            allow_input,
+        } => {
+            status.running = true;
+            status.connected = true;
+            status.peer = Some(peer);
+            status.monitor = monitor;
+            status.width = 0;
+            status.height = 0;
+            status.fps = 0.0;
+            status.kbps = 0.0;
+            status.allow_input = allow_input;
+        }
+        HostStatusUpdate::Stats {
+            fps,
+            kbps,
+            width,
+            height,
+            allow_input,
+        } => {
+            status.fps = fps;
+            status.kbps = kbps;
+            status.width = width;
+            status.height = height;
+            status.allow_input = allow_input;
+        }
+        HostStatusUpdate::Peer { label } => {
+            status.peer = Some(label);
+        }
+        HostStatusUpdate::Disconnected { allow_input } => {
+            status.connected = false;
+            status.peer = None;
+            status.fps = 0.0;
+            status.kbps = 0.0;
+            status.allow_input = allow_input;
+        }
+        HostStatusUpdate::Stopped => {
+            status.running = false;
+            status.connected = false;
+            status.peer = None;
+            status.fps = 0.0;
+            status.kbps = 0.0;
+            status.relay = false;
+        }
+    }
 }
 
 #[cfg(test)]

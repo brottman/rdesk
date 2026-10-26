@@ -10,10 +10,11 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
 ## Status
 
 - Design: this document.
-- M0 (foundation) in progress: the Tauri-free `rdesk-core` library now owns the
-  protocol, crypto, capture, display, and input modules; the desktop app consumes
-  it through `src-tauri/crates/rdesk-core`. Still to do in M0: the host
-  event/approval abstraction and the service/agent binaries.
+- M0 (foundation) done: `rdesk-core` owns the protocol, crypto, capture,
+  display, input, transport (`io`), host session, and the `HostEvents` /
+  approval boundary. The desktop app implements the traits with Tauri events and
+  still owns its portable listener, discovery, and relay. Next: the service and
+  agent binaries (M1/M2).
 - The SYSTEM capture/input spike (WGC + SendInput from session 1, GDI on the
   Winlogon/UAC desktops) has not been run yet; it needs an elevated shell to
   install/launch a test service.

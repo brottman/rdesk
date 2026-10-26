@@ -1,12 +1,16 @@
 //! Tauri-free core shared by the desktop app, the service, and the session agent.
 //!
 //! Everything here compiles without the Tauri runtime: the wire protocol, the
-//! crypto and record framing, monitor capture, display-mode selection, and
-//! Win32 input injection.
+//! crypto and record framing, monitor capture, display-mode selection, Win32
+//! input injection, the host session engine, and the status/approval boundary
+//! the service implements over its IPC pipe.
 
 pub mod capture;
 pub mod crypto;
 pub mod display;
+pub mod events;
+pub mod host;
 pub mod input;
+pub mod io;
 pub mod protocol;
 pub mod util;

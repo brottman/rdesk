@@ -1,0 +1,54 @@
+//! Boundary between the host session engine and whatever owns it.
+//!
+//! The desktop app implements these traits with Tauri events and shared state.
+//! The service agent will implement the same traits over its IPC pipe, so
+//! `host::session` can run in either place without knowing about Tauri.
+
+use tokio::sync::oneshot;
+
+#[derive(Debug, Clone)]
+pub struct ApprovalRequest {
+    pub request_id: String,
+    pub peer: String,
+    pub name: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum HostStatusUpdate {
+    Connected {
+        peer: String,
+        monitor: String,
+        allow_input: bool,
+    },
+    Stats {
+        fps: f32,
+        kbps: f32,
+        width: u32,
+        height: u32,
+        allow_input: bool,
+    },
+    Peer {
+        label: String,
+    },
+    Disconnected {
+        allow_input: bool,
+    },
+    Stopped,
+}
+
+pub trait HostEvents: Send + Sync + 'static {
+    fn log(&self, message: String);
+
+    fn error(&self, message: String);
+
+    fn status(&self, update: HostStatusUpdate);
+
+    /// Publishes an approval prompt and returns the Accept/Deny decision.
+    /// Implementations must eventually resolve the receiver, or drop it to deny.
+    fn open_approval(&self, request: ApprovalRequest) -> Result<oneshot::Receiver<bool>, String>;
+
+    /// Removes a prompt that is no longer relevant: accepted by password,
+    /// timed out, or the viewer disconnected.
+    fn close_approval(&self, request_id: &str);
+}

@@ -47,7 +47,10 @@ rDesk has two roles in one Tauri application:
 | `src-tauri/crates/rdesk-core/src/protocol.rs` | Versioned JSON messages, settings, frame type |
 | `src-tauri/src/engine/discovery.rs` | UDP announcements and peer scans |
 | `src-tauri/crates/rdesk-core/src/capture.rs` | Monitor enumeration and Windows Graphics Capture |
-| `src-tauri/src/engine/host.rs` | Listener, session lifecycle, stats, input routing |
+| `src-tauri/crates/rdesk-core/src/host.rs` | Host session engine: handshake, capture, stream, input |
+| `src-tauri/crates/rdesk-core/src/events.rs` | Host status/approval boundary implemented by the app or agent |
+| `src-tauri/crates/rdesk-core/src/io.rs` | Transport-agnostic session stream (`BoxedIo`) |
+| `src-tauri/src/engine/host.rs` | Portable listener, session spawning, discovery/relay orchestration |
 | `src-tauri/src/engine/client.rs` | Viewer TCP/relay connection and local WebSocket bridge |
 | `src-tauri/src/engine/relay.rs` | Relay URL handling, host registration, session tunnels |
 | `src-tauri/crates/rdesk-core/src/display.rs` | Host display-mode selection and restore |
