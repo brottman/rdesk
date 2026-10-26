@@ -443,6 +443,12 @@ pub async fn download_update(
 }
 
 /// Start the downloaded installer and quit so it can replace this build.
+///
+/// The NSIS setup runs in silent update mode: `/S` skips every wizard page,
+/// `/UPDATE` installs over the existing copy without uninstalling it (so
+/// shortcuts and app data stay), and `/R` starts the new build again when the
+/// installer finishes. The app exits immediately; the installer's Restart
+/// Manager waits for this process before replacing the executable.
 #[tauri::command]
 pub fn install_update(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let installer = PathBuf::from(&path);
@@ -455,10 +461,18 @@ pub fn install_update(app: tauri::AppHandle, path: String) -> Result<(), String>
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("msi"));
 
+    // The MSI path stays silent too, but msiexec has no relaunch switch; the
+    // NSIS bundle is the one this project publishes.
     let started = if is_msi {
-        Command::new("msiexec").arg("/i").arg(&installer).spawn()
+        Command::new("msiexec")
+            .arg("/i")
+            .arg(&installer)
+            .args(["/qn", "/norestart"])
+            .spawn()
     } else {
-        Command::new(&installer).spawn()
+        Command::new(&installer)
+            .args(["/S", "/UPDATE", "/R"])
+            .spawn()
     };
 
     started.map_err(|error| io_error("starting it", &installer, error, None))?;

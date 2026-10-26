@@ -709,7 +709,7 @@ export function SettingsPage({
           {updateState.status === "installing" ? (
             <p className="settings-hint" style={{ marginTop: 4 }}>
               <Info size={14} />
-              The app closes and the installer takes over.
+              The update installs silently and the app reopens when it is done.
             </p>
           ) : null}
         </section>

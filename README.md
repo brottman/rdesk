@@ -319,11 +319,12 @@ offer the same update forever.
 
 A copy running anything older opens the update prompt on its next launch and can also be
 checked by hand from Settings → **Updates** → **Check for updates**. **Install now** downloads
-the installer, verifies the sidecar hash when one is present, runs it and exits so the NSIS
-installer can replace the old build. Old installers can be deleted whenever they are no longer
-useful; clients ignore anything whose name does not parse. There is no signing key: the folder
-is only reachable from the LAN and the tailnet, and downloads are checksummed against the
-sidecar when it exists.
+the installer, verifies the sidecar hash when one is present, and starts it in silent update
+mode (`/S /UPDATE /R`): the app quits, the NSIS installer replaces the old build without any
+dialog, and the new build reopens when it is done. Old installers can be deleted whenever they
+are no longer useful; clients ignore anything whose name does not parse. There is no signing
+key: the folder is only reachable from the LAN and the tailnet, and downloads are checksummed
+against the sidecar when it exists.
 
 ## Limitations and caveats
 

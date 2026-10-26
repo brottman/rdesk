@@ -71,7 +71,7 @@ export function UpdatePrompt() {
             {busy ? "Downloading..." : "Install now"}
           </button>
         </div>
-        {busy ? <p style={styles.hint}>The app closes and the installer takes over.</p> : null}
+        {busy ? <p style={styles.hint}>The update installs silently; the app reopens when it is done.</p> : null}
       </div>
     </div>
   );
