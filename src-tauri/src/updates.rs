@@ -18,6 +18,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+use tauri::{AppHandle, Manager};
 
 /// Where the update folder is served from. Tried in order; the first that
 /// answers with a listing wins, so a hostname that only resolves on some
@@ -34,6 +35,12 @@ const APP_KEY: &str = "rdesk";
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// `ERROR_VIRUS_INFECTED`. Security software returns it when it refuses to
+/// create, write, or start a file. The OS text ("the file contains a virus or
+/// potentially unwanted software") reads like a real infection, so it is
+/// translated before it reaches the UI.
+const ERROR_VIRUS_INFECTED: i32 = 225;
 
 /// One row of nginx's JSON directory listing.
 #[derive(Debug, Deserialize)]
@@ -324,17 +331,76 @@ pub async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateCheck, Stri
     .map_err(|error| error.to_string())?
 }
 
-/// Download the installer to the temp folder and verify its checksum.
+/// Where downloaded installers are kept. This sits in the app's local data
+/// folder instead of `%TEMP%`: starting an unsigned setup out of the temp
+/// folder matches a common security-software heuristic, and on some machines
+/// that comes back as `ERROR_VIRUS_INFECTED` even though the download is fine.
+fn update_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|error| format!("Could not resolve the app data directory: {error}"))?;
+    Ok(dir.join("updates"))
+}
+
+/// Turn a blocked-file error into something a person can act on. Every other
+/// I/O error keeps the previous `path: error` shape.
+fn io_error(action: &str, path: &Path, error: std::io::Error, url: Option<&str>) -> String {
+    if error.raw_os_error() != Some(ERROR_VIRUS_INFECTED) {
+        return format!("{}: {error}", path.display());
+    }
+
+    let mut message = format!(
+        "Windows security software blocked the update installer at {} while {action} \
+         (error 225, ERROR_VIRUS_INFECTED). This is normally a false positive on an \
+         unsigned build, not a bad download: allow the file in your antivirus and try again",
+        path.display()
+    );
+
+    match url {
+        Some(url) => message.push_str(&format!(". You can also install it by hand from {url}.")),
+        None => message.push('.'),
+    }
+
+    message
+}
+
+/// Drop installers left by earlier versions once a newer one is safely on
+/// disk, keeping the file just downloaded. Failures are ignored: a leftover
+/// file is harmless and the folder is retried on the next update.
+fn prune_installers(folder: &Path, keep: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep || !path.is_file() {
+            continue;
+        }
+        let is_installer = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                let extension = extension.to_ascii_lowercase();
+                extension == "exe" || extension == "msi" || extension == "sha256"
+            });
+        if is_installer {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Download the installer into the app data folder and verify its checksum.
 #[tauri::command]
 pub async fn download_update(
+    app: AppHandle,
     url: String,
     file_name: String,
     sha256: Option<String>,
 ) -> Result<String, String> {
+    let folder = update_folder(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let folder = std::env::temp_dir()
-            .join(env!("CARGO_PKG_NAME"))
-            .join("updates");
         fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         let destination = folder.join(safe_file_name(&file_name));
 
@@ -344,8 +410,9 @@ pub async fn download_update(
             .call()
             .map_err(|error| format!("{url}: {error}"))?;
         let mut reader = response.into_reader();
-        let mut file = fs::File::create(&destination)
-            .map_err(|error| format!("{}: {error}", destination.display()))?;
+        let mut file = fs::File::create(&destination).map_err(|error| {
+            io_error("creating the file", &destination, error, Some(&url))
+        })?;
 
         let mut buffer = [0u8; 64 * 1024];
         loop {
@@ -354,9 +421,10 @@ pub async fn download_update(
                 break;
             }
             file.write_all(&buffer[..read])
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| io_error("writing the file", &destination, error, Some(&url)))?;
         }
-        file.flush().map_err(|error| error.to_string())?;
+        file.flush()
+            .map_err(|error| io_error("writing the file", &destination, error, Some(&url)))?;
         drop(file);
 
         if let Some(expected) = sha256.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
@@ -367,6 +435,7 @@ pub async fn download_update(
             }
         }
 
+        prune_installers(&folder, &destination);
         Ok(destination.to_string_lossy().to_string())
     })
     .await
@@ -392,7 +461,7 @@ pub fn install_update(app: tauri::AppHandle, path: String) -> Result<(), String>
         Command::new(&installer).spawn()
     };
 
-    started.map_err(|error| format!("could not start {}: {error}", installer.display()))?;
+    started.map_err(|error| io_error("starting it", &installer, error, None))?;
     app.exit(0);
     Ok(())
 }
