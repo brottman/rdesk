@@ -2,9 +2,12 @@
 members = ["crates/rdesk-core"]
 resolver = "2"
 
+[workspace.package]
+version = "0.1.9"
+
 [package]
 name = "rdesk"
-version = "0.1.9"
+version.workspace = true
 description = "RustDesk-inspired remote desktop with LAN and self-hosted relay support"
 authors = ["rDesk contributors"]
 license = "AGPL-3.0-or-later"

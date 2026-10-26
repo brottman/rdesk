@@ -1,6 +1,6 @@
 [package]
 name = "rdesk-core"
-version = "0.1.9"
+version.workspace = true
 description = "Shared rDesk protocol, crypto, capture, display, and input code"
 authors = ["rDesk contributors"]
 license = "AGPL-3.0-or-later"
