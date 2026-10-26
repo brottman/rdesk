@@ -7,7 +7,7 @@
 //! directory directly and picks the highest version that matches it.
 //!
 //! Two folders are looked in, in order: the shared root, then a folder named
-//! after this app. Names that do not parse as `<app>-<version>.exe` / `.msi`
+//! after this app. Names that do not parse as `<app>-<version>.exe`
 //! are ignored, so other files in the folder are harmless. An optional
 //! `<installer>.sha256` sidecar next to a file turns on checksum checking for
 //! that download.
@@ -130,7 +130,7 @@ fn parse_candidate(entry: &ListingEntry, folder: &str) -> Option<Candidate> {
 
     let path = Path::new(&entry.name);
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    if extension != "exe" && extension != "msi" {
+    if extension != "exe" {
         return None;
     }
 
@@ -383,7 +383,7 @@ fn prune_installers(folder: &Path, keep: &Path) {
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| {
                 let extension = extension.to_ascii_lowercase();
-                extension == "exe" || extension == "msi" || extension == "sha256"
+                extension == "exe" || extension == "sha256"
             });
         if is_installer {
             let _ = fs::remove_file(&path);
@@ -456,24 +456,9 @@ pub fn install_update(app: tauri::AppHandle, path: String) -> Result<(), String>
         return Err(format!("installer not found: {path}"));
     }
 
-    let is_msi = installer
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("msi"));
-
-    // The MSI path stays silent too, but msiexec has no relaunch switch; the
-    // NSIS bundle is the one this project publishes.
-    let started = if is_msi {
-        Command::new("msiexec")
-            .arg("/i")
-            .arg(&installer)
-            .args(["/qn", "/norestart"])
-            .spawn()
-    } else {
-        Command::new(&installer)
-            .args(["/S", "/UPDATE", "/R"])
-            .spawn()
-    };
+    let started = Command::new(&installer)
+        .args(["/S", "/UPDATE", "/R"])
+        .spawn();
 
     started.map_err(|error| io_error("starting it", &installer, error, None))?;
     app.exit(0);
