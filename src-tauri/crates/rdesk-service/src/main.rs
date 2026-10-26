@@ -1,3 +1,4 @@
+mod agent;
 mod config;
 mod log;
 mod pipe;
@@ -5,10 +6,12 @@ mod pipe;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use windows_sys::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW,
@@ -181,7 +184,7 @@ fn run_console(data_dir: PathBuf) {
 
 async fn run(data_dir: PathBuf, cancel: CancellationToken) {
     let config = match config::load_or_create(&data_dir) {
-        Ok(config) => config,
+        Ok(config) => Arc::new(config),
         Err(err) => {
             log::write(format!("could not load the host config: {err}"));
             return;
@@ -209,9 +212,11 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken) {
         log::write(format!("pipe ACL fallback: {err}"));
         "D:(A;;GA;;;SY)(A;;GA;;;BA)".to_string()
     });
-    tokio::spawn(pipe::serve(
-        "agent",
-        pipe::HOST_PIPE,
+    let (viewer_tx, viewer_rx) = mpsc::channel(1);
+    tokio::spawn(agent::supervise(
+        config.clone(),
+        data_dir.clone(),
+        viewer_rx,
         sddl.clone(),
         cancel.clone(),
     ));
@@ -248,10 +253,12 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken) {
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, addr)) => {
-                        log::write(format!(
-                            "viewer connected from {addr}; no agent session is wired yet"
-                        ));
-                        drop(stream);
+                        match viewer_tx.try_send((stream, addr)) {
+                            Ok(()) => log::write(format!("viewer queued from {addr}")),
+                            Err(_) => log::write(format!(
+                                "viewer from {addr} rejected: a session is already active"
+                            )),
+                        }
                     }
                     Err(err) => {
                         log::write(format!("accept failed: {err}"));

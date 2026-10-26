@@ -17,5 +17,6 @@ pub mod events;
 pub mod host;
 pub mod input;
 pub mod io;
+pub mod ipc;
 pub mod protocol;
 pub mod util;

@@ -1,0 +1,18 @@
+[package]
+name = "rdesk-agent"
+version.workspace = true
+description = "rDesk session agent: capture and input inside the console session"
+edition = "2021"
+rust-version = "1.87"
+publish = false
+
+[[bin]]
+name = "rdesk-agent"
+path = "src/main.rs"
+
+[dependencies]
+rdesk-core = { path = "../rdesk-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }

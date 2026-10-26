@@ -20,9 +20,18 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   serves the ACLed `rdesk-host` and `rdesk-ui` pipes. `--console --data-dir`
   runs the same loop without elevation for testing; the legacy per-user config is
   imported on first run.
-- M2 (agent) next: the service will launch `rdesk-agent.exe` into the console
-  session and route accepted viewer streams to `rdesk_core::host::session` over
-  the host pipe.
+- M2 (agent) done: the service launches `rdesk-agent.exe` into the console
+  session (SYSTEM token + `TokenSessionId`), the agent connects to
+  `rdesk-host`, and the service proxies an accepted viewer byte-for-byte to
+  `rdesk_core::host::session`. One session at a time; the agent is relaunched
+  after each session. Password authentication works; approval prompts are
+  denied with a log entry until the UI bridge lands in M3.
+  Verified end-to-end from `--console` with a fake viewer: it received the
+  58-byte `RTMNDESK` intro through the service → agent → host-session path.
+- M3 (UI bridge + secure desktops) next: forward approval prompts to the UI,
+  add start/stop/status over `rdesk-ui`, and validate lock/UAC capture and the
+  dedicated input thread.
+
 
 ## Service development
 

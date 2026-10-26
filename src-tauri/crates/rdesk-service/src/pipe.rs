@@ -22,8 +22,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 use crate::log;
 
-pub const HOST_PIPE: &str = r"\\.\pipe\rdesk-host";
-pub const UI_PIPE: &str = r"\\.\pipe\rdesk-ui";
+pub use rdesk_core::ipc::{HOST_PIPE, UI_PIPE};
 
 /// DACL for the service pipes: SYSTEM, Administrators, and the account running
 /// this process. In service mode that last SID is SYSTEM, so the pipes are
@@ -79,6 +78,49 @@ pub fn current_user_sddl() -> Result<String, String> {
         Ok(format!(
             "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})"
         ))
+    }
+}
+
+/// Waits up to `timeout` for an agent to connect, then returns the connected
+/// pipe. Returns `None` on cancellation or timeout.
+pub async fn accept(
+    label: &'static str,
+    pipe_name: &'static str,
+    sddl: String,
+    cancel: CancellationToken,
+    timeout: Duration,
+) -> Option<NamedPipeServer> {
+    loop {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let server = match unsafe { create(pipe_name, &sddl) } {
+            Ok(server) => server,
+            Err(err) => {
+                log::write(format!("{label} pipe create failed: {err}"));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        tokio::select! {
+            _ = cancel.cancelled() => return None,
+            result = tokio::time::timeout(timeout, server.connect()) => {
+                match result {
+                    Ok(Ok(())) => {
+                        log::write(format!("{label} connected"));
+                        return Some(server);
+                    }
+                    Ok(Err(err)) => {
+                        log::write(format!("{label} connect failed: {err}"));
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    Err(_) => {
+                        log::write(format!("{label} did not connect within {timeout:?}"));
+                        return None;
+                    }
+                }
+            }
+        }
     }
 }
 
