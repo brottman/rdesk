@@ -43,15 +43,21 @@ rDesk has two roles in one Tauri application:
 | `src-tauri/src/config.rs` | Config file, validation, ID/password generation |
 | `src-tauri/src/secrets.rs` | DPAPI-encrypted saved viewer passwords and management |
 | `src-tauri/src/state.rs` | Shared runtime state, handles, event emitters |
-| `src-tauri/src/engine/crypto.rs` | X25519/HKDF approval, password fallback, record framing |
-| `src-tauri/src/engine/protocol.rs` | Versioned JSON messages, settings, frame type |
+| `src-tauri/crates/rdesk-core/src/crypto.rs` | X25519/HKDF approval, password fallback, record framing |
+| `src-tauri/crates/rdesk-core/src/protocol.rs` | Versioned JSON messages, settings, frame type |
 | `src-tauri/src/engine/discovery.rs` | UDP announcements and peer scans |
-| `src-tauri/src/engine/capture.rs` | Monitor enumeration and Windows Graphics Capture |
+| `src-tauri/crates/rdesk-core/src/capture.rs` | Monitor enumeration and Windows Graphics Capture |
 | `src-tauri/src/engine/host.rs` | Listener, session lifecycle, stats, input routing |
 | `src-tauri/src/engine/client.rs` | Viewer TCP/relay connection and local WebSocket bridge |
 | `src-tauri/src/engine/relay.rs` | Relay URL handling, host registration, session tunnels |
-| `src-tauri/src/engine/input.rs` | Win32 `SendInput` mapping and state |
+| `src-tauri/crates/rdesk-core/src/display.rs` | Host display-mode selection and restore |
+| `src-tauri/crates/rdesk-core/src/input.rs` | Win32 `SendInput` mapping and state |
 | `relay/` | Standalone reverse-tunnel relay server (separate crate) |
+
+The protocol, crypto, capture, display, and input modules live in the Tauri-free
+`rdesk-core` crate (`src-tauri/crates/rdesk-core`, a workspace member). The app
+re-exports them under `crate::engine`, so the service and session agent can reuse
+the same code without the Tauri runtime. See `SERVICE.md` for the service plan.
 
 ## Transport
 

@@ -1,0 +1,379 @@
+# rDesk service mode
+
+Goal: the host is reachable from boot through the lock screen, the Windows logon
+screen, and UAC secure-desktop prompts, without the rDesk UI running. The UI stays
+optional and is only needed for settings, approvals, and the viewer role.
+
+This document is the implementation plan for that target. It is intentionally
+separate from `ARCHITECTURE.md`, which describes the current single-process app.
+
+## Status
+
+- Design: this document.
+- M0 (foundation) in progress: the Tauri-free `rdesk-core` library now owns the
+  protocol, crypto, capture, display, and input modules; the desktop app consumes
+  it through `src-tauri/crates/rdesk-core`. Still to do in M0: the host
+  event/approval abstraction and the service/agent binaries.
+- The SYSTEM capture/input spike (WGC + SendInput from session 1, GDI on the
+  Winlogon/UAC desktops) has not been run yet; it needs an elevated shell to
+  install/launch a test service.
+
+## Non-goals for the first service release
+
+- Clipboard, audio, file transfer, chat (unchanged: not implemented).
+- More than one host session at a time.
+- RDP sessions / RDS multi-session remoting. The active console session is the
+  target. Fast user switching is handled by following the console session, not by
+  exposing every session.
+- Remote reboot, safe mode, BitLocker pre-boot.
+- Hosted relay or protocol changes. The existing rDesk protocol and relay are
+  reused unchanged.
+
+## Why a service alone is not enough
+
+Session 0 isolation means a service cannot see or drive the interactive desktop.
+`WTSQueryUserToken`, `SendInput`, Windows Graphics Capture, and the Windows
+logon/secure desktops all belong to the console session. The service therefore
+owns lifecycle and networking, and a separate **agent process running inside the
+console session** owns capture and input.
+
+## Topology
+
+```text
+SCM
+ |
+ v
+rdesk-service.exe            SYSTEM, session 0, Automatic
+ |  owns: TCP 47100, UDP 47101, relay registration,
+ |         ProgramData config, logs, updates, firewall
+ |
+ |  named pipe \\.\pipe\rdesk-host
+ v
+rdesk-agent.exe              SYSTEM token, session = console session
+ |  owns: active-desktop selection, WGC/GDI capture, JPEG, SendInput, SendSAS
+ |  runs host::session() over the pipe
+ |
+ |  named pipe \\.\pipe\rdesk-ui   (optional, one UI per console session)
+ v
+rDesk.exe                    interactive user, viewer + settings + approval UI
+```
+
+The agent runs as SYSTEM **in the console session**, not in session 0. It does
+not need the user's token: SYSTEM in session N can capture that session's active
+desktop and inject input, including into elevated windows. Running a single
+SYSTEM agent avoids a second user-mode capture path and makes lock/UAC/pre-login
+one code path. A future clipboard/audio feature would add a user-mode companion,
+but it is not needed for screen and input.
+
+## Process lifecycle
+
+### Boot
+
+1. SCM starts the service. It loads `%ProgramData%\rDesk\config.json`, opens
+   `\\.\pipe\rdesk-host` and `\\.\pipe\rdesk-ui`, starts the TCP listener,
+   discovery, and relay registration.
+2. The service finds the active console session (`WTSGetActiveConsoleSessionId`).
+3. It duplicates its SYSTEM token, sets `TokenSessionId` to the console session,
+   and calls `CreateProcessAsUserW` with `lpDesktop = "winsta0\\winlogon"` when no
+   user is logged on, otherwise `"winsta0\\default"`. The agent gets the session
+   id and the pipe name on its command line.
+4. The agent connects to the host pipe, reports its session and desktop, and waits.
+5. The service watches `WTSRegisterSessionNotification` events and the active
+   desktop, and replaces the agent if it dies (exponential backoff).
+
+### Viewer connects
+
+1. The service accepts TCP (direct) or a relay tunnel and enforces one active
+   session.
+2. It creates a fresh instance of the host pipe, sends a short JSON hello with the
+   peer address, and then copies bytes both ways between the TCP socket and the
+   pipe.
+3. The agent treats the pipe as `BoxedIo` and runs `engine::host::session`
+   unchanged: intro, handshake, approvals or password, Hello/Start, capture and
+   input.
+4. On disconnect the service tears down the pipe and returns to listening.
+
+The service owns the port so it can answer before logon. It never inspects the
+encrypted payload; the rDesk protocol stays end to end.
+
+### Desktop changes
+
+The agent must follow the **input desktop**, not just the session:
+
+- `OpenInputDesktop` + `GetUserObjectInformationW(UOI_NAME)` tells it whether the
+  active desktop is `Default`, `Winlogon`, or `Winlogon\SecureDesktop` (UAC).
+- On `Default`, use Windows Graphics Capture as today.
+- On `Winlogon`/`SecureDesktop`, WGC and DXGI duplication are not usable. Switch
+  the capture thread with `SetThreadDesktop(OpenInputDesktop())` and use the GDI
+  BitBlt backend (`GetDC(NULL)` on that desktop), including the cursor.
+- Watch for changes by polling `OpenInputDesktop` about every 250-500 ms and by
+  handling `WTS_SESSION_LOCK` / `WTS_SESSION_UNLOCK`. Switching capture back to
+  WGC happens on return to `Default`.
+- Never call `SwitchDesktop` just to capture. It is user-visible and can change
+  the host's state. Only capture the desktop that is already active.
+- On the logon desktop there is no user profile; keep the agent self-contained
+  (no AppData writes, no user DPAPI, no user UI).
+- `Ctrl+Alt+Del` is sent with `SendSAS(FALSE)` from the SYSTEM agent. This
+  requires `SeTcbPrivilege` and the `SoftwareSASGeneration` policy; the installer
+  and service must set/verify that policy. `SendInput` cannot generate SAS.
+
+Monitors on the secure desktop are usually a single virtual screen; the agent
+should re-enumerate monitors after each desktop change instead of caching them.
+
+### Logon, lock, logoff, fast user switching
+
+- Lock/unlock: the agent stays alive; only the capture backend and desktop switch.
+- Logon: the service sees the session change, restarts the agent with
+  `winsta0\default` (or the agent simply follows `OpenInputDesktop`).
+- Logoff: the console session remains but Winlogon becomes active; the agent is
+  restarted against the logon desktop.
+- Fast user switching: follow `WTSGetActiveConsoleSessionId`; stop the old agent
+  in the previous session when it is no longer console. Do not expose non-console
+  sessions in v1.
+- Service stop/shutdown: send a cancel over the pipe, stop the agent, stop
+  discovery/relay, release the port.
+
+## Networking
+
+- The service owns `host_port` (default 47100), `discovery_port` (47101), and the
+  relay registration. It reuses the existing `engine::discovery` and
+  `engine::relay` modules.
+- The relay's host registration must exist before logon, so it belongs to the
+  service, not the agent.
+- The service routes every accepted stream to the console agent. If no agent can
+  be started, it closes the connection with a host error event and a log line.
+- The existing single-session limit is enforced by the service. One viewer, one
+  agent session.
+
+The `BoxedIo` abstraction already makes this cheap: `host::session` only needs a
+read/write stream. The pipe is wrapped in a small Tokio adapter.
+
+## IPC
+
+Two named pipes, both owned by the service.
+
+### Host pipe `\\.\pipe\rdesk-host`
+
+- Server: service. Client: agent.
+- DACL: SYSTEM and Administrators only. The agent is SYSTEM, so no user SID is
+  needed.
+- Handshake: a single JSON line from the agent
+  (`{"agent":1,"session":1,"desktop":"default","pid":1234}`), a JSON reply, then
+  raw bytes in both directions for one viewer. One pipe instance per viewer.
+- The service verifies the client token: SYSTEM, session id matches the console
+  session, and the executable is the installed `rdesk-agent.exe` under
+  `%ProgramFiles%\rDesk`.
+- The agent never listens on a network port.
+
+### UI pipe `\\.\pipe\rdesk-ui`
+
+- Server: service. Client: the interactive `rDesk.exe`.
+- DACL: SYSTEM, Administrators, and `NT AUTHORITY\INTERACTIVE`; the service still
+  checks that the client is in the console session and records its user SID.
+- JSON lines both ways. Requests: `status`, `start`, `stop`, `set_password`,
+  `regenerate_id`, `respond_approval`, `check_update`, `install_update`.
+  Events: `status`, `host_error`, `approval_request`, `approval_closed`.
+- If no UI client is connected, password-authenticated sessions still work.
+  Approval-mode sessions are denied after the normal prompt timeout and the event
+  is logged. This matches the chosen "password-first, UI prompt when open" policy.
+
+### Approval flow
+
+1. The agent's host session emits an approval request through its `HostEvents`
+   implementation.
+2. The agent sends it over the host pipe. The service forwards it to the UI pipe.
+3. The UI shows the existing Accept/Deny prompt and the verification code, then
+   sends `respond_approval`.
+4. The service returns the decision to the agent. If the UI disconnects, pending
+   approvals are denied.
+5. A password proof bypasses the prompt, exactly as today.
+
+The agent needs a small native (Win32) approval window only if we later want
+approval without the UI. That is deliberately out of scope for this plan.
+
+## Configuration and secrets
+
+Move host configuration out of the per-user AppData folder:
+
+```text
+%ProgramData%\rDesk\
+  config.json          machine-wide host settings (SYSTEM: full, Users: read)
+  config.bak.json      crash-safe backup
+  saved_secret.bin     DPAPI machine-scope (SYSTEM only)
+  logs\service.log     rotating diagnostic log
+  logs\agent-<session>.log
+```
+
+- Host fields: `id`, `password`, `host_port`, `discovery_port`,
+  `monitor_index`, `allow_input`, `relay_url`, `relay_secret`, `auto_start`,
+  `allow_secure_desktop`, `allow_sas`.
+- `password` and `relay_secret` are encrypted with
+  `CryptProtectData(..., CRYPTPROTECT_LOCAL_MACHINE)`. Only SYSTEM can decrypt.
+  The UI obtains the password for display/copy over the authenticated UI pipe,
+  not by reading the file.
+- Viewer-side data (saved remote passwords) stays in the per-user AppData as it
+  is today; it is DPAPI user-scope and unrelated to hosting.
+- One-time migration: on first service start, if ProgramData config is missing
+  and `%APPDATA%\com.rdesk.desktop\config.json` exists, copy the host fields
+  (not viewer saved devices) and log it. Never overwrite an existing
+  ProgramData config.
+- The UI must show which scope it is editing: "This device (service)" vs the
+  per-user fallback.
+
+## UI changes
+
+The Tauri app keeps the viewer and all per-user state. Host commands become
+proxies:
+
+- `start_host`, `stop_host`, `get_host_status`, `set_password`,
+  `regenerate_password`, `regenerate_id`, `set_host_input_enabled`,
+  `respond_connection_request` call the UI pipe when the service is present.
+- If the service is not installed, fall back to the current in-process host so
+  development and portable use still work. A single `service_status` command tells
+  the UI which mode it is in.
+- The home screen shows service state: `Service: running`, `Agent: session 1,
+  default desktop`, `Secure desktop: available/denied`, `Viewer: connected`.
+- Settings gains **Run at boot (service)**, **Allow secure desktop**, and
+  **Allow Ctrl+Alt+Del (SendSAS)**. Those are machine-wide and require
+  administrator confirmation.
+
+## Installer and updates
+
+- Switch the NSIS bundle to `"installMode": "perMachine"` and require elevation.
+  The current default is `currentUser`, which cannot host a service.
+- Add `"installerHooks": "installer-hooks.nsh"`:
+  - `NSIS_HOOK_POSTINSTALL`: create/update the service
+    (`sc create rDeskHost binPath= "$INSTDIR\rdesk-service.exe" start= auto`),
+    set recovery (`sc failure ... restart/5000`), add firewall rules for TCP/UDP
+    on Private and Domain, set the SAS policy only if the user enabled it, then
+    start the service.
+  - `NSIS_HOOK_PREUNINSTALL`: stop the service, stop agents, delete the service,
+    remove firewall rules, optionally keep ProgramData config.
+- The service binary, agent binary, and UI must be Authenticode-signed. A SYSTEM
+  service that can capture the screen is a high-value target; unsigned binaries
+  will be flagged and are a supply-chain risk.
+- Updates:
+  - The service performs update checks/installs because it can write Program Files
+    and stop itself; the UI asks it to.
+  - Verify the installer's SHA-256 **and** Authenticode signature before running.
+    A checksum served from the same host is not sufficient for SYSTEM execution.
+  - Installer must stop the service and all agents before replacing files, then
+    restart. The UI must tolerate the service being briefly unavailable.
+- Uninstall removes the service, firewall rules, and (with a checkbox) the
+  ProgramData config. Per-user AppData is removed by the user-scope uninstaller as
+  today.
+
+## Security model
+
+Threats and mitigations:
+
+- **Local unprivileged user connecting to the host pipe** to hijack a session:
+  pipe ACL SYSTEM-only; token and image-path verification.
+- **Local user reading the host password**: machine DPAPI, never a plaintext
+  config; UI pipe returns it only to the console-session interactive client.
+- **Tampered update**: signed installer + signature verification, HTTPS for the
+  update host (currently plain HTTP; at least add signing before enabling service
+  updates).
+- **Network attacker**: unchanged rDesk TLS/relay and AES-GCM session crypto; the
+  service never sees plaintext.
+- **Agent crash / runaway capture**: service restarts with backoff, logs, and
+  stops the agent when the service stops.
+- **UAC/lock-screen capture is powerful**: gate it behind an explicit machine
+  setting, log every secure-desktop session, and keep the password requirement
+  for unattended access.
+- **SAS injection**: off by default; requires the policy and an explicit setting.
+
+Residual risks: a compromised SYSTEM service means full machine compromise; this
+is inherent to unattended remote control. Code signing, least-privilege IPC, and
+audit logging are the mitigations.
+
+## Code changes
+
+### M0 - decouple the engine from Tauri (no user-visible change)
+
+- Move `engine/`, host-side `config`, `util`, and the host parts of `state` into a
+  `rdesk-core` library crate (workspace member), or keep paths but remove
+  `AppHandle` from signatures. Prefer the workspace crate.
+- Introduce:
+  - `trait HostEvents { fn log(&self, msg: String); fn status(&self, status: HostStatus); fn approval(&self, req: ApprovalRequest) -> ...; }`
+  - `trait ApprovalBroker` with `request(...) -> oneshot::Receiver<bool>` and a
+    `respond(...)` path.
+  - Explicit config/secret paths instead of `AppHandle::path()`.
+- Make `host::session` and `host::run` reusable without Tauri. The Tauri app
+  implements `HostEvents`/`ApprovalBroker` with the existing events and state.
+- Keep `cargo test` and the current UI behavior green.
+
+### M1 - service skeleton and installation
+
+- New `crates/rdesk-service` binary using the `windows-service` crate and
+  `windows-sys` WTS features.
+- Service install/uninstall/console-mode flags (`--install`, `--uninstall`,
+  `--console` for debugging).
+- ProgramData config/secret/log paths and migration.
+- Named pipe framing and ACLs; `sc` recovery; firewall rules; NSIS hooks;
+  per-machine bundle.
+- At this point the service only logs and supervises; no capture yet.
+
+### M2 - agent + routing on the default desktop
+
+- New `crates/rdesk-agent` (or a `--agent` mode on the service binary; prefer a
+  separate binary for a smaller trust surface).
+- Service launches the agent with the SYSTEM console-session token.
+- Service accept loop -> pipe -> `host::session`; password auth works.
+- Default-desktop capture and input via the existing engine.
+- UI pipe for status/start/stop/approval; Tauri commands proxy.
+- One-session limit, relay/discovery in the service.
+
+### M3 - secure desktop, logon screen, UAC, SAS
+
+- Active-desktop watcher and GDI secure-desktop backend.
+- Agent restart/follow across logon/lock/logoff and fast user switching.
+- `SendSAS`, `SoftwareSASGeneration` policy, settings and audit logs.
+- Approval forwarding to the UI when open, deny-with-timeout otherwise.
+- Manual test matrix (below).
+
+### M4 - updates, hardening, release
+
+- Signed binaries and signed-installer verification.
+- Service-driven update with stop/restart.
+- Crash recovery, log rotation, ACL review, uninstall cleanup.
+- README/architecture updates and a migration note.
+
+## Test matrix
+
+Automated:
+
+- Config migration, DPAPI machine-scope round trip, pipe framing, ACL/token
+  checks, desktop-name parsing, SAS policy reader. Unit tests only; no test may
+  actually change the host desktop or inject input on a developer machine.
+
+Manual (two machines, console session):
+
+- Boot with no user logged on: viewer sees the logon screen, password auth.
+- Log in: capture switches to the user desktop, input works.
+- Lock/unlock: capture follows Winlogon and back.
+- UAC prompt: capture and input work on the secure desktop; cancel returns to
+  Default.
+- Ctrl+Alt+Del with SAS enabled/disabled.
+- Log off, fast user switch, RDP disconnect.
+- Agent kill: service restarts it; active viewer gets a clean close.
+- Service kill/restart, reboot, uninstall/reinstall, in-place update.
+- UI closed: password sessions work; approval sessions are denied.
+- UI open: approval prompt and code work; UI disconnect denies pending prompts.
+- Non-console session viewer is rejected.
+- Non-admin local user cannot open either pipe or read the host password.
+
+## Open questions
+
+1. **Update transport** (resolved for now): keep the existing HTTP update host
+   until the service path is ready for wider distribution. Before the service is
+   allowed to install an update as SYSTEM, verify the SHA-256 **and** the
+   Authenticode signature of the installer. HTTPS remains a prerequisite for
+   distributing this beyond trusted networks.
+2. **SAS policy**: enabling `SoftwareSASGeneration` is a machine-wide security
+   change. Keep it strictly opt-in per machine and default it off.
+3. **UI scope**: install the UI per-machine along with the service, but run it as
+   the logged-in user. The viewer and per-user saved passwords stay user-scope.
+4. **Fallback host** (resolved): keep the current in-process host as the portable
+   and development fallback. When the service is installed, the UI shows which
+   mode it is using and proxies host commands to the service.
