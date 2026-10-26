@@ -304,6 +304,9 @@ proxies:
 
 ## Installer and updates
 
+- The bundle must install `rdesk-service.exe` and `rdesk-agent.exe` **side by
+  side**: the service resolves the agent as `rdesk-agent.exe` next to its own
+  executable. The UI binary remains separate.
 - Switch the NSIS bundle to `"installMode": "perMachine"` and require elevation.
   The current default is `currentUser`, which cannot host a service.
 - Add `"installerHooks": "installer-hooks.nsh"`:
