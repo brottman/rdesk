@@ -105,10 +105,11 @@ if ($version.StartsWith('v') -or $version.StartsWith('V')) {
 if (-not $version) {
     throw 'src-tauri/tauri.conf.json has no version.'
 }
-# The bundle is named after productName (rDesk), so compare without case.
+# Tauri names the NSIS output after productName ("rDesk"), so the bundle is
+# matched on that name plus the version below.
 $productName = [string]$config.productName
-if ($productName -and ($productName.ToLowerInvariant() -ne $app)) {
-    throw "tauri.conf.json builds $productName, but the update folder only serves $app builds."
+if (-not $productName) {
+    throw 'src-tauri/tauri.conf.json has no productName.'
 }
 
 $releaseName = "$app-$version.exe"
@@ -144,18 +145,15 @@ try {
     }
 
     # Tauri names the NSIS output <productName>_<version>_<arch>-setup.exe.
-    # Matching the version keeps a stale bundle from being published under a new
-    # number, which would make every copy offer the same build forever.
+    # Matching both keeps a stale bundle, or another app's bundle, from being
+    # published under this version number.
+    $pattern = "${productName}_${version}_*-setup.exe"
     $setup = Get-ChildItem -LiteralPath $bundleDir -Filter '*setup.exe' |
-        Where-Object { $_.Name -like "*_${version}_*-setup.exe" } |
+        Where-Object { $_.Name -like $pattern } |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
     if (-not $setup) {
-        $newest = Get-ChildItem -LiteralPath $bundleDir -Filter '*setup.exe' |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-        $found = if ($newest) { $newest.Name } else { 'nothing' }
-        throw "No installer for $version in $bundleDir (found: $found). Bump the version or rebuild."
+        throw "No installer matching '$pattern' in $bundleDir. Bump the version or rebuild."
     }
     Write-Detail $setup.Name
 
