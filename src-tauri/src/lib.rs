@@ -4,7 +4,7 @@ mod engine;
 mod secrets;
 mod state;
 mod updates;
-mod util;
+pub use rdesk_core::util;
 
 use tauri::Manager;
 

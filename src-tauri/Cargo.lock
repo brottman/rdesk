@@ -2761,6 +2761,7 @@ dependencies = [
  "jpeg-encoder",
  "pbkdf2",
  "rand 0.8.8",
+ "rdesk-core",
  "rustls",
  "serde",
  "serde_json",
@@ -2773,6 +2774,27 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "ureq",
+ "windows-capture",
+ "windows-sys 0.61.2",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "rdesk-core"
+version = "0.1.9"
+dependencies = [
+ "aes-gcm",
+ "fast_image_resize",
+ "hkdf",
+ "hmac",
+ "jpeg-encoder",
+ "pbkdf2",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
  "windows-capture",
  "windows-sys 0.61.2",
  "x25519-dalek",

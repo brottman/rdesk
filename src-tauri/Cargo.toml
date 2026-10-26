@@ -1,3 +1,7 @@
+[workspace]
+members = ["crates/rdesk-core"]
+resolver = "2"
+
 [package]
 name = "rdesk"
 version = "0.1.9"
@@ -15,6 +19,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+rdesk-core = { path = "crates/rdesk-core" }
 tauri = { version = "2", features = [] }
 tauri-plugin-window-state = "2"
 serde = { version = "1", features = ["derive"] }

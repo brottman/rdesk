@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::engine::capture::Monitor;
-use crate::engine::protocol::{ClientMsg, Mods, MouseButton};
+use crate::capture::Monitor;
+use crate::protocol::{ClientMsg, Mods, MouseButton};
 
 #[derive(Debug, Clone, Copy)]
 enum KeyAction {

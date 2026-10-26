@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::engine::protocol::CaptureSettings;
+use crate::protocol::CaptureSettings;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,7 +160,7 @@ mod stream_impl {
 
     pub struct CaptureSession {
         backend: Backend,
-        frames: Option<Receiver<crate::engine::protocol::Frame>>,
+        frames: Option<Receiver<crate::protocol::Frame>>,
         error: Arc<Mutex<Option<String>>>,
         startup_note: Option<String>,
     }
@@ -209,7 +209,7 @@ mod stream_impl {
             }
         }
 
-        pub fn take_frames(&mut self) -> Option<Receiver<crate::engine::protocol::Frame>> {
+        pub fn take_frames(&mut self) -> Option<Receiver<crate::protocol::Frame>> {
             self.frames.take()
         }
 
@@ -255,7 +255,7 @@ mod stream_impl {
     fn start_wgc(
         monitor: &Monitor,
         settings: Arc<LiveSettings>,
-        frame_tx: SyncSender<crate::engine::protocol::Frame>,
+        frame_tx: SyncSender<crate::protocol::Frame>,
         error: Arc<Mutex<Option<String>>>,
     ) -> Result<CaptureControl<WgcHandler, CaptureError>, String> {
         let by_name = WgcMonitor::enumerate().ok().and_then(|monitors| {
@@ -300,7 +300,7 @@ mod stream_impl {
 
     struct WgcHandler {
         settings: Arc<LiveSettings>,
-        tx: SyncSender<crate::engine::protocol::Frame>,
+        tx: SyncSender<crate::protocol::Frame>,
         error: Arc<Mutex<Option<String>>>,
         scratch: Vec<u8>,
         last_encoded: Instant,
@@ -309,7 +309,7 @@ mod stream_impl {
     impl GraphicsCaptureApiHandler for WgcHandler {
         type Flags = (
             Arc<LiveSettings>,
-            SyncSender<crate::engine::protocol::Frame>,
+            SyncSender<crate::protocol::Frame>,
             Arc<Mutex<Option<String>>>,
         );
         type Error = CaptureError;
@@ -364,7 +364,7 @@ mod stream_impl {
         width: u32,
         height: u32,
         settings: CaptureSettings,
-        tx: &SyncSender<crate::engine::protocol::Frame>,
+        tx: &SyncSender<crate::protocol::Frame>,
     ) -> Result<(), String> {
         let target_width = width.min(settings.max_width as u32).max(1);
         let target_height = ((height as u64 * target_width as u64) / width as u64).max(1) as u32;
@@ -375,7 +375,7 @@ mod stream_impl {
             encoder
                 .encode(data, width as u16, height as u16, ColorType::Bgra)
                 .map_err(|e| format!("JPEG encode failed: {e}"))?;
-            let frame = crate::engine::protocol::Frame {
+            let frame = crate::protocol::Frame {
                 jpeg,
                 width,
                 height,
@@ -398,7 +398,7 @@ mod stream_impl {
                     ColorType::Bgra,
                 )
                 .map_err(|e| format!("JPEG encode failed: {e}"))?;
-            let frame = crate::engine::protocol::Frame {
+            let frame = crate::protocol::Frame {
                 jpeg,
                 width: target_width,
                 height: target_height,
@@ -413,7 +413,7 @@ mod stream_impl {
     fn start_gdi(
         monitor: &Monitor,
         settings: Arc<LiveSettings>,
-        frame_tx: SyncSender<crate::engine::protocol::Frame>,
+        frame_tx: SyncSender<crate::protocol::Frame>,
         error: Arc<Mutex<Option<String>>>,
         stop: Arc<AtomicBool>,
     ) -> Result<JoinHandle<()>, String> {
@@ -588,7 +588,7 @@ mod stream_impl {
         #[test]
         #[ignore = "requires an interactive Windows desktop"]
         fn gdi_fallback_captures_a_frame() {
-            let monitors = crate::engine::capture::list_monitors().expect("monitors");
+            let monitors = crate::capture::list_monitors().expect("monitors");
             unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(
                     monitors[0].x + 400,
@@ -629,7 +629,7 @@ impl CaptureSession {
 
     pub fn take_frames(
         &mut self,
-    ) -> Option<std::sync::mpsc::Receiver<crate::engine::protocol::Frame>> {
+    ) -> Option<std::sync::mpsc::Receiver<crate::protocol::Frame>> {
         None
     }
 
@@ -661,7 +661,7 @@ pub use other::{enable_dpi_awareness, list_monitors, monitor_by_name};
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use crate::engine::protocol::CaptureSettings;
+    use crate::protocol::CaptureSettings;
     use std::sync::Arc;
     use std::time::Duration;
 

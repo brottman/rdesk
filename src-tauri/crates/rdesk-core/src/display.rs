@@ -279,7 +279,7 @@ mod windows_impl {
 
         #[test]
         fn enumerates_the_available_modes() {
-            let monitor = crate::engine::capture::list_monitors()
+            let monitor = crate::capture::list_monitors()
                 .expect("monitors")
                 .into_iter()
                 .next()
@@ -298,7 +298,7 @@ mod windows_impl {
 
         #[test]
         fn the_chosen_mode_is_accepted_by_the_driver() {
-            let monitor = crate::engine::capture::list_monitors()
+            let monitor = crate::capture::list_monitors()
                 .expect("monitors")
                 .into_iter()
                 .next()
