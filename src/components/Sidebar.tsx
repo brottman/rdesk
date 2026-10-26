@@ -29,7 +29,7 @@ export function Sidebar({
   onNavigate,
   onSoon,
 }: {
-  page: NavPage;
+  page: NavPage | null;
   running: boolean;
   connected: boolean;
   peer: string | null;
@@ -44,7 +44,7 @@ export function Sidebar({
       <div className="brand">
         <Logo size={36} />
         <div className="brand-text">
-          <span className="brand-name">Rottman Desk</span>
+          <span className="brand-name">rDesk</span>
           <span className="brand-sub">Remote Desktop</span>
         </div>
       </div>

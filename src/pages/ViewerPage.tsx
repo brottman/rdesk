@@ -41,12 +41,14 @@ export function ViewerPage({
   session,
   endedReason,
   onClose,
-  onReady,
+  onBack,
+  active = true,
 }: {
   session: ConnectInfo;
   endedReason: string | null;
   onClose: () => void;
-  onReady?: () => void;
+  onBack?: () => void;
+  active?: boolean;
 }) {
   const [phase, setPhase] = useState<"connecting" | "live">("connecting");
   const [hostname, setHostname] = useState(session.hostname);
@@ -71,6 +73,8 @@ export function ViewerPage({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const aliveRef = useRef(true);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const endedRef = useRef(false);
   const frameReadyRef = useRef(false);
   const pendingFrameRef = useRef<Blob | null>(null);
@@ -80,7 +84,6 @@ export function ViewerPage({
   const pressedKeysRef = useRef(new Map<string, { key: string }>());
   const pressedButtonsRef = useRef(new Set<string>());
   const inputAllowedRef = useRef(false);
-  const readyNotifiedRef = useRef(false);
 
   const inputAllowed =
     phase === "live" &&
@@ -165,6 +168,8 @@ export function ViewerPage({
     ws.onmessage = (event) => {
       if (!aliveRef.current) return;
       if (event.data instanceof Blob) {
+        // Background tabs stay connected and only skip JPEG decoding.
+        if (!activeRef.current) return;
         enqueueFrame(event.data);
         return;
       }
@@ -271,10 +276,16 @@ export function ViewerPage({
   }, [stats.inputEnabled, releaseRemoteInput]);
 
   useEffect(() => {
-    if (!frameReady || readyNotifiedRef.current) return;
-    readyNotifiedRef.current = true;
-    onReady?.();
-  }, [frameReady, onReady]);
+    if (active) return;
+    releaseRemoteInput();
+    setFocused(false);
+    if (
+      document.fullscreenElement &&
+      rootRef.current?.contains(document.fullscreenElement)
+    ) {
+      void document.exitFullscreen().catch(() => undefined);
+    }
+  }, [active, releaseRemoteInput]);
 
   useEffect(() => {
     const onFullscreen = () => setFullscreen(!!document.fullscreenElement);
@@ -444,12 +455,17 @@ export function ViewerPage({
     onClose();
   }
 
+  function goBack() {
+    if (onBack) onBack();
+    else closeViewer();
+  }
+
   const qualityMeta = PRESETS[quality];
 
   return (
     <div className={`viewer ${fullscreen ? "is-fullscreen" : ""}`} ref={rootRef}>
       <header className="viewer-toolbar">
-        <button className="viewer-back" onClick={closeViewer} aria-label="Back to devices">
+        <button className="viewer-back" onClick={goBack} aria-label="Back to devices">
           <ArrowLeft size={19} />
         </button>
         <div className="viewer-peer">

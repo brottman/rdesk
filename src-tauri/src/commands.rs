@@ -30,6 +30,7 @@ pub struct LocalInfo {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectInfo {
+    pub viewer_id: u64,
     pub ws_url: String,
     pub host_id: String,
     pub auth_mode: String,
@@ -384,10 +385,34 @@ pub async fn connect_peer(
     password: String,
     preset: String,
 ) -> Result<ConnectInfo, String> {
-    if state.viewer.lock().expect("viewer lock poisoned").is_some() {
-        return Err("A remote session is already open.".to_string());
+    // One approval handshake owns the pending-password channel, so serialise
+    // connection attempts. Tabs that are already connected keep running.
+    if state.viewer_connecting.swap(true, Ordering::SeqCst) {
+        return Err("Another connection is still being set up.".to_string());
     }
+    let _reset = ConnectingGuard(&state.viewer_connecting);
+    connect_peer_inner(app, &state, target, address, mode, password, preset).await
+}
 
+/// Clears the single-flight connection flag on every exit path, including
+/// cancelled futures and panics.
+struct ConnectingGuard<'a>(&'a AtomicBool);
+
+impl Drop for ConnectingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+async fn connect_peer_inner(
+    app: AppHandle,
+    state: &AppState,
+    target: String,
+    address: String,
+    mode: String,
+    password: String,
+    preset: String,
+) -> Result<ConnectInfo, String> {
     let auth_mode = mode.parse::<client::AuthMode>()?;
     let mut config = state.config();
     let relay_cfg = relay_config(&config)?;
@@ -440,17 +465,16 @@ pub async fn connect_peer(
     let token = util::random_hex(24);
     let ws_url = format!("ws://127.0.0.1:{ws_port}/?token={token}");
     let cancel = CancellationToken::new();
-    let runtime_id = state.next_runtime_id();
+    let viewer_id = state.next_runtime_id();
 
     {
-        let mut slot = state.viewer.lock().expect("viewer lock poisoned");
-        if slot.is_some() {
-            return Err("A remote session is already open.".to_string());
-        }
-        *slot = Some(ViewerRuntime {
-            id: runtime_id,
-            cancel: cancel.clone(),
-        });
+        let mut viewers = state.viewers.lock().expect("viewer lock poisoned");
+        viewers.insert(
+            viewer_id,
+            ViewerRuntime {
+                cancel: cancel.clone(),
+            },
+        );
     }
 
     config.viewer_preset = if matches!(preset.as_str(), "speed" | "balanced" | "quality") {
@@ -463,6 +487,7 @@ pub async fn connect_peer(
     let hello = prepared.hello.clone();
     let peer_addr = prepared.addr.to_string();
     let result = ConnectInfo {
+        viewer_id,
         ws_url,
         host_id: hello.host_id,
         auth_mode: auth_mode.as_str().to_string(),
@@ -491,10 +516,8 @@ pub async fn connect_peer(
         .await;
         {
             let state = app_handle.state::<AppState>();
-            let mut slot = state.viewer.lock().expect("viewer lock poisoned");
-            if slot.as_ref().is_some_and(|viewer| viewer.id == runtime_id) {
-                *slot = None;
-            }
+            let mut viewers = state.viewers.lock().expect("viewer lock poisoned");
+            viewers.remove(&viewer_id);
         }
         let reason = match outcome {
             Ok(()) => {
@@ -506,7 +529,7 @@ pub async fn connect_peer(
             }
             Err(err) => err,
         };
-        emit_viewer_closed(&app_handle, reason);
+        emit_viewer_closed(&app_handle, viewer_id, reason);
     });
 
     Ok(result)
@@ -521,8 +544,13 @@ pub async fn send_password_proof(app: AppHandle, password: String) -> Result<(),
 }
 
 #[tauri::command]
-pub fn disconnect_peer(state: State<'_, AppState>) -> Result<(), String> {
-    if let Some(viewer) = state.viewer.lock().expect("viewer lock poisoned").take() {
+pub fn disconnect_peer(state: State<'_, AppState>, viewer_id: u64) -> Result<(), String> {
+    if let Some(viewer) = state
+        .viewers
+        .lock()
+        .expect("viewer lock poisoned")
+        .remove(&viewer_id)
+    {
         viewer.cancel.cancel();
     }
     Ok(())

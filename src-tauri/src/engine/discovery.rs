@@ -7,6 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::util;
 
+// Frozen pre-rename wire constant. Keep it stable so earlier builds are still
+// discovered; it is a protocol marker, not branding.
 const MAGIC: &str = "ROTTMANDESK_DISCOVERY_V1";
 const ANNOUNCE_INTERVAL: Duration = Duration::from_millis(1400);
 

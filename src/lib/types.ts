@@ -58,6 +58,7 @@ export type PresetId = "speed" | "balanced" | "quality";
 export type AuthMode = "approval" | "password";
 
 export interface ConnectInfo {
+  viewerId: number;
   wsUrl: string;
   hostId: string;
   authMode: AuthMode;
@@ -99,6 +100,7 @@ export interface ConnectionRequest {
 }
 
 export interface ViewerClosed {
+  viewerId: number;
   reason: string;
 }
 

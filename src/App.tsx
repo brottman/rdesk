@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
-  KeyRound,
   Loader2,
   RefreshCw,
   UserCheck,
 } from "lucide-react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { Logo } from "./components/Logo";
+import { SessionTabs } from "./components/SessionTabs";
 import { Sidebar, type NavPage } from "./components/Sidebar";
 import { ToastStack, type ToastData, type ToastKind } from "./components/Toast";
 import { HomePage } from "./pages/HomePage";
@@ -30,11 +30,9 @@ import {
   type ViewerClosed,
 } from "./lib/types";
 
-interface PendingSave {
-  hostId: string;
-  label: string;
-  target: string;
-  password: string;
+interface SessionTab {
+  info: ConnectInfo;
+  endedReason: string | null;
 }
 
 export default function App() {
@@ -44,10 +42,8 @@ export default function App() {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [savedDevices, setSavedDevices] = useState<SavedDevice[]>([]);
   const [status, setStatus] = useState<HostStatus | null>(null);
-  const [viewer, setViewer] = useState<ConnectInfo | null>(null);
-  const [viewerEnded, setViewerEnded] = useState<string | null>(null);
-  const [pendingSave, setPendingSave] = useState<PendingSave | null>(null);
-  const [sessionReady, setSessionReady] = useState(false);
+  const [sessions, setSessions] = useState<SessionTab[]>([]);
+  const [activeViewerId, setActiveViewerId] = useState<number | null>(null);
   const [approvalWaiting, setApprovalWaiting] = useState<ApprovalWaiting | null>(
     null,
   );
@@ -58,11 +54,7 @@ export default function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [booted, setBooted] = useState(false);
   const toastSeq = useRef(0);
-  const viewerRef = useRef<ConnectInfo | null>(null);
   const autoStartTried = useRef(false);
-  const promptedHosts = useRef<Set<string>>(new Set());
-
-  viewerRef.current = viewer;
 
   const notify = useCallback((message: string, kind: ToastKind = "info") => {
     const id = ++toastSeq.current;
@@ -97,9 +89,16 @@ export default function App() {
     });
     register<string>("host-error", (message) => notify(message, "error"));
     register<ViewerClosed>("viewer-closed", (payload) => {
-      if (viewerRef.current) {
-        setViewerEnded(payload.reason || "The remote session ended.");
-      }
+      setSessions((current) =>
+        current.map((session) =>
+          session.info.viewerId === payload.viewerId
+            ? {
+                ...session,
+                endedReason: payload.reason || "The remote session ended.",
+              }
+            : session,
+        ),
+      );
     });
     register<ApprovalWaiting>("approval-waiting", (payload) => {
       setApprovalWaiting(payload);
@@ -251,25 +250,12 @@ export default function App() {
         );
         addRecent(target, info.hostname || target, info.hostId);
         setApprovalWaiting(null);
-        setPendingSave(null);
-        setSessionReady(false);
-        setViewerEnded(null);
-        setViewer(info);
+        setSessions((current) => [
+          ...current.filter((session) => session.info.viewerId !== info.viewerId),
+          { info, endedReason: null },
+        ]);
+        setActiveViewerId(info.viewerId);
         notify(`Connected to ${info.hostname}`, "success");
-        if (
-          mode === "password" &&
-          info.hostId &&
-          !savedDevices.some((device) => device.hostId === info.hostId) &&
-          !promptedHosts.current.has(info.hostId)
-        ) {
-          promptedHosts.current.add(info.hostId);
-          setPendingSave({
-            hostId: info.hostId,
-            label: info.hostname || target,
-            target,
-            password,
-          });
-        }
         return true;
       } catch (error) {
         const message = errorText(error);
@@ -279,7 +265,7 @@ export default function App() {
         return false;
       }
     },
-    [notify, savedDevices],
+    [notify],
   );
 
   const respondToRequest = useCallback(
@@ -316,7 +302,6 @@ export default function App() {
       try {
         const saved = await api.forgetDevicePassword(hostId);
         setSavedDevices(saved);
-        promptedHosts.current.delete(hostId);
         notify("Saved password removed", "info");
         return true;
       } catch (error) {
@@ -327,30 +312,39 @@ export default function App() {
     [notify],
   );
 
-  const commitPendingSave = useCallback(async () => {
-    if (!pendingSave) return;
-    try {
-      const saved = await api.saveDevicePassword(
-        pendingSave.hostId,
-        pendingSave.label,
-        pendingSave.target,
-        pendingSave.password,
-      );
-      setSavedDevices(saved);
-      setPendingSave(null);
-      promptedHosts.current.add(pendingSave.hostId);
-      notify("Password saved for this machine", "success");
-    } catch (error) {
-      notify(`Could not save the password: ${errorText(error)}`, "error");
-    }
-  }, [notify, pendingSave]);
+  const saveDevicePassword = useCallback(
+    async (hostId: string, label: string, target: string, password: string) => {
+      try {
+        const saved = await api.saveDevicePassword(hostId, label, target, password);
+        setSavedDevices(saved);
+        notify("Password saved for this machine", "success");
+        return true;
+      } catch (error) {
+        notify(`Could not save the password: ${errorText(error)}`, "error");
+        return false;
+      }
+    },
+    [notify],
+  );
 
-  const closeViewer = useCallback(() => {
-    void api.disconnectPeer().catch(() => undefined);
-    setViewer(null);
-    setViewerEnded(null);
-    setSessionReady(false);
+  const closeSession = useCallback((viewerId: number) => {
+    void api.disconnectPeer(viewerId).catch(() => undefined);
+    setSessions((current) =>
+      current.filter((session) => session.info.viewerId !== viewerId),
+    );
   }, []);
+
+  // Keep a valid active tab when the current one is closed or ends.
+  useEffect(() => {
+    if (activeViewerId === null) return;
+    if (sessions.some((session) => session.info.viewerId === activeViewerId)) return;
+    setActiveViewerId(
+      sessions.length > 0 ? sessions[sessions.length - 1].info.viewerId : null,
+    );
+  }, [sessions, activeViewerId]);
+
+  const activeSession =
+    sessions.find((session) => session.info.viewerId === activeViewerId) ?? null;
 
   const saveConfig = useCallback(
     async (next: AppConfig) => {
@@ -432,48 +426,6 @@ export default function App() {
     />
   );
 
-  const savePasswordPrompt = (
-    <ConfirmDialog
-      open={!!pendingSave && sessionReady}
-      title={pendingSave ? `Save password for ${pendingSave.label}?` : "Save password?"}
-      description={
-        pendingSave ? (
-          <>
-            Authenticated successfully with device <b>{pendingSave.hostId}</b>. Save this
-            machine&apos;s password for next time? Only Windows DPAPI ciphertext is written
-            to disk, and you can forget it in Settings.
-          </>
-        ) : null
-      }
-      confirmLabel="Save password"
-      accent
-      icon={<KeyRound size={20} />}
-      onCancel={() => setPendingSave(null)}
-      onConfirm={() => void commitPendingSave()}
-    />
-  );
-
-  if (viewer) {
-    return (
-      <>
-        <ViewerPage
-          session={viewer}
-          endedReason={viewerEnded}
-          onClose={closeViewer}
-          onReady={() => setSessionReady(true)}
-        />
-        <ToastStack
-          toasts={toasts}
-          onDismiss={(id) =>
-            setToasts((current) => current.filter((toast) => toast.id !== id))
-          }
-        />
-        {incomingRequestPrompt}
-        {savePasswordPrompt}
-      </>
-    );
-  }
-
   if (bootError) {
     return (
       <div className="boot-screen">
@@ -481,7 +433,7 @@ export default function App() {
           <div className="boot-icon error">
             <AlertTriangle size={26} />
           </div>
-          <h1>Rottman Desk could not start</h1>
+          <h1>rDesk could not start</h1>
           <p>{bootError}</p>
           <button className="button primary" onClick={() => window.location.reload()}>
             <RefreshCw size={16} /> Try again
@@ -496,7 +448,7 @@ export default function App() {
       <div className="boot-screen">
         <div className="boot-brand">
           <Logo size={64} />
-          <h1>Rottman Desk</h1>
+          <h1>rDesk</h1>
           <p>Preparing your encrypted desktop…</p>
           <Loader2 size={22} className="spin" />
         </div>
@@ -507,53 +459,98 @@ export default function App() {
   return (
     <div className="app-shell">
       <Sidebar
-        page={page}
+        page={activeSession ? null : page}
         running={status.running}
         connected={status.connected}
         peer={status.peer}
         relay={status.relay}
         relayConfigured={!!config.relayUrl}
         version={local?.version || "0.1.0"}
-        onNavigate={setPage}
+        onNavigate={(next) => {
+          setActiveViewerId(null);
+          setPage(next);
+        }}
         onSoon={(feature) => notify(`${feature} is not part of this MVP yet.`, "info")}
       />
-      <main className="main-area">
-        {page === "home" ? (
-          <HomePage
-            config={config}
-            status={status}
-            local={local}
-            monitors={monitors}
-            onStartHost={startHost}
-            onStopHost={stopHost}
-            onToggleAllowInput={toggleAllowInput}
-            onMonitorChange={changeMonitor}
-            onConnect={connect}
-            connectError={connectError}
-            onDismissConnectError={() => setConnectError(null)}
-            approvalWaiting={approvalWaiting}
-            savedDevices={savedDevices}
-            onLoadSavedPassword={loadSavedPassword}
-            onChangePassword={changePassword}
-            onRegeneratePassword={regeneratePassword}
-            onOpenSettings={() => setPage("settings")}
-            notify={notify}
-          />
-        ) : (
-          <SettingsPage
-            config={config}
-            status={status}
-            local={local}
-            monitors={monitors}
-            onSave={saveConfig}
-            onRegeneratePassword={regeneratePassword}
-            onRegenerateId={regenerateId}
-            savedDevices={savedDevices}
-            onForgetPassword={forgetSavedPassword}
-            notify={notify}
+      <div className="workspace">
+        {sessions.length > 0 && (
+          <SessionTabs
+            sessions={sessions.map((session) => ({
+              viewerId: session.info.viewerId,
+              hostname: session.info.hostname,
+              peerAddr: session.info.peerAddr,
+              ended: session.endedReason !== null,
+            }))}
+            activeViewerId={activeViewerId}
+            onSelect={setActiveViewerId}
+            onClose={closeSession}
+            onNew={() => {
+              setActiveViewerId(null);
+              setPage("home");
+            }}
           />
         )}
-      </main>
+        <main className={`main-area ${activeSession ? "viewer-active" : ""}`}>
+          <div className={`page-pane ${activeSession ? "is-hidden" : ""}`}>
+            {page === "home" ? (
+              <HomePage
+                config={config}
+                status={status}
+                local={local}
+                monitors={monitors}
+                onStartHost={startHost}
+                onStopHost={stopHost}
+                onToggleAllowInput={toggleAllowInput}
+                onMonitorChange={changeMonitor}
+                onConnect={connect}
+                connectError={connectError}
+                onDismissConnectError={() => setConnectError(null)}
+                approvalWaiting={approvalWaiting}
+                savedDevices={savedDevices}
+                onLoadSavedPassword={loadSavedPassword}
+                onSavePassword={saveDevicePassword}
+                onChangePassword={changePassword}
+                onRegeneratePassword={regeneratePassword}
+                onOpenSettings={() => setPage("settings")}
+                notify={notify}
+              />
+            ) : (
+              <SettingsPage
+                config={config}
+                status={status}
+                local={local}
+                monitors={monitors}
+                onSave={saveConfig}
+                onRegeneratePassword={regeneratePassword}
+                onRegenerateId={regenerateId}
+                savedDevices={savedDevices}
+                onForgetPassword={forgetSavedPassword}
+                notify={notify}
+              />
+            )}
+          </div>
+          {sessions.map((session) => {
+            const isActive = session.info.viewerId === activeViewerId;
+            return (
+              <div
+                key={session.info.viewerId}
+                className={`viewer-pane ${isActive ? "is-active" : ""}`}
+              >
+                <ViewerPage
+                  session={session.info}
+                  endedReason={session.endedReason}
+                  active={isActive}
+                  onBack={() => {
+                    setActiveViewerId(null);
+                    setPage("home");
+                  }}
+                  onClose={() => closeSession(session.info.viewerId)}
+                />
+              </div>
+            );
+          })}
+        </main>
+      </div>
       <ToastStack
         toasts={toasts}
         onDismiss={(id) =>
@@ -561,7 +558,6 @@ export default function App() {
         }
       />
       {incomingRequestPrompt}
-      {savePasswordPrompt}
     </div>
   );
 }

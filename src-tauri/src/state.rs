@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
@@ -47,6 +48,7 @@ impl HostStatus {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewerClosed {
+    pub viewer_id: u64,
     pub reason: String,
 }
 
@@ -80,7 +82,6 @@ pub struct HostRuntime {
 }
 
 pub struct ViewerRuntime {
-    pub id: u64,
     pub cancel: CancellationToken,
 }
 
@@ -95,7 +96,11 @@ pub struct PendingPassword {
 pub struct AppState {
     pub config: Mutex<Config>,
     pub host: Mutex<Option<HostRuntime>>,
-    pub viewer: Mutex<Option<ViewerRuntime>>,
+    /// One entry per open viewer tab, keyed by the viewer id returned to the UI.
+    pub viewers: Mutex<HashMap<u64, ViewerRuntime>>,
+    /// Only one approval handshake can be in flight at a time because the
+    /// password channel is shared.
+    pub viewer_connecting: AtomicBool,
     pub pending_request: Mutex<Option<PendingRequest>>,
     pub pending_password: tokio::sync::Mutex<Option<PendingPassword>>,
     pub host_status: Mutex<HostStatus>,
@@ -109,7 +114,8 @@ impl AppState {
         Ok(Self {
             config: Mutex::new(config),
             host: Mutex::new(None),
-            viewer: Mutex::new(None),
+            viewers: Mutex::new(HashMap::new()),
+            viewer_connecting: AtomicBool::new(false),
             pending_request: Mutex::new(None),
             pending_password: tokio::sync::Mutex::new(None),
             host_status: Mutex::new(status),
@@ -174,8 +180,30 @@ pub fn emit_host_error(app: &AppHandle, message: impl Into<String>) {
     let _ = app.emit("host-error", message);
 }
 
-pub fn emit_viewer_closed(app: &AppHandle, reason: impl Into<String>) {
+pub fn emit_viewer_closed(app: &AppHandle, viewer_id: u64, reason: impl Into<String>) {
     let reason = reason.into();
-    log_event(app, format!("viewer closed: {reason}"));
-    let _ = app.emit("viewer-closed", ViewerClosed { reason });
+    log_event(app, format!("viewer {viewer_id} closed: {reason}"));
+    let _ = app.emit(
+        "viewer-closed",
+        ViewerClosed {
+            viewer_id,
+            reason,
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewer_closed_event_carries_the_viewer_id() {
+        let event = ViewerClosed {
+            viewer_id: 42,
+            reason: "ended".to_string(),
+        };
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["viewerId"], 42);
+        assert_eq!(value["reason"], "ended");
+    }
 }

@@ -50,7 +50,8 @@ export const api = {
     }),
   sendPasswordProof: (password: string) =>
     invoke<void>("send_password_proof", { password }),
-  disconnectPeer: () => invoke<void>("disconnect_peer"),
+  disconnectPeer: (viewerId: number) =>
+    invoke<void>("disconnect_peer", { viewerId }),
   respondConnectionRequest: (requestId: string, accept: boolean) =>
     invoke<void>("respond_connection_request", { requestId, accept }),
   listSavedDevices: () => invoke<SavedDevice[]>("list_saved_devices"),
