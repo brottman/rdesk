@@ -216,7 +216,8 @@ used.
 | Quality | 30 | 80 | 1920 |
 
 The viewer can switch presets during a session; the host applies the new values without
-restarting capture.
+restarting capture. The viewer's **Auto** option picks one of the three from the local frame
+pipeline (dropped frames and decode time) and re-sends the preset only when it changes.
 
 Windows Graphics Capture is change-driven. An idle desktop can report low FPS/bitrate;
 motion produces new frames at up to the configured rate. This is expected behavior.

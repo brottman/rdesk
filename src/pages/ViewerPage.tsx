@@ -5,12 +5,29 @@ import {
   formatResolution,
   presetId,
   type ConnectInfo,
+  type PresetId,
 } from "../lib/types";
 
 interface ViewerStats {
   width: number;
   height: number;
   inputEnabled: boolean;
+}
+
+/** "Auto" adapts between the fixed presets; the rest map straight to PRESETS. */
+type QualityChoice = PresetId | "auto";
+
+const PRESET_ORDER: PresetId[] = ["speed", "balanced", "quality"];
+
+/** Frame pipeline health the Auto preset reacts to. */
+interface AutoStats {
+  /** Frames that arrived since the last check. */
+  received: number;
+  /** Frames superseded before they could be decoded. */
+  dropped: number;
+  /** Smoothed time to decode and draw one frame, in milliseconds. */
+  decodeMs: number;
+  lastChange: number;
 }
 
 const MOUSE_BUTTONS: Record<number, string> = {
@@ -42,6 +59,8 @@ export function ViewerPage({
   const [ended, setEnded] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [fitSupported, setFitSupported] = useState(false);
+  const [quality, setQuality] = useState<QualityChoice>("auto");
+  const [autoPreset, setAutoPreset] = useState<PresetId>(presetId(session.preset));
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -62,6 +81,14 @@ export function ViewerPage({
   const pressedKeysRef = useRef(new Map<string, { key: string }>());
   const pressedButtonsRef = useRef(new Set<string>());
   const inputAllowedRef = useRef(false);
+  const autoPresetRef = useRef<PresetId>(presetId(session.preset));
+  const autoStatsRef = useRef<AutoStats>({
+    received: 0,
+    dropped: 0,
+    decodeMs: 0,
+    lastChange: 0,
+  });
+  const canvasLayoutRef = useRef({ stageWidth: 0, stageHeight: 0, width: 0, height: 0 });
 
   const inputAllowed = phase === "live" && !ended && stats.inputEnabled;
   inputAllowedRef.current = inputAllowed;
@@ -80,15 +107,30 @@ export function ViewerPage({
     }
   }, []);
 
+  /** Ask the host to re-tune the encoder for one of the fixed presets. */
+  const applyPreset = useCallback(
+    (next: PresetId) => {
+      const preset = PRESETS[next];
+      sendJson({
+        t: "start",
+        fps: preset.fps,
+        quality: preset.quality,
+        maxWidth: preset.maxWidth,
+        name: "",
+      });
+    },
+    [sendJson],
+  );
+
   // Tells the host how much room the remote screen actually has, so it can
   // switch the shared display to a matching mode instead of streaming a larger
-  // desktop that the canvas has to scale down.
+  // desktop that the canvas has to scale down. The canvas now fills the stage,
+  // so this is the full stage size.
   const requestFit = useCallback(() => {
     const stage = stageRef.current;
     if (!stage || phaseRef.current !== "live" || !fitSupportedRef.current) return;
-    // The canvas is inset by 52px, matching .remote-canvas in styles.css.
-    const width = stage.clientWidth - 52;
-    const height = stage.clientHeight - 52;
+    const width = stage.clientWidth;
+    const height = stage.clientHeight;
     if (width < 320 || height < 240) return;
     const ratio = window.devicePixelRatio || 1;
     const last = lastFitRef.current;
@@ -127,12 +169,45 @@ export function ViewerPage({
     pressedButtonsRef.current.clear();
   }, [sendJson]);
 
+  // Size the canvas to the largest rectangle with the stream's aspect ratio
+  // that fits the stage. A stream narrower than the window (the Speed preset
+  // caps capture width) would otherwise sit at its intrinsic size in the
+  // middle of the stage. This is done in JavaScript instead of `object-fit`
+  // so the element box stays equal to the bitmap, which is what pointer
+  // mapping divides by.
+  const fitCanvas = useCallback(() => {
+    const stage = stageRef.current;
+    const canvas = canvasRef.current;
+    if (!stage || !canvas || !frameReadyRef.current) return;
+    const stageWidth = stage.clientWidth;
+    const stageHeight = stage.clientHeight;
+    const width = canvas.width;
+    const height = canvas.height;
+    if (stageWidth <= 0 || stageHeight <= 0 || width <= 0 || height <= 0) return;
+
+    const last = canvasLayoutRef.current;
+    if (
+      last.stageWidth === stageWidth &&
+      last.stageHeight === stageHeight &&
+      last.width === width &&
+      last.height === height
+    ) {
+      return;
+    }
+    canvasLayoutRef.current = { stageWidth, stageHeight, width, height };
+
+    const scale = Math.min(stageWidth / width, stageHeight / height);
+    canvas.style.width = `${Math.max(1, Math.round(width * scale))}px`;
+    canvas.style.height = `${Math.max(1, Math.round(height * scale))}px`;
+  }, []);
+
   const decodeNext = useCallback(async () => {
     if (decodingRef.current) return;
     const blob = pendingFrameRef.current;
     if (!blob) return;
     pendingFrameRef.current = null;
     decodingRef.current = true;
+    const startedAt = performance.now();
     try {
       const bitmap = await createImageBitmap(blob);
       const canvas = canvasRef.current;
@@ -146,17 +221,26 @@ export function ViewerPage({
           setFrameReady(true);
         }
       }
+      fitCanvas();
       bitmap.close();
+      const elapsed = performance.now() - startedAt;
+      const auto = autoStatsRef.current;
+      auto.decodeMs = auto.decodeMs === 0 ? elapsed : auto.decodeMs * 0.8 + elapsed * 0.2;
     } catch {
       // A truncated frame can be skipped; the next one will replace it.
     } finally {
       decodingRef.current = false;
       if (pendingFrameRef.current) void decodeNext();
     }
-  }, []);
+  }, [fitCanvas]);
 
   const enqueueFrame = useCallback(
     (blob: Blob) => {
+      const auto = autoStatsRef.current;
+      auto.received += 1;
+      // The decoder is still busy with the previous frame, so this one will
+      // replace it instead of being drawn: count it as dropped.
+      if (pendingFrameRef.current) auto.dropped += 1;
       pendingFrameRef.current = blob;
       void decodeNext();
     },
@@ -273,6 +357,7 @@ export function ViewerPage({
     const stage = stageRef.current;
     if (!stage) return;
     const schedule = () => {
+      fitCanvas();
       if (fitTimerRef.current !== null) window.clearTimeout(fitTimerRef.current);
       fitTimerRef.current = window.setTimeout(() => {
         fitTimerRef.current = null;
@@ -285,7 +370,7 @@ export function ViewerPage({
       observer.disconnect();
       if (fitTimerRef.current !== null) window.clearTimeout(fitTimerRef.current);
     };
-  }, [requestFit]);
+  }, [fitCanvas, requestFit]);
 
   useEffect(() => {
     if (phase !== "live" || !fitSupported) return;
@@ -313,6 +398,52 @@ export function ViewerPage({
   useEffect(() => {
     if (!stats.inputEnabled) releaseRemoteInput();
   }, [stats.inputEnabled, releaseRemoteInput]);
+
+  // "Auto" nurses the stream between the fixed presets: it steps down when
+  // frames are being dropped or take too long to decode, and steps back up
+  // after a quiet stretch. Idle screens send too few frames to judge, so those
+  // intervals are skipped and the preset is left alone.
+  useEffect(() => {
+    if (phase !== "live" || quality !== "auto") return;
+    const auto = autoStatsRef.current;
+    if (!auto.lastChange) auto.lastChange = performance.now();
+
+    const timer = window.setInterval(() => {
+      const received = auto.received;
+      const dropped = auto.dropped;
+      const decodeMs = auto.decodeMs;
+      auto.received = 0;
+      auto.dropped = 0;
+      if (received < 4) return;
+
+      const now = performance.now();
+      const index = PRESET_ORDER.indexOf(autoPresetRef.current);
+      const change = (next: PresetId) => {
+        autoPresetRef.current = next;
+        setAutoPreset(next);
+        auto.lastChange = now;
+        applyPreset(next);
+      };
+
+      if (dropped / received > 0.15 || decodeMs > 32) {
+        if (index > 0 && now - auto.lastChange > 3000) {
+          change(PRESET_ORDER[index - 1]);
+        }
+        return;
+      }
+
+      if (
+        dropped === 0 &&
+        decodeMs < 14 &&
+        index < PRESET_ORDER.length - 1 &&
+        now - auto.lastChange > 15000
+      ) {
+        change(PRESET_ORDER[index + 1]);
+      }
+    }, 2000);
+
+    return () => window.clearInterval(timer);
+  }, [applyPreset, phase, quality]);
 
   useEffect(() => {
     if (active) return;
@@ -420,7 +551,12 @@ export function ViewerPage({
     sendJson({ t: "button", button, down: false, ...point });
   }
 
+  function fromQualityControl(target: EventTarget) {
+    return target instanceof HTMLElement && !!target.closest(".viewer-quality");
+  }
+
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (fromQualityControl(event.target)) return;
     if (!inputAllowed) return;
     if (event.code === "F12") return;
     if (event.code === "Escape" && fullscreen) return;
@@ -443,6 +579,7 @@ export function ViewerPage({
   }
 
   function onKeyUp(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (fromQualityControl(event.target)) return;
     if (event.code === "Escape" && fullscreen) return;
     const pressed = pressedKeysRef.current.get(event.code);
     if (!pressed) return;
@@ -464,13 +601,27 @@ export function ViewerPage({
     });
   }
 
+  function chooseQuality(next: QualityChoice) {
+    const auto = autoStatsRef.current;
+    auto.received = 0;
+    auto.dropped = 0;
+    auto.decodeMs = 0;
+    auto.lastChange = performance.now();
+    setQuality(next);
+    if (next === "auto") return;
+    autoPresetRef.current = next;
+    setAutoPreset(next);
+    applyPreset(next);
+  }
+
   function closeViewer() {
     releaseRemoteInput();
     wsRef.current?.close();
     onClose();
   }
 
-  const qualityMeta = PRESETS[presetId(session.preset)];
+  const activePreset: PresetId = quality === "auto" ? autoPreset : quality;
+  const qualityMeta = PRESETS[activePreset];
 
   return (
     <div className={`viewer ${fullscreen ? "is-fullscreen" : ""}`} ref={rootRef}>
@@ -492,11 +643,33 @@ export function ViewerPage({
         <canvas
           ref={canvasRef}
           className={`remote-canvas ${inputAllowed && focused ? "controlling" : ""}`}
+          style={{ visibility: frameReady ? "visible" : "hidden" }}
           onMouseMove={onMouseMove}
           onMouseDown={onMouseDown}
           onMouseUp={onMouseUp}
           onContextMenu={(event) => event.preventDefault()}
         />
+
+        <div className="viewer-quality" onMouseDown={(event) => event.stopPropagation()}>
+          <label htmlFor="viewer-quality-select">Quality</label>
+          <select
+            id="viewer-quality-select"
+            value={quality}
+            onChange={(event) => chooseQuality(event.target.value as QualityChoice)}
+            title={
+              quality === "auto"
+                ? `Auto is using ${qualityMeta.label.toLowerCase()} right now`
+                : qualityMeta.hint
+            }
+          >
+            <option value="auto">Auto</option>
+            {Object.entries(PRESETS).map(([id, item]) => (
+              <option key={id} value={id}>
+                {item.label} · {item.fps} fps
+              </option>
+            ))}
+          </select>
+        </div>
 
         {!frameReady && (
           <div className="stage-loading">
@@ -536,7 +709,9 @@ export function ViewerPage({
         <div>
           <span>{formatResolution(stats.width, stats.height)}</span>
           <span className="dot-sep">·</span>
-          <span>{qualityMeta.label} stream</span>
+          <span>
+            {quality === "auto" ? `Auto · ${qualityMeta.label}` : qualityMeta.label} stream
+          </span>
           <span className="dot-sep">·</span>
           <span>JPEG over AES-256-GCM</span>
         </div>
