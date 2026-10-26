@@ -15,9 +15,38 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   approval boundary. The desktop app implements the traits with Tauri events and
   still owns its portable listener, discovery, and relay. Next: the service and
   agent binaries (M1/M2).
-- The SYSTEM capture/input spike (WGC + SendInput from session 1, GDI on the
-  Winlogon/UAC desktops) has not been run yet; it needs an elevated shell to
-  install/launch a test service.
+- The SYSTEM capture/input spike has been run successfully. The temporary
+  probe (`src-tauri/crates/probe`, `scripts/probe-service.ps1`) confirmed that a
+  service can launch an agent into the console session and that WGC, GDI, and
+  `SendInput` work there. See [Spike results](#spike-results).
+
+## Spike results
+
+Run on the Windows 11 test machine with a temporary LocalSystem service that
+launched the probe into the active console session (session 1).
+
+- Service: session 0, `FALCON$`.
+- Agent: session 1, window station `WinSta0`, initial desktop `Default`.
+- **WGC from SYSTEM: works** (1600x900 JPEG frame produced).
+- **GDI capture: works** (1920x1080, every pixel readable).
+- **Raw `SendInput`: works** from the process on its launch desktop
+  (`sent=1`, cursor moved).
+- **`SendInput` after `SetThreadDesktop(OpenInputDesktop)` on the main thread:
+  `ERROR_ACCESS_DENIED`**, even with read/write/switch access.
+- **`SendInput` from a dedicated worker thread** that opens the input desktop
+  with `DESKTOP_ALL_ACCESS`, calls `SetThreadDesktop`, then injects: **works**.
+- `SoftwareSASGeneration = 1` on this machine, so services may send SAS.
+
+Design consequences:
+
+- Input injection must run on a **dedicated input thread** attached to the
+  current input desktop with `DESKTOP_ALL_ACCESS`. Do not inject from a thread
+  that has already done other desktop work (capture, etc.).
+- Keep WGC for the `Default` desktop and GDI for `Winlogon`/secure desktops.
+- Still to verify: capture and input while the session is **locked** and during
+  a UAC prompt. The probe can be extended to hold the Winlogon desktop while the
+  machine is locked; that is the next validation before shipping M3.
+
 
 ## Non-goals for the first service release
 
@@ -51,7 +80,8 @@ rdesk-service.exe            SYSTEM, session 0, Automatic
  |  named pipe \\.\pipe\rdesk-host
  v
 rdesk-agent.exe              SYSTEM token, session = console session
- |  owns: active-desktop selection, WGC/GDI capture, JPEG, SendInput, SendSAS
+ |  owns: active-desktop selection, WGC/GDI capture, JPEG,
+ |         a dedicated input thread (SendInput), SendSAS
  |  runs host::session() over the pipe
  |
  |  named pipe \\.\pipe\rdesk-ui   (optional, one UI per console session)
@@ -328,6 +358,8 @@ audit logging are the mitigations.
 ### M3 - secure desktop, logon screen, UAC, SAS
 
 - Active-desktop watcher and GDI secure-desktop backend.
+- Dedicated input thread attached to the active input desktop with
+  `DESKTOP_ALL_ACCESS` (see the spike results).
 - Agent restart/follow across logon/lock/logoff and fast user switching.
 - `SendSAS`, `SoftwareSASGeneration` policy, settings and audit logs.
 - Approval forwarding to the UI when open, deny-with-timeout otherwise.

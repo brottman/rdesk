@@ -1,0 +1,27 @@
+[package]
+name = "rdesk-probe"
+version.workspace = true
+description = "Temporary SYSTEM/session capture probe for rDesk service work"
+edition = "2021"
+rust-version = "1.87"
+publish = false
+
+[[bin]]
+name = "rdesk-probe"
+path = "src/main.rs"
+
+[dependencies]
+rdesk-core = { path = "../rdesk-core" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Services",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
