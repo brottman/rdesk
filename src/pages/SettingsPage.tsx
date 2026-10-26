@@ -599,8 +599,8 @@ export function SettingsPage({
             <Monitor size={16} />
             <span>
               Hosts use Windows Graphics Capture and encode JPEG frames on the capture
-              thread. Viewers can change quality during a session from the session
-              toolbar.
+              thread. While hosting, viewers can resize the shared display to fit their
+              own window; the mode you had is restored when they disconnect.
             </span>
           </div>
         </section>

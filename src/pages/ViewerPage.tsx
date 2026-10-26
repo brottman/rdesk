@@ -41,6 +41,7 @@ export function ViewerPage({
   const [frameReady, setFrameReady] = useState(false);
   const [ended, setEnded] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [fitSupported, setFitSupported] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -65,12 +66,47 @@ export function ViewerPage({
   const inputAllowed = phase === "live" && !ended && stats.inputEnabled;
   inputAllowedRef.current = inputAllowed;
 
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const fitSupportedRef = useRef(fitSupported);
+  fitSupportedRef.current = fitSupported;
+  const fitTimerRef = useRef<number | null>(null);
+  const lastFitRef = useRef<{ width: number; height: number; ratio: number } | null>(null);
+
   const sendJson = useCallback((payload: unknown) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
     }
   }, []);
+
+  // Tells the host how much room the remote screen actually has, so it can
+  // switch the shared display to a matching mode instead of streaming a larger
+  // desktop that the canvas has to scale down.
+  const requestFit = useCallback(() => {
+    const stage = stageRef.current;
+    if (!stage || phaseRef.current !== "live" || !fitSupportedRef.current) return;
+    // The canvas is inset by 52px, matching .remote-canvas in styles.css.
+    const width = stage.clientWidth - 52;
+    const height = stage.clientHeight - 52;
+    if (width < 320 || height < 240) return;
+    const ratio = window.devicePixelRatio || 1;
+    const last = lastFitRef.current;
+    if (
+      last &&
+      last.ratio === ratio &&
+      Math.abs(last.width - width) < 24 &&
+      Math.abs(last.height - height) < 24
+    ) {
+      return;
+    }
+    lastFitRef.current = { width, height, ratio };
+    sendJson({
+      t: "fit_display",
+      width: Math.round(width * ratio),
+      height: Math.round(height * ratio),
+    });
+  }, [sendJson]);
 
   const releaseRemoteInput = useCallback(() => {
     for (const [code, info] of pressedKeysRef.current) {
@@ -155,12 +191,14 @@ export function ViewerPage({
           height?: number;
           inputEnabled?: boolean;
           enabled?: boolean;
+          fitDisplay?: boolean;
           message?: string;
           reason?: string;
         };
         switch (message.type) {
           case "hello":
             if (message.hostname) setHostname(message.hostname);
+            setFitSupported(!!message.fitDisplay);
             setStats((current) => ({
               ...current,
               width: message.width ?? current.width,
@@ -228,6 +266,49 @@ export function ViewerPage({
     wsRef.current?.close();
     onCloseRef.current();
   }, [ended, releaseRemoteInput]);
+
+  // Re-negotiate the remote resolution when the window, tab strip or
+  // fullscreen state changes the space available to the canvas.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const schedule = () => {
+      if (fitTimerRef.current !== null) window.clearTimeout(fitTimerRef.current);
+      fitTimerRef.current = window.setTimeout(() => {
+        fitTimerRef.current = null;
+        requestFit();
+      }, 350);
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(stage);
+    return () => {
+      observer.disconnect();
+      if (fitTimerRef.current !== null) window.clearTimeout(fitTimerRef.current);
+    };
+  }, [requestFit]);
+
+  useEffect(() => {
+    if (phase !== "live" || !fitSupported) return;
+    const timer = window.setTimeout(requestFit, 250);
+    return () => window.clearTimeout(timer);
+  }, [phase, requestFit, fitSupported]);
+
+  // Moving the window to a display with different scaling changes the physical
+  // size without changing the CSS size, so watch devicePixelRatio as well.
+  useEffect(() => {
+    let query: MediaQueryList | null = null;
+    function onChange() {
+      listen();
+      requestFit();
+    }
+    function listen() {
+      query?.removeEventListener("change", onChange);
+      query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      query.addEventListener("change", onChange);
+    }
+    listen();
+    return () => query?.removeEventListener("change", onChange);
+  }, [requestFit]);
 
   useEffect(() => {
     if (!stats.inputEnabled) releaseRemoteInput();

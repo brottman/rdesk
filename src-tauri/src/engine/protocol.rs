@@ -70,7 +70,17 @@ pub enum ClientMsg {
     Ping {
         stamp: u64,
     },
+    /// Asks the host to switch the shared display to a mode that fits the
+    /// viewer's available area. Width and height are physical pixels.
+    FitDisplay {
+        width: u32,
+        height: u32,
+    },
     Bye,
+    /// Commands added by newer viewers are ignored by older hosts instead of
+    /// ending the session. Serde requires this to be the last variant.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +95,10 @@ pub enum ServerMsg {
         monitor: String,
         session_id: String,
         input_enabled: bool,
+        /// Newer hosts accept [`ClientMsg::FitDisplay`]. Viewers must not ask
+        /// older hosts, which would reject the unknown command.
+        #[serde(default)]
+        fit_display: bool,
     },
     Stats {
         fps: f32,
@@ -171,5 +185,23 @@ mod tests {
     fn settings_are_clamped() {
         let s = CaptureSettings::clamped(200, 1, 100);
         assert_eq!((s.fps, s.quality, s.max_width), (30, 30, 640));
+    }
+
+    #[test]
+    fn unknown_client_commands_are_ignored() {
+        let msg: ClientMsg = serde_json::from_str(r#"{"t":"future_command","x":1}"#).unwrap();
+        assert!(matches!(msg, ClientMsg::Unknown));
+    }
+
+    #[test]
+    fn hello_from_an_older_host_does_not_advertise_display_fitting() {
+        let msg: ServerMsg = serde_json::from_str(
+            r#"{"type":"hello","hostname":"pc","width":1920,"height":1080,"monitor":"Display 1","sessionId":"abc","inputEnabled":true}"#,
+        )
+        .unwrap();
+        match msg {
+            ServerMsg::Hello { fit_display, .. } => assert!(!fit_display),
+            _ => panic!("expected a hello"),
+        }
     }
 }

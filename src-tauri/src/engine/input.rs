@@ -24,6 +24,12 @@ impl InputState {
         }
     }
 
+    /// Replaces the cached monitor geometry after the shared display changes
+    /// resolution, so pointer coordinates keep landing on the right pixels.
+    pub fn set_monitor(&mut self, monitor: Monitor) {
+        self.monitor = monitor;
+    }
+
     pub fn apply(&mut self, msg: &ClientMsg) -> Result<(), String> {
         match msg {
             ClientMsg::Pointer { x, y } => self.move_abs(*x, *y),

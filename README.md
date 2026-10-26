@@ -32,6 +32,9 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
   NAT, with no inbound port or port forwarding. The relay only forwards ciphertext.
 - **Live screen streaming** with cursor capture, multi-monitor selection, and GPU-composited
   windows through Windows Graphics Capture.
+- **Automatic display fitting** — the viewer tells the host how much room the remote screen
+  has, and the host switches the shared display to the closest supported resolution for the
+  viewer's window (and back to the previous mode when the session ends).
 - **Mouse and keyboard control** through Win32 `SendInput`.
 - **Host-controlled view-only mode** — turn remote input off without ending the session.
 - **Speed / Balanced / Quality presets** that update the live stream.

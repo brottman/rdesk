@@ -83,10 +83,19 @@ mod windows_impl {
         Ok(monitors)
     }
 
+    /// Looks a monitor up by its device name (`\\.\DISPLAY1`). Used after a
+    /// resolution change to refresh the cached geometry.
+    pub fn monitor_by_name(name: &str) -> Option<Monitor> {
+        list_monitors()
+            .ok()?
+            .into_iter()
+            .find(|monitor| monitor.name == name)
+    }
+
 }
 
 #[cfg(windows)]
-pub use windows_impl::{enable_dpi_awareness, list_monitors};
+pub use windows_impl::{enable_dpi_awareness, list_monitors, monitor_by_name};
 
 use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -410,7 +419,7 @@ mod stream_impl {
     ) -> Result<JoinHandle<()>, String> {
         // Capture one frame up front so an unsupported desktop is reported now,
         // not after the session claims to have started.
-        let first = capture_gdi_frame(monitor)?;
+        let first = (capture_gdi_frame(monitor)?, monitor.clone());
         let monitor = monitor.clone();
         std::thread::Builder::new()
             .name("rdesk-gdi-capture".to_string())
@@ -429,21 +438,32 @@ mod stream_impl {
                         continue;
                     }
                     last = Instant::now();
-                    let data = match next.take() {
-                        Some(data) => data,
-                        None => match capture_gdi_frame(&monitor) {
-                            Ok(data) => data,
-                            Err(err) => {
-                                if let Ok(mut slot) = error.lock() {
-                                    *slot = Some(err);
+                    let (data, frame_monitor) = match next.take() {
+                        Some(frame) => frame,
+                        None => {
+                            // A viewer can change this display's mode mid-session,
+                            // so pick up the new geometry instead of using the
+                            // size the capture started with.
+                            let current_monitor = monitor_by_name(&monitor.name)
+                                .unwrap_or_else(|| monitor.clone());
+                            match capture_gdi_frame(&current_monitor) {
+                                Ok(data) => (data, current_monitor),
+                                Err(err) => {
+                                    if let Ok(mut slot) = error.lock() {
+                                        *slot = Some(err);
+                                    }
+                                    break;
                                 }
-                                break;
                             }
-                        },
+                        }
                     };
-                    if let Err(err) =
-                        encode_bgra(&data, monitor.width, monitor.height, current, &frame_tx)
-                    {
+                    if let Err(err) = encode_bgra(
+                        &data,
+                        frame_monitor.width,
+                        frame_monitor.height,
+                        current,
+                        &frame_tx,
+                    ) {
                         if let Ok(mut slot) = error.lock() {
                             *slot = Some(err);
                         }
@@ -629,10 +649,14 @@ mod other {
     pub fn list_monitors() -> Result<Vec<Monitor>, String> {
         Err("rDesk screen capture currently supports Windows only".to_string())
     }
+
+    pub fn monitor_by_name(_name: &str) -> Option<Monitor> {
+        None
+    }
 }
 
 #[cfg(not(windows))]
-pub use other::{enable_dpi_awareness, list_monitors};
+pub use other::{enable_dpi_awareness, list_monitors, monitor_by_name};
 
 #[cfg(all(test, windows))]
 mod tests {

@@ -4,6 +4,7 @@ pub mod capture;
 pub mod client;
 pub mod crypto;
 pub mod discovery;
+pub mod display;
 pub mod host;
 pub mod input;
 pub mod protocol;
