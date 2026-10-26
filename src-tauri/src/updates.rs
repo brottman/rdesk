@@ -1,15 +1,18 @@
-//! Startup update check.
+//! Update check.
 //!
-//! Every desktop app reads one shared manifest (`index.json`) from the update
-//! folder on superheavy, published read-only over HTTP by nginx. The folder
-//! only holds installers - the manifest is what tells an app that a newer
-//! build exists, so filenames never have to be parsed.
+//! Drop an installer in the update folder on superheavy and the app notices on
+//! its next start - there is no manifest to write and no publish step. The file
+//! name carries the app and its version (`<app>-4.0.2.exe`), and nginx serves
+//! the folder listing as JSON (`autoindex_format json`), so the app reads the
+//! directory directly and picks the highest version that matches it.
 //!
-//! Publish a build with `dotfiles/scripts/publish-update.py`, which copies the
-//! installer into the folder and rewrites `index.json` (version, url, sha256).
+//! Two folders are looked in, in order: the shared root, then a folder named
+//! after this app. Names that do not parse as `<app>-<version>.exe` / `.msi`
+//! are ignored, so other files in the folder are harmless. An optional
+//! `<installer>.sha256` sidecar next to a file turns on checksum checking for
+//! that download.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -18,7 +21,7 @@ use std::time::Duration;
 use tauri::Manager;
 
 /// Where the update folder is served from. Tried in order; the first that
-/// answers with a manifest wins, so a hostname that only resolves on some
+/// answers with a listing wins, so a hostname that only resolves on some
 /// networks still works (LAN name, LAN address, tailnet address).
 const UPDATE_BASE_URLS: [&str; 3] = [
     "http://superheavy:8099",
@@ -26,51 +29,28 @@ const UPDATE_BASE_URLS: [&str; 3] = [
     "http://100.96.135.26:8099",
 ];
 
-/// This app's key inside `index.json`.
+/// Prefix a file name needs to be considered this app's build, and the folder
+/// (inside the update folder) that is searched as a fallback.
 const APP_KEY: &str = "rdesk";
 
-const INDEX_TIMEOUT: Duration = Duration::from_secs(6);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// One row of nginx's JSON directory listing.
 #[derive(Debug, Deserialize)]
-struct UpdateIndex {
-    #[serde(default)]
-    apps: HashMap<String, IndexEntry>,
+struct ListingEntry {
+    name: String,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct IndexEntry {
+/// A file in the update folder that names this app and a version.
+#[derive(Debug, Clone)]
+struct Candidate {
     version: String,
     file: String,
-    /// Path of the per-app manifest inside the folder, e.g. `rtext/update.json`.
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    sha256: Option<String>,
-    #[serde(default)]
-    notes: Option<String>,
-}
-
-/// The installer sits next to the per-app manifest named by `path`; the
-/// catalog's own folder is the fallback when no `path` is published.
-fn entry_folder(entry: &IndexEntry) -> String {
-    entry
-        .path
-        .as_deref()
-        .and_then(|path| path.rsplit_once(['/', '\\']))
-        .map(|(folder, _)| folder.trim_matches('/').to_string())
-        .filter(|folder| !folder.is_empty())
-        .unwrap_or_default()
-}
-
-fn entry_url(base: &str, entry: &IndexEntry) -> String {
-    let file = entry.file.trim_start_matches('/');
-    let folder = entry_folder(entry);
-    if folder.is_empty() {
-        format!("{base}/{}", encode_path(file))
-    } else {
-        format!("{base}/{}/{}", encode_path(&folder), encode_path(file))
-    }
+    /// Folder inside the update folder, empty for the shared root.
+    folder: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,27 +72,88 @@ fn agent(timeout: Duration) -> ureq::Agent {
         .build()
 }
 
-/// Fetch the manifest from the first reachable base URL.
-fn fetch_index(timeout: Duration) -> Result<(UpdateIndex, &'static str), String> {
-    let client = agent(timeout);
-    let mut errors: Vec<String> = Vec::new();
-    for base in UPDATE_BASE_URLS {
-        let url = format!("{base}/index.json");
-        match client.get(&url).call() {
-            Ok(response) => {
-                let mut body = String::new();
-                match response.into_reader().read_to_string(&mut body) {
-                    Ok(_) => match serde_json::from_str::<UpdateIndex>(&body) {
-                        Ok(index) => return Ok((index, base)),
-                        Err(error) => errors.push(format!("{url}: {error}")),
-                    },
-                    Err(error) => errors.push(format!("{url}: {error}")),
-                }
-            }
-            Err(error) => errors.push(format!("{url}: {error}")),
-        }
+/// URL of a folder listing. The trailing slash avoids a redirect.
+fn folder_url(base: &str, folder: &str) -> String {
+    if folder.is_empty() {
+        format!("{base}/")
+    } else {
+        format!("{base}/{}/", encode_path(folder))
     }
-    Err(errors.join("; "))
+}
+
+fn installer_url(base: &str, candidate: &Candidate) -> String {
+    if candidate.folder.is_empty() {
+        format!("{base}/{}", encode_path(&candidate.file))
+    } else {
+        format!(
+            "{base}/{}/{}",
+            encode_path(&candidate.folder),
+            encode_path(&candidate.file)
+        )
+    }
+}
+
+/// Read one folder listing. nginx answers with a JSON array of entries.
+fn fetch_listing(
+    client: &ureq::Agent,
+    base: &str,
+    folder: &str,
+) -> Result<Vec<ListingEntry>, String> {
+    let url = folder_url(base, folder);
+    let response = client
+        .get(&url)
+        .call()
+        .map_err(|error| format!("{url}: {error}"))?;
+    let mut body = String::new();
+    response
+        .into_reader()
+        .read_to_string(&mut body)
+        .map_err(|error| format!("{url}: {error}"))?;
+    serde_json::from_str::<Vec<ListingEntry>>(&body).map_err(|error| format!("{url}: {error}"))
+}
+
+/// Read this app's builds out of a listing. `<app>-<version>.exe` works, and so
+/// does Tauri's default `<app>_4.0.2_x64-setup.exe` as long as the name starts
+/// with the app key; only the leading dotted version is compared, the rest of
+/// the name is ignored. Anything that does not start with the app key is skipped,
+/// so other files in the folder are harmless.
+fn parse_candidate(entry: &ListingEntry, folder: &str) -> Option<Candidate> {
+    if entry.kind.as_deref() == Some("directory") {
+        return None;
+    }
+
+    let path = Path::new(&entry.name);
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if extension != "exe" && extension != "msi" {
+        return None;
+    }
+
+    let stem = path.file_stem()?.to_str()?;
+    if !stem.get(..APP_KEY.len())?.eq_ignore_ascii_case(APP_KEY) {
+        return None;
+    }
+
+    // Require a separator, so a name like `<app>2-1.0.0.exe` is not read as version 2.
+    let rest = &stem[APP_KEY.len()..];
+    let rest = rest
+        .strip_prefix('-')
+        .or_else(|| rest.strip_prefix('_'))
+        .or_else(|| rest.strip_prefix(' '))?;
+    let version: String = rest
+        .trim_start_matches(['v', 'V'])
+        .chars()
+        .take_while(|character| character.is_ascii_digit() || *character == '.')
+        .collect();
+    let version = version.trim_end_matches('.').to_string();
+    if !version.chars().any(|character| character.is_ascii_digit()) {
+        return None;
+    }
+
+    Some(Candidate {
+        version,
+        file: entry.name.clone(),
+        folder: folder.to_string(),
+    })
 }
 
 /// Compare dotted versions numerically, so `4.0.10` is newer than `4.0.9`.
@@ -126,16 +167,18 @@ fn version_parts(version: &str) -> Vec<u64> {
         .collect()
 }
 
-fn is_newer(candidate: &str, current: &str) -> bool {
-    let mut candidate = version_parts(candidate);
-    let mut current = version_parts(current);
-    let length = candidate.len().max(current.len());
-    candidate.resize(length, 0);
-    current.resize(length, 0);
-    candidate > current
+/// Pad so `4.0` and `4.0.0` compare equal instead of by length.
+fn version_key(version: &str) -> Vec<u64> {
+    let mut parts = version_parts(version);
+    parts.resize(parts.len().max(4), 0);
+    parts
 }
 
-/// Keep only the last path component so a manifest cannot write outside the
+fn is_newer(candidate: &str, current: &str) -> bool {
+    version_key(candidate) > version_key(current)
+}
+
+/// Keep only the last path component so a listing cannot write outside the
 /// download folder.
 fn safe_file_name(value: &str) -> String {
     Path::new(value)
@@ -145,7 +188,7 @@ fn safe_file_name(value: &str) -> String {
         .unwrap_or_else(|| "update-installer.exe".to_string())
 }
 
-/// Percent-encode a manifest path so installer names with spaces still work.
+/// Percent-encode a path so names with spaces still work.
 fn encode_path(path: &str) -> String {
     let mut encoded = String::with_capacity(path.len());
     for byte in path.bytes() {
@@ -157,6 +200,48 @@ fn encode_path(path: &str) -> String {
         }
     }
     encoded
+}
+
+/// Highest version this app can see on one host, if any.
+fn best_candidate(client: &ureq::Agent, base: &str) -> Result<Option<Candidate>, String> {
+    let mut found: Vec<Candidate> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    let mut reachable = false;
+
+    for folder in ["", APP_KEY] {
+        match fetch_listing(client, base, folder) {
+            Ok(entries) => {
+                reachable = true;
+                found.extend(
+                    entries
+                        .iter()
+                        .filter_map(|entry| parse_candidate(entry, folder)),
+                );
+            }
+            Err(error) => errors.push(error),
+        }
+    }
+
+    if !reachable {
+        return Err(errors.join("; "));
+    }
+
+    Ok(found
+        .into_iter()
+        .max_by(|left, right| version_key(&left.version).cmp(&version_key(&right.version))))
+}
+
+/// Optional `<installer>.sha256` next to the installer. Absent means no check.
+fn fetch_sidecar(client: &ureq::Agent, base: &str, candidate: &Candidate) -> Option<String> {
+    let url = format!("{}.sha256", installer_url(base, candidate));
+    let response = client.get(&url).call().ok()?;
+    let mut body = String::new();
+    response.into_reader().read_to_string(&mut body).ok()?;
+    let token = body
+        .split(|character: char| character.is_whitespace() || character == '*')
+        .find(|part| !part.is_empty())?;
+    (token.len() == 64 && token.chars().all(|character| character.is_ascii_hexdigit()))
+        .then(|| token.to_string())
 }
 
 fn sha256_of(path: &Path) -> Result<String, String> {
@@ -182,23 +267,51 @@ fn sha256_of(path: &Path) -> Result<String, String> {
 pub async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateCheck, String> {
     let current = app.package_info().version.to_string();
     tauri::async_runtime::spawn_blocking(move || {
-        let (index, base) = fetch_index(INDEX_TIMEOUT)?;
-        let entry = index
-            .apps
-            .get(APP_KEY)
-            .ok_or_else(|| format!("index.json has no \"{APP_KEY}\" entry"))?;
-        let available = is_newer(&entry.version, &current);
+        let client = agent(CHECK_TIMEOUT);
+        let mut errors: Vec<String> = Vec::new();
+        let mut seen = false;
+
+        for base in UPDATE_BASE_URLS {
+            match best_candidate(&client, base) {
+                Ok(Some(candidate)) => {
+                    seen = true;
+                    let available = is_newer(&candidate.version, &current);
+                    return Ok(UpdateCheck {
+                        available,
+                        current_version: current.clone(),
+                        latest_version: candidate.version.clone(),
+                        notes: None,
+                        download_url: available.then(|| installer_url(base, &candidate)),
+                        file_name: available.then(|| safe_file_name(&candidate.file)),
+                        sha256: if available {
+                            fetch_sidecar(&client, base, &candidate)
+                        } else {
+                            None
+                        },
+                    });
+                }
+                // Reachable but nothing for this app: a later host may still
+                // have a newer build, so keep looking.
+                Ok(None) => seen = true,
+                Err(error) => errors.push(error),
+            }
+        }
+
+        if !seen {
+            return Err(format!(
+                "no update folder reachable: {}",
+                errors.join("; ")
+            ));
+        }
+
         Ok(UpdateCheck {
-            available,
+            available: false,
             current_version: current.clone(),
-            latest_version: entry.version.clone(),
-            notes: entry
-                .notes
-                .clone()
-                .filter(|text| !text.trim().is_empty()),
-            download_url: available.then(|| entry_url(base, entry)),
-            file_name: available.then(|| safe_file_name(&entry.file)),
-            sha256: entry.sha256.clone().filter(|_| available),
+            latest_version: current,
+            notes: None,
+            download_url: None,
+            file_name: None,
+            sha256: None,
         })
     })
     .await
