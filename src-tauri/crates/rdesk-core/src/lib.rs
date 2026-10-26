@@ -5,8 +5,13 @@
 //! input injection, the host session engine, and the status/approval boundary
 //! the service implements over its IPC pipe.
 
+/// Application version, shared by the desktop, service, and agent through the
+/// workspace version.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod capture;
 pub mod crypto;
+pub mod discovery;
 pub mod display;
 pub mod events;
 pub mod host;

@@ -134,7 +134,7 @@ fn parse_packet(buf: &[u8], addr: SocketAddr) -> Option<Peer> {
         hostname: util::sanitize_label(&packet.hostname, 64),
         ip: addr.ip().to_string(),
         port: packet.port,
-        version: crate::config::APP_VERSION.to_string(),
+        version: crate::APP_VERSION.to_string(),
     })
 }
 

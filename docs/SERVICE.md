@@ -11,14 +11,39 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
 
 - Design: this document.
 - M0 (foundation) done: `rdesk-core` owns the protocol, crypto, capture,
-  display, input, transport (`io`), host session, and the `HostEvents` /
-  approval boundary. The desktop app implements the traits with Tauri events and
-  still owns its portable listener, discovery, and relay. Next: the service and
-  agent binaries (M1/M2).
-- The SYSTEM capture/input spike has been run successfully. The temporary
-  probe (`src-tauri/crates/probe`, `scripts/probe-service.ps1`) confirmed that a
-  service can launch an agent into the console session and that WGC, GDI, and
-  `SendInput` work there. See [Spike results](#spike-results).
+  display, input, transport (`io`), host session, discovery, and the
+  `HostEvents` / approval boundary. The desktop app implements the traits with
+  Tauri events and still owns its portable listener, discovery, and relay.
+- M1 (service skeleton) done: `rdesk-service` installs/starts as `rDeskHost`
+  (SYSTEM), loads `%ProgramData%\rDesk\config.json` with machine-scope DPAPI
+  secrets, writes rotating logs, starts discovery and the TCP listener, and
+  serves the ACLed `rdesk-host` and `rdesk-ui` pipes. `--console --data-dir`
+  runs the same loop without elevation for testing; the legacy per-user config is
+  imported on first run.
+- M2 (agent) next: the service will launch `rdesk-agent.exe` into the console
+  session and route accepted viewer streams to `rdesk_core::host::session` over
+  the host pipe.
+
+## Service development
+
+```powershell
+cargo build -p rdesk-service
+
+# Run the loop without elevation. Uses a temp data directory so it does not
+# disturb the installed configuration.
+.\src-tauri\target\debug\rdesk-service.exe --console --data-dir "$env:TEMP\rdesk-service-test"
+
+# Install/remove the real service (elevated).
+.\src-tauri\target\debug\rdesk-service.exe --install
+.\src-tauri\target\debug\rdesk-service.exe --uninstall
+```
+
+`--install` seeds `%ProgramData%\rDesk\config.json` from the elevated user's
+`%APPDATA%\com.rdesk.desktop\config.json`, protects the secrets with machine-scope
+DPAPI, restricts the directory to SYSTEM/Administrators with `icacls`, and creates
+the `rDeskHost` service. Logs are in `%ProgramData%\rDesk\logs\service.log`.
+
+
 
 ## Spike results
 

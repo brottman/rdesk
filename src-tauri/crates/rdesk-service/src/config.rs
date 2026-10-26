@@ -1,0 +1,272 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::slice;
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Security::Cryptography::{
+    CryptProtectData, CryptUnprotectData, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN,
+    CRYPT_INTEGER_BLOB,
+};
+
+use crate::log;
+use rdesk_core::util;
+
+const CONFIG_FILE: &str = "config.json";
+const LEGACY_APP_DIR: &str = "com.rdesk.desktop";
+
+/// Plaintext host settings held by the service while it runs.
+#[allow(dead_code)] // password/relay_secret are consumed by the agent wiring in M2
+pub struct ServiceConfig {
+    pub id: String,
+    pub password: String,
+    pub host_port: u16,
+    pub discovery_port: u16,
+    pub monitor_index: usize,
+    pub allow_input: bool,
+    pub relay_url: String,
+    pub relay_secret: String,
+    pub auto_start: bool,
+}
+
+/// On-disk form. The password and relay secret are base64 of a machine-scope
+/// DPAPI blob, so only SYSTEM (or an administrator who can impersonate it) can
+/// recover them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct StoredConfig {
+    id: String,
+    password_dpapi: String,
+    host_port: u16,
+    discovery_port: u16,
+    monitor_index: usize,
+    allow_input: bool,
+    relay_url: String,
+    relay_secret_dpapi: String,
+    auto_start: bool,
+}
+
+impl Default for StoredConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            password_dpapi: String::new(),
+            host_port: 47100,
+            discovery_port: 47101,
+            monitor_index: 0,
+            allow_input: true,
+            relay_url: String::new(),
+            relay_secret_dpapi: String::new(),
+            auto_start: true,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LegacyConfig {
+    id: String,
+    password: String,
+    host_port: u16,
+    discovery_port: u16,
+    monitor_index: usize,
+    allow_input: bool,
+    relay_url: String,
+    relay_secret: String,
+}
+
+pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
+    fs::create_dir_all(data_dir)
+        .map_err(|err| format!("Could not create {}: {err}", data_dir.display()))?;
+    let path = data_dir.join(CONFIG_FILE);
+
+    let mut stored = if path.exists() {
+        match read_stored(&path) {
+            Ok(stored) => stored,
+            Err(err) => {
+                log::write(format!(
+                    "config {} is unreadable ({err}); starting a new one",
+                    path.display()
+                ));
+                let backup = data_dir.join(format!(
+                    "config.corrupt.{}.json",
+                    util::now_ms()
+                ));
+                let _ = fs::rename(&path, &backup);
+                new_stored()?
+            }
+        }
+    } else {
+        match legacy_config() {
+            Some(legacy) => {
+                log::write("importing the per-user host settings from AppData");
+                from_legacy(legacy)?
+            }
+            None => new_stored()?,
+        }
+    };
+
+    if stored.id.trim().is_empty() {
+        stored.id = util::generate_id();
+    }
+    if stored.password_dpapi.is_empty() {
+        stored.password_dpapi = protect(&util::generate_password())?;
+    }
+    if stored.host_port < 1024 {
+        stored.host_port = 47100;
+    }
+    if stored.discovery_port < 1024 {
+        stored.discovery_port = 47101;
+    }
+    if stored.monitor_index > 32 {
+        stored.monitor_index = 0;
+    }
+
+    write_stored(data_dir, &stored)?;
+
+    let password = unprotect(&stored.password_dpapi).unwrap_or_else(|err| {
+        log::write(format!("could not decrypt the host password: {err}"));
+        String::new()
+    });
+    let relay_secret = unprotect(&stored.relay_secret_dpapi).unwrap_or_else(|err| {
+        log::write(format!("could not decrypt the relay secret: {err}"));
+        String::new()
+    });
+
+    Ok(ServiceConfig {
+        id: stored.id,
+        password,
+        host_port: stored.host_port,
+        discovery_port: stored.discovery_port,
+        monitor_index: stored.monitor_index,
+        allow_input: stored.allow_input,
+        relay_url: stored.relay_url,
+        relay_secret,
+        auto_start: stored.auto_start,
+    })
+}
+
+fn read_stored(path: &Path) -> Result<StoredConfig, String> {
+    let raw = fs::read_to_string(path).map_err(|err| format!("read: {err}"))?;
+    serde_json::from_str(&raw).map_err(|err| format!("parse: {err}"))
+}
+
+fn write_stored(data_dir: &Path, stored: &StoredConfig) -> Result<(), String> {
+    let raw = serde_json::to_string_pretty(stored)
+        .map_err(|err| format!("could not serialize the config: {err}"))?;
+    let path = data_dir.join(CONFIG_FILE);
+    fs::write(&path, raw).map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
+fn new_stored() -> Result<StoredConfig, String> {
+    Ok(StoredConfig {
+        id: util::generate_id(),
+        password_dpapi: protect(&util::generate_password())?,
+        ..StoredConfig::default()
+    })
+}
+
+fn from_legacy(legacy: LegacyConfig) -> Result<StoredConfig, String> {
+    let password = if legacy.password.len() < 6 || legacy.password.len() > 64 {
+        util::generate_password()
+    } else {
+        legacy.password
+    };
+    Ok(StoredConfig {
+        id: if legacy.id.trim().is_empty() {
+            util::generate_id()
+        } else {
+            legacy.id
+        },
+        password_dpapi: protect(&password)?,
+        host_port: legacy.host_port,
+        discovery_port: legacy.discovery_port,
+        monitor_index: legacy.monitor_index,
+        allow_input: legacy.allow_input,
+        relay_url: legacy.relay_url,
+        relay_secret_dpapi: protect(&legacy.relay_secret)?,
+        auto_start: true,
+    })
+}
+
+fn legacy_config() -> Option<LegacyConfig> {
+    let appdata = std::env::var("APPDATA").ok()?;
+    let path = PathBuf::from(appdata).join(LEGACY_APP_DIR).join(CONFIG_FILE);
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn protect(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    let mut input = CRYPT_INTEGER_BLOB {
+        cbData: value.len() as u32,
+        pbData: value.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    let ok = unsafe {
+        CryptProtectData(
+            &mut input,
+            null(),
+            null(),
+            null(),
+            null(),
+            CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_MACHINE,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "Windows DPAPI could not encrypt the value: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let bytes = unsafe { slice::from_raw_parts(output.pbData, output.cbData as usize) };
+    let encoded = BASE64.encode(bytes);
+    unsafe {
+        LocalFree(output.pbData as _);
+    }
+    Ok(encoded)
+}
+
+fn unprotect(encoded: &str) -> Result<String, String> {
+    if encoded.is_empty() {
+        return Ok(String::new());
+    }
+    let bytes = BASE64
+        .decode(encoded.as_bytes())
+        .map_err(|err| format!("invalid base64: {err}"))?;
+    let mut input = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    let ok = unsafe {
+        CryptUnprotectData(
+            &mut input,
+            null_mut(),
+            null(),
+            null(),
+            null(),
+            CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_MACHINE,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "Windows DPAPI could not decrypt the value: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let bytes = unsafe { slice::from_raw_parts(output.pbData, output.cbData as usize) };
+    let value = String::from_utf8(bytes.to_vec())
+        .map_err(|_| "the decrypted value is not valid UTF-8".to_string());
+    unsafe {
+        LocalFree(output.pbData as _);
+    }
+    value
+}
