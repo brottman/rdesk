@@ -328,4 +328,70 @@ mod tests {
         assert_eq!(value["viewerId"], 42);
         assert_eq!(value["reason"], "ended");
     }
+
+    fn status() -> HostStatus {
+        HostStatus {
+            running: false,
+            port: 47100,
+            connected: false,
+            peer: None,
+            fps: 0.0,
+            kbps: 0.0,
+            width: 0,
+            height: 0,
+            monitor: "Display 1".to_string(),
+            allow_input: true,
+            relay: true,
+        }
+    }
+
+    #[test]
+    fn host_status_updates_follow_the_session_lifecycle() {
+        let mut value = status();
+        apply_host_status(
+            &mut value,
+            HostStatusUpdate::Connected {
+                peer: "viewer · 192.168.1.2".to_string(),
+                monitor: "Display 1 — 1920×1080".to_string(),
+                allow_input: false,
+            },
+        );
+        assert!(value.running && value.connected);
+        assert_eq!(value.peer.as_deref(), Some("viewer · 192.168.1.2"));
+        assert!(!value.allow_input);
+
+        apply_host_status(
+            &mut value,
+            HostStatusUpdate::Stats {
+                fps: 20.0,
+                kbps: 500.0,
+                width: 1600,
+                height: 900,
+                allow_input: true,
+            },
+        );
+        assert_eq!(value.width, 1600);
+        assert_eq!(value.fps, 20.0);
+        assert!(value.allow_input);
+
+        apply_host_status(
+            &mut value,
+            HostStatusUpdate::Peer {
+                label: "renamed".to_string(),
+            },
+        );
+        assert_eq!(value.peer.as_deref(), Some("renamed"));
+
+        apply_host_status(
+            &mut value,
+            HostStatusUpdate::Disconnected { allow_input: true },
+        );
+        assert!(!value.connected);
+        assert_eq!(value.peer, None);
+        assert_eq!(value.fps, 0.0);
+
+        apply_host_status(&mut value, HostStatusUpdate::Stopped);
+        assert!(!value.running);
+        assert!(!value.relay);
+    }
 }
