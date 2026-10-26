@@ -1,6 +1,6 @@
 [package]
 name = "rdesk"
-version = "0.1.0"
+version = "0.1.1"
 description = "RustDesk-inspired remote desktop with LAN and self-hosted relay support"
 authors = ["rDesk contributors"]
 license = "AGPL-3.0-or-later"
@@ -36,6 +36,7 @@ jpeg-encoder = "0.7"
 fast_image_resize = "6.1"
 base64 = "0.22"
 thiserror = "2"
+ureq = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

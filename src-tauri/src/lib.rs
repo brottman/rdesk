@@ -3,6 +3,7 @@ mod config;
 mod engine;
 mod secrets;
 mod state;
+mod updates;
 mod util;
 
 use tauri::Manager;
@@ -50,6 +51,9 @@ pub fn run() {
             commands::save_device_password,
             commands::get_saved_password,
             commands::forget_device_password,
+            updates::check_for_update,
+            updates::download_update,
+            updates::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running rdesk");
