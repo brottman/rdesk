@@ -18,7 +18,6 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use tauri::Manager;
 
 /// Where the update folder is served from. Tried in order; the first that
 /// answers with a listing wins, so a hostname that only resolves on some
@@ -259,7 +258,15 @@ fn sha256_of(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+
+    // `finalize()` returns a generic-array type that has no hex formatting, so
+    // encode the bytes by hand (works for sha2 0.10 and 0.11 alike).
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest.iter() {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    Ok(hex)
 }
 
 /// Ask the update folder whether a newer build exists.
@@ -274,7 +281,6 @@ pub async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateCheck, Stri
         for base in UPDATE_BASE_URLS {
             match best_candidate(&client, base) {
                 Ok(Some(candidate)) => {
-                    seen = true;
                     let available = is_newer(&candidate.version, &current);
                     return Ok(UpdateCheck {
                         available,
