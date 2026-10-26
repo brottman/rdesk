@@ -87,9 +87,8 @@ with the product's visible identity on Windows.
 - The original has a left device pane (ID/password/status) and a right connection pane.
   rDesk keeps that two-panel split and adds a narrow product navigation rail, making
   settings and future features discoverable without a second window.
-- The remote session is a full-window viewer with a top toolbar, matching the
-  RustDesk-style session chrome (peer, encrypted badge, stats, quality, control,
-  fullscreen, disconnect).
+- The remote session is a full-window viewer with no top toolbar, so the remote
+  screen gets the available space. Sessions are closed from their tab.
 - File Transfer and Address Book are visible as **Soon** items to make the scope
   explicit, rather than shipping dead buttons that look functional.
 - No RustDesk icons, logo, or trademark artwork are copied. The rDesk mark is an

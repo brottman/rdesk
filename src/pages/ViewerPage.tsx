@@ -1,29 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ArrowLeft,
-  Keyboard,
-  Loader2,
-  LockKeyhole,
-  Maximize2,
-  Minimize2,
-  Monitor,
-  MousePointer2,
-  PhoneOff,
-  RefreshCw,
-  WifiOff,
-} from "lucide-react";
+import { Keyboard, Loader2, WifiOff } from "lucide-react";
 import {
   PRESETS,
-  formatRate,
   formatResolution,
   presetId,
   type ConnectInfo,
-  type PresetId,
 } from "../lib/types";
 
 interface ViewerStats {
-  fps: number;
-  kbps: number;
   width: number;
   height: number;
   inputEnabled: boolean;
@@ -39,30 +23,20 @@ const MOUSE_BUTTONS: Record<number, string> = {
 
 export function ViewerPage({
   session,
-  endedReason,
   onClose,
-  onBack,
   active = true,
 }: {
   session: ConnectInfo;
-  endedReason: string | null;
   onClose: () => void;
-  onBack?: () => void;
   active?: boolean;
 }) {
   const [phase, setPhase] = useState<"connecting" | "live">("connecting");
   const [hostname, setHostname] = useState(session.hostname);
-  const [monitor, setMonitor] = useState(session.monitor);
   const [stats, setStats] = useState<ViewerStats>({
-    fps: 0,
-    kbps: 0,
     width: session.width,
     height: session.height,
     inputEnabled: session.inputEnabled,
   });
-  const [latency, setLatency] = useState<number | null>(null);
-  const [quality, setQuality] = useState<PresetId>(presetId(session.preset));
-  const [controlWanted, setControlWanted] = useState(true);
   const [focused, setFocused] = useState(false);
   const [frameReady, setFrameReady] = useState(false);
   const [ended, setEnded] = useState<string | null>(null);
@@ -75,7 +49,10 @@ export function ViewerPage({
   const aliveRef = useRef(true);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const endedRef = useRef(false);
+  const closingRef = useRef(false);
   const frameReadyRef = useRef(false);
   const pendingFrameRef = useRef<Blob | null>(null);
   const decodingRef = useRef(false);
@@ -85,11 +62,7 @@ export function ViewerPage({
   const pressedButtonsRef = useRef(new Set<string>());
   const inputAllowedRef = useRef(false);
 
-  const inputAllowed =
-    phase === "live" &&
-    !ended &&
-    controlWanted &&
-    stats.inputEnabled;
+  const inputAllowed = phase === "live" && !ended && stats.inputEnabled;
   inputAllowedRef.current = inputAllowed;
 
   const sendJson = useCallback((payload: unknown) => {
@@ -178,21 +151,16 @@ export function ViewerPage({
         const message = JSON.parse(event.data) as {
           type: string;
           hostname?: string;
-          monitor?: string;
           width?: number;
           height?: number;
-          fps?: number;
-          kbps?: number;
           inputEnabled?: boolean;
           enabled?: boolean;
-          ms?: number;
           message?: string;
           reason?: string;
         };
         switch (message.type) {
           case "hello":
             if (message.hostname) setHostname(message.hostname);
-            if (message.monitor) setMonitor(message.monitor);
             setStats((current) => ({
               ...current,
               width: message.width ?? current.width,
@@ -202,8 +170,7 @@ export function ViewerPage({
             break;
           case "stats":
             setStats((current) => ({
-              fps: message.fps ?? current.fps,
-              kbps: message.kbps ?? current.kbps,
+              ...current,
               width: message.width ?? current.width,
               height: message.height ?? current.height,
               inputEnabled: message.inputEnabled ?? current.inputEnabled,
@@ -214,9 +181,6 @@ export function ViewerPage({
               ...current,
               inputEnabled: !!message.enabled,
             }));
-            break;
-          case "latency":
-            setLatency(message.ms ?? null);
             break;
           case "error":
             endedRef.current = true;
@@ -258,17 +222,11 @@ export function ViewerPage({
   }, [enqueueFrame, releaseRemoteInput, session.wsUrl]);
 
   useEffect(() => {
-    if (!endedReason) return;
-    endedRef.current = true;
-    setEnded(endedReason);
+    if (!ended || closingRef.current) return;
+    closingRef.current = true;
     releaseRemoteInput();
-  }, [endedReason, releaseRemoteInput]);
-
-  useEffect(() => {
-    if (ended) {
-      releaseRemoteInput();
-      setFocused(false);
-    }
+    wsRef.current?.close();
+    onCloseRef.current();
   }, [ended, releaseRemoteInput]);
 
   useEffect(() => {
@@ -425,125 +383,16 @@ export function ViewerPage({
     });
   }
 
-  function changeQuality(next: PresetId) {
-    setQuality(next);
-    const preset = PRESETS[next];
-    sendJson({
-      t: "start",
-      fps: preset.fps,
-      quality: preset.quality,
-      maxWidth: preset.maxWidth,
-      name: "",
-    });
-  }
-
-  async function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else {
-        await rootRef.current?.requestFullscreen();
-      }
-    } catch {
-      // Some embedded webviews refuse fullscreen; the rest of the UI still works.
-    }
-  }
-
   function closeViewer() {
     releaseRemoteInput();
     wsRef.current?.close();
     onClose();
   }
 
-  function goBack() {
-    if (onBack) onBack();
-    else closeViewer();
-  }
-
-  const qualityMeta = PRESETS[quality];
+  const qualityMeta = PRESETS[presetId(session.preset)];
 
   return (
     <div className={`viewer ${fullscreen ? "is-fullscreen" : ""}`} ref={rootRef}>
-      <header className="viewer-toolbar">
-        <button className="viewer-back" onClick={goBack} aria-label="Back to devices">
-          <ArrowLeft size={19} />
-        </button>
-        <div className="viewer-peer">
-          <div className="viewer-avatar">
-            <Monitor size={18} />
-          </div>
-          <div className="viewer-peer-text">
-            <strong>{hostname}</strong>
-            <span>
-              {session.peerAddr} · {monitor}
-            </span>
-          </div>
-        </div>
-        <span className="encrypted-badge">
-          <LockKeyhole size={13} /> Encrypted
-        </span>
-
-        <div className="viewer-readout">
-          <span className="readout">
-            <em>{Math.round(stats.fps)}</em> fps
-          </span>
-          <span className="readout">{formatRate(stats.kbps)}</span>
-          <span className="readout">
-            {latency === null ? "—" : `${latency} ms`}
-          </span>
-        </div>
-
-        <div className="viewer-actions">
-          <select
-            className="toolbar-select"
-            value={quality}
-            onChange={(event) => changeQuality(event.target.value as PresetId)}
-            aria-label="Stream quality"
-            title={qualityMeta.hint}
-          >
-            {Object.entries(PRESETS).map(([id, item]) => (
-              <option key={id} value={id}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-          <button
-            className={`toolbar-button ${controlWanted && stats.inputEnabled ? "active" : ""}`}
-            onClick={() => {
-              const next = !controlWanted;
-              setControlWanted(next);
-              if (!next) releaseRemoteInput();
-              else stageRef.current?.focus();
-            }}
-            disabled={!stats.inputEnabled || !!ended}
-            title={
-              stats.inputEnabled
-                ? controlWanted
-                  ? "Pause mouse and keyboard input"
-                  : "Resume mouse and keyboard input"
-                : "The host disabled remote input"
-            }
-          >
-            <MousePointer2 size={16} />
-            <span>
-              {!stats.inputEnabled ? "View only" : controlWanted ? "Control" : "Paused"}
-            </span>
-          </button>
-          <button
-            className="toolbar-button icon-only"
-            onClick={() => void toggleFullscreen()}
-            title={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-            aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-          >
-            {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-          </button>
-          <button className="toolbar-disconnect" onClick={closeViewer}>
-            <PhoneOff size={15} />
-            <span>Disconnect</span>
-          </button>
-        </div>
-      </header>
-
       <div
         className="viewer-stage"
         ref={stageRef}
@@ -578,7 +427,6 @@ export function ViewerPage({
 
         {phase === "live" &&
           stats.inputEnabled &&
-          controlWanted &&
           !focused &&
           !ended &&
           frameReady && (
@@ -638,31 +486,6 @@ export function ViewerPage({
             <button className="button secondary" onClick={closeViewer}>
               Cancel
             </button>
-          </div>
-        </div>
-      )}
-
-      {ended && (
-        <div className="viewer-overlay">
-          <div className="ended-card">
-            <div className="ended-icon">
-              <WifiOff size={26} />
-            </div>
-            <h2>Connection ended</h2>
-            <p>{ended}</p>
-            <div className="ended-meta">
-              <span>{hostname}</span>
-              <span className="dot-sep">·</span>
-              <span>{session.peerAddr}</span>
-            </div>
-            <div className="ended-actions">
-              <button className="button secondary" onClick={closeViewer}>
-                <ArrowLeft size={16} /> Back to devices
-              </button>
-              <button className="button primary" onClick={() => window.location.reload()}>
-                <RefreshCw size={16} /> Reload app
-              </button>
-            </div>
           </div>
         </div>
       )}

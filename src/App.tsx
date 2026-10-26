@@ -32,7 +32,6 @@ import {
 
 interface SessionTab {
   info: ConnectInfo;
-  endedReason: string | null;
 }
 
 export default function App() {
@@ -55,6 +54,8 @@ export default function App() {
   const [booted, setBooted] = useState(false);
   const toastSeq = useRef(0);
   const autoStartTried = useRef(false);
+  const activeViewerIdRef = useRef<number | null>(null);
+  activeViewerIdRef.current = activeViewerId;
 
   const notify = useCallback((message: string, kind: ToastKind = "info") => {
     const id = ++toastSeq.current;
@@ -62,6 +63,16 @@ export default function App() {
     window.setTimeout(() => {
       setToasts((current) => current.filter((toast) => toast.id !== id));
     }, 4800);
+  }, []);
+
+  const dropSession = useCallback((viewerId: number) => {
+    setSessions((current) =>
+      current.filter((session) => session.info.viewerId !== viewerId),
+    );
+    if (activeViewerIdRef.current === viewerId) {
+      setActiveViewerId(null);
+      setPage("home");
+    }
   }, []);
 
   useEffect(() => {
@@ -89,16 +100,7 @@ export default function App() {
     });
     register<string>("host-error", (message) => notify(message, "error"));
     register<ViewerClosed>("viewer-closed", (payload) => {
-      setSessions((current) =>
-        current.map((session) =>
-          session.info.viewerId === payload.viewerId
-            ? {
-                ...session,
-                endedReason: payload.reason || "The remote session ended.",
-              }
-            : session,
-        ),
-      );
+      dropSession(payload.viewerId);
     });
     register<ApprovalWaiting>("approval-waiting", (payload) => {
       setApprovalWaiting(payload);
@@ -116,7 +118,7 @@ export default function App() {
       disposed = true;
       cleanups.forEach((cleanup) => cleanup());
     };
-  }, [notify]);
+  }, [dropSession, notify]);
 
   useEffect(() => {
     let disposed = false;
@@ -252,7 +254,7 @@ export default function App() {
         setApprovalWaiting(null);
         setSessions((current) => [
           ...current.filter((session) => session.info.viewerId !== info.viewerId),
-          { info, endedReason: null },
+          { info },
         ]);
         setActiveViewerId(info.viewerId);
         notify(`Connected to ${info.hostname}`, "success");
@@ -327,14 +329,15 @@ export default function App() {
     [notify],
   );
 
-  const closeSession = useCallback((viewerId: number) => {
-    void api.disconnectPeer(viewerId).catch(() => undefined);
-    setSessions((current) =>
-      current.filter((session) => session.info.viewerId !== viewerId),
-    );
-  }, []);
+  const closeSession = useCallback(
+    (viewerId: number) => {
+      void api.disconnectPeer(viewerId).catch(() => undefined);
+      dropSession(viewerId);
+    },
+    [dropSession],
+  );
 
-  // Keep a valid active tab when the current one is closed or ends.
+  // Keep a valid active tab when the current one is closed.
   useEffect(() => {
     if (activeViewerId === null) return;
     if (sessions.some((session) => session.info.viewerId === activeViewerId)) return;
@@ -465,7 +468,7 @@ export default function App() {
         peer={status.peer}
         relay={status.relay}
         relayConfigured={!!config.relayUrl}
-        version={local?.version || "0.1.0"}
+        version={local?.version || "0.1.4"}
         onNavigate={(next) => {
           setActiveViewerId(null);
           setPage(next);
@@ -479,7 +482,6 @@ export default function App() {
               viewerId: session.info.viewerId,
               hostname: session.info.hostname,
               peerAddr: session.info.peerAddr,
-              ended: session.endedReason !== null,
             }))}
             activeViewerId={activeViewerId}
             onSelect={setActiveViewerId}
@@ -538,12 +540,7 @@ export default function App() {
               >
                 <ViewerPage
                   session={session.info}
-                  endedReason={session.endedReason}
                   active={isActive}
-                  onBack={() => {
-                    setActiveViewerId(null);
-                    setPage("home");
-                  }}
                   onClose={() => closeSession(session.info.viewerId)}
                 />
               </div>

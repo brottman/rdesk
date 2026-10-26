@@ -4,7 +4,6 @@ export interface SessionTabItem {
   viewerId: number;
   hostname: string;
   peerAddr: string;
-  ended: boolean;
 }
 
 export function SessionTabs({
@@ -30,9 +29,7 @@ export function SessionTabs({
             role="tab"
             aria-selected={active}
             tabIndex={0}
-            className={`session-tab ${active ? "active" : ""} ${
-              session.ended ? "ended" : ""
-            }`}
+            className={`session-tab ${active ? "active" : ""}`}
             title={`${session.hostname || "Remote device"} · ${session.peerAddr}`}
             onClick={() => onSelect(session.viewerId)}
             onKeyDown={(event) => {
@@ -47,7 +44,6 @@ export function SessionTabs({
             <span className="session-tab-label">
               {session.hostname || "Remote device"}
             </span>
-            {session.ended && <span className="session-tab-state">ended</span>}
             <button
               type="button"
               className="session-tab-close"

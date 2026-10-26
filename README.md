@@ -46,7 +46,7 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 - **Local settings** for device ID, password, ports, display, auto-start, and input policy.
 - **Session tabs** — keep several remote connections open and switch between them; background
   tabs stay connected without decoding frames.
-- **Full-window viewer** with fullscreen, quality switching, and a disconnect control.
+- **Full-window viewer** with no toolbar chrome; close a session from its tab.
 
 ## What is intentionally missing
 
