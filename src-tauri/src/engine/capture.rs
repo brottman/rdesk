@@ -413,7 +413,7 @@ mod stream_impl {
         let first = capture_gdi_frame(monitor)?;
         let monitor = monitor.clone();
         std::thread::Builder::new()
-            .name("rottmandesk-gdi-capture".to_string())
+            .name("rdesk-gdi-capture".to_string())
             .spawn(move || {
                 let mut next = Some(first);
                 let mut last = Instant::now() - Duration::from_secs(1);
@@ -586,7 +586,7 @@ mod stream_impl {
             assert!(frame.width > 0 && frame.height > 0);
             assert!(frame.jpeg.len() > 1000);
             assert!(error.lock().expect("error lock").is_none());
-            let out = std::env::temp_dir().join("rottmandesk-gdi-test.jpg");
+            let out = std::env::temp_dir().join("rdesk-gdi-test.jpg");
             std::fs::write(&out, &frame.jpeg).expect("write frame");
             eprintln!("gdi frame at {}", out.display());
             stop.store(true, Ordering::Relaxed);
@@ -604,7 +604,7 @@ pub struct CaptureSession;
 #[cfg(not(windows))]
 impl CaptureSession {
     pub fn start(_monitor: &Monitor, _settings: Arc<LiveSettings>) -> Result<Self, String> {
-        Err("Rottman Desk screen capture currently supports Windows only".to_string())
+        Err("rDesk screen capture currently supports Windows only".to_string())
     }
 
     pub fn take_frames(
@@ -627,7 +627,7 @@ mod other {
     pub fn enable_dpi_awareness() {}
 
     pub fn list_monitors() -> Result<Vec<Monitor>, String> {
-        Err("Rottman Desk screen capture currently supports Windows only".to_string())
+        Err("rDesk screen capture currently supports Windows only".to_string())
     }
 }
 

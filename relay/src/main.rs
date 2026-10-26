@@ -1,8 +1,8 @@
-//! Rottman Desk relay server.
+//! rDesk relay server.
 //!
 //! The relay lets a host behind NAT accept sessions without opening an inbound
 //! port. It never sees plaintext: the host and viewer keep running the normal
-//! Rottman Desk handshake (X25519 + AES-256-GCM) inside the tunnel.
+//! rDesk handshake (X25519 + AES-256-GCM) inside the tunnel.
 //!
 //! Topology:
 //!
@@ -150,7 +150,7 @@ async fn main() {
     let settings = match load_settings() {
         Ok(settings) => settings,
         Err(message) => {
-            eprintln!("rottmandesk-relay: {message}");
+            eprintln!("rdesk-relay: {message}");
             std::process::exit(2);
         }
     };
@@ -158,14 +158,14 @@ async fn main() {
     let listener = match TcpListener::bind(&settings.bind).await {
         Ok(listener) => listener,
         Err(err) => {
-            eprintln!("rottmandesk-relay: could not listen on {}: {err}", settings.bind);
+            eprintln!("rdesk-relay: could not listen on {}: {err}", settings.bind);
             std::process::exit(1);
         }
     };
 
     if settings.secret.is_empty() {
         eprintln!(
-            "rottmandesk-relay: WARNING: running without RELAY_SECRET. Anyone who can reach this port can register device IDs. Use this for local testing only."
+            "rdesk-relay: WARNING: running without RELAY_SECRET. Anyone who can reach this port can register device IDs. Use this for local testing only."
         );
     }
 
@@ -184,7 +184,7 @@ async fn main() {
         let (stream, addr) = match listener.accept().await {
             Ok(value) => value,
             Err(err) => {
-                eprintln!("rottmandesk-relay: accept failed: {err}");
+                eprintln!("rdesk-relay: accept failed: {err}");
                 continue;
             }
         };

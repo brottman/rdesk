@@ -18,7 +18,9 @@ pub fn run() {
 
     tauri::Builder::default()
         // Restore the last window size, position, and maximized/fullscreen
-        // state, and save it again when the window closes.
+        // state, and save it again when the window closes. The window starts
+        // hidden (see tauri.conf.json) so the plugin can apply the saved
+        // geometry before it is shown, avoiding a flash at the default size.
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             let state = state::AppState::new(app.handle()).map_err(std::io::Error::other)?;
@@ -50,5 +52,5 @@ pub fn run() {
             commands::forget_device_password,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Rottman Desk");
+        .expect("error while running rdesk");
 }

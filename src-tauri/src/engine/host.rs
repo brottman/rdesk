@@ -575,7 +575,7 @@ async fn session(
     let capture_forward_tx = frame_tx.clone();
     let capture_forward_error_tx = capture_error_tx.clone();
     let capture_forward = std::thread::Builder::new()
-        .name("rottmandesk-capture-forward".to_string())
+        .name("rdesk-capture-forward".to_string())
         .spawn(move || loop {
             match capture_frames.recv_timeout(Duration::from_millis(400)) {
                 Ok(frame) => {

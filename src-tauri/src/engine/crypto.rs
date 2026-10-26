@@ -20,6 +20,8 @@ pub const KIND_JSON: u8 = 1;
 pub const KIND_FRAME: u8 = 2;
 pub const MAX_RECORD: usize = 32 * 1024 * 1024;
 const PBKDF2_ROUNDS: u32 = 120_000;
+// Frozen pre-rename wire constants. They are part of the protocol, not
+// branding: changing them would break compatibility with earlier builds.
 const AUTH_CONTEXT: &[u8] = b"rottmandesk-password-v3";
 const APPROVAL_INFO: &[u8] = b"rottmandesk-approval-v3";
 const CONFIRM_CONTEXT: &[u8] = b"rottmandesk-confirm-v3";
@@ -147,7 +149,7 @@ where
     let mut header = [0u8; 58];
     reader.read_exact(&mut header).await?;
     if &header[0..8] != MAGIC {
-        return Err(CryptoError::Protocol("not a Rottman Desk host".to_string()));
+        return Err(CryptoError::Protocol("not an rDesk host".to_string()));
     }
     let version = u16::from_be_bytes([header[8], header[9]]);
     if version != VERSION {

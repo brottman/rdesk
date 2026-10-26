@@ -2749,6 +2749,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "rdesk"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "fast_image_resize",
+ "futures-util",
+ "hkdf",
+ "hmac",
+ "jpeg-encoder",
+ "pbkdf2",
+ "rand 0.8.8",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-window-state",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "windows-capture",
+ "windows-sys 0.61.2",
+ "x25519-dalek",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2862,35 +2891,6 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "rottmandesk"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "base64 0.22.1",
- "fast_image_resize",
- "futures-util",
- "hkdf",
- "hmac",
- "jpeg-encoder",
- "pbkdf2",
- "rand 0.8.8",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "tauri",
- "tauri-build",
- "tauri-plugin-window-state",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "windows-capture",
- "windows-sys 0.61.2",
- "x25519-dalek",
 ]
 
 [[package]]

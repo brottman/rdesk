@@ -5,7 +5,7 @@ export function Logo({ size = 34 }: { size?: number }) {
       height={size}
       viewBox="0 0 64 64"
       role="img"
-      aria-label="Rottman Desk logo"
+      aria-label="rDesk logo"
     >
       <defs>
         <linearGradient id="td-logo-grad" x1="0" y1="0" x2="1" y2="1">

@@ -1,6 +1,6 @@
 //! Optional relay transport for internet sessions.
 //!
-//! The relay never terminates the Rottman Desk protocol: it forwards an already
+//! The relay never terminates the rDesk protocol: it forwards an already
 //! encrypted byte stream between a host and a viewer. The host keeps an
 //! outbound control connection to the relay, so no inbound port or NAT
 //! traversal is required.
@@ -18,7 +18,7 @@
 //! ```
 //!
 //! A session token is single use and short lived. Both ends still exchange the
-//! normal Rottman Desk intro and handshake inside the tunnel, so the relay only
+//! normal rDesk intro and handshake inside the tunnel, so the relay only
 //! ever sees ciphertext.
 
 use std::time::Duration;
@@ -145,7 +145,7 @@ pub async fn probe(cfg: &RelayConfig, id: &str) -> Result<(), String> {
     match wait_control(&mut ws, CONTROL_TIMEOUT).await? {
         Control::Presence { online: true } => Ok(()),
         Control::Presence { online: false } => Err(
-            "The device is not connected to the relay. Check that Rottman Desk is running and hosting there."
+            "The device is not connected to the relay. Check that rDesk is running and hosting there."
                 .to_string(),
         ),
         Control::Error { message } => Err(if message.is_empty() {

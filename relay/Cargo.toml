@@ -1,14 +1,14 @@
 [package]
-name = "rottmandesk-relay"
+name = "rdesk-relay"
 version = "0.1.0"
-description = "Reverse-tunnel relay for Rottman Desk internet sessions"
-authors = ["Rottman Desk contributors"]
+description = "Reverse-tunnel relay for rDesk internet sessions"
+authors = ["rDesk contributors"]
 license = "AGPL-3.0-or-later"
 edition = "2021"
 rust-version = "1.87"
 
 [[bin]]
-name = "rottmandesk-relay"
+name = "rdesk-relay"
 path = "src/main.rs"
 
 [dependencies]

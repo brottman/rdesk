@@ -94,7 +94,7 @@ struct ResolvedTarget {
 }
 
 /// Resolve a target, connect, and read the host's unauthenticated challenge
-/// offer. This confirms the machine is reachable and speaks Rottman Desk without
+/// offer. This confirms the machine is reachable and speaks rDesk without
 /// asking for, sending, or checking a password.
 pub async fn contact(
     target: &str,
@@ -114,7 +114,7 @@ pub async fn contact(
                 Ok(Ok(_intro)) => {}
                 Ok(Err(err)) => {
                     return Err(format!(
-                        "The device did not respond as a Rottman Desk host: {err}"
+                        "The device did not respond as an rDesk host: {err}"
                     ))
                 }
                 Err(_) => {
@@ -399,7 +399,7 @@ async fn resolve_target(
         }
 
         return Err(
-            "Device not found on the local network, and no relay server is configured. Check that Rottman Desk is running there, enter its IP:port, or set up a relay in Settings."
+            "Device not found on the local network, and no relay server is configured. Check that rDesk is running there, enter its IP:port, or set up a relay in Settings."
                 .to_string(),
         );
     }

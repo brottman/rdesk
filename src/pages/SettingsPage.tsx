@@ -471,7 +471,7 @@ export function SettingsPage({
           <div className="settings-row">
             <div className="settings-label">
               <strong>Start host on launch</strong>
-              <span>Begin listening automatically when Rottman Desk opens.</span>
+              <span>Begin listening automatically when rDesk opens.</span>
             </div>
             <Switch
               checked={draft.autoStart}
@@ -622,7 +622,7 @@ export function SettingsPage({
               <Server size={19} />
             </div>
             <div>
-              <h2>About Rottman Desk</h2>
+              <h2>About rDesk</h2>
               <p>A RustDesk-inspired recreation built on Tauri 2.</p>
             </div>
           </div>
@@ -634,7 +634,7 @@ export function SettingsPage({
             </div>
             <div>
               <span>Protocol</span>
-              <strong>Rottman Desk v3</strong>
+              <strong>rDesk v3</strong>
             </div>
             <div>
               <span>Platform</span>
@@ -671,7 +671,7 @@ export function SettingsPage({
             <button
               className="text-button"
               onClick={async () => {
-                if (await copyText("Rottman Desk v" + (local?.version || "0.1.0"))) {
+                if (await copyText("rDesk v" + (local?.version || "0.1.0"))) {
                   notify("Version copied", "success");
                 }
               }}
