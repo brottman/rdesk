@@ -33,6 +33,7 @@ import {
   type Monitor as MonitorInfo,
   type ApprovalWaiting,
   type AuthMode,
+  type ConnectInfo,
   type ContactInfo,
   type Peer,
   type PresetId,
@@ -55,7 +56,7 @@ interface HomePageProps {
     preset: PresetId,
     address: string,
     mode: AuthMode,
-  ) => Promise<boolean>;
+  ) => Promise<ConnectInfo | null>;
   connectError: string | null;
   onDismissConnectError: () => void;
   approvalWaiting: ApprovalWaiting | null;
@@ -125,7 +126,7 @@ export function HomePage({
   );
   const passwordRef = useRef<HTMLInputElement>(null);
   const scanningRef = useRef(false);
-  const connectPromise = useRef<Promise<boolean> | null>(null);
+  const connectPromise = useRef<Promise<ConnectInfo | null> | null>(null);
   const loadedFromSaved = useRef(false);
   const rememberRef = useRef(rememberPassword);
   rememberRef.current = rememberPassword;
@@ -170,6 +171,13 @@ export function HomePage({
 
   const savedByHost = useMemo(
     () => new Map(savedDevices.map((device) => [device.hostId, device])),
+    [savedDevices],
+  );
+
+  // A direct IP:port contact has no 9-digit ID until the host answers, so the
+  // entry is also found by the address the user typed.
+  const savedByTarget = useMemo(
+    () => new Map(savedDevices.map((device) => [device.target, device])),
     [savedDevices],
   );
 
@@ -226,20 +234,18 @@ export function HomePage({
     );
     connectPromise.current = pending;
     try {
-      const ok = await pending;
-      if (ok) {
+      const info = await pending;
+      if (info) {
         setPassword("");
         // The password is only known to be correct after the host accepts, so
         // save it now. A password loaded from the vault is already stored.
-        if (
-          rememberRef.current &&
-          initialPassword &&
-          !loadedFromSaved.current &&
-          confirmed.hostId
-        ) {
+        // The host's full ID is not known for an IP:port contact until it
+        // answers, so save under the greeting's ID rather than requiring one
+        // up front.
+        if (rememberRef.current && initialPassword && !loadedFromSaved.current) {
           await onSavePassword(
-            confirmed.hostId,
-            confirmed.hostname || confirmed.inputTarget,
+            info.hostId || confirmed.inputTarget,
+            info.hostname || confirmed.hostname || confirmed.inputTarget,
             confirmed.inputTarget,
             initialPassword,
           );
@@ -270,9 +276,12 @@ export function HomePage({
       if (seq !== contactSeq.current) return;
       setContact({ ...found, inputTarget: cleanTarget });
       const hostId = found.hostId || expectedHostId || "";
+      const savedDevice =
+        (hostId ? savedByHost.get(hostId) : undefined) ??
+        savedByTarget.get(cleanTarget);
       let initialPassword = "";
-      if (hostId && savedByHost.has(hostId)) {
-        const saved = await onLoadSavedPassword(hostId);
+      if (savedDevice) {
+        const saved = await onLoadSavedPassword(savedDevice.hostId);
         if (seq !== contactSeq.current) return;
         if (saved !== null) {
           initialPassword = saved;
@@ -335,11 +344,11 @@ export function HomePage({
         await api.sendPasswordProof(password);
         // The pending connect request resolves when the host accepts. Only
         // then is the password known to be correct and worth saving.
-        const ok = pending ? await pending : false;
-        if (ok && rememberRef.current && contact.hostId) {
+        const info = pending ? await pending : null;
+        if (info && rememberRef.current) {
           await onSavePassword(
-            contact.hostId,
-            contact.hostname || contact.inputTarget,
+            info.hostId || contact.inputTarget,
+            info.hostname || contact.hostname || contact.inputTarget,
             contact.inputTarget,
             password,
           );
@@ -801,19 +810,17 @@ export function HomePage({
                   </span>
                 </div>
 
-                {contact.hostId && (
-                  <div className="mini-toggle">
-                    <div>
-                      <label>Remember password</label>
-                      <span>Save it after connecting, encrypted with Windows DPAPI</span>
-                    </div>
-                    <Switch
-                      checked={rememberPassword}
-                      label="Remember password"
-                      onChange={setRememberPassword}
-                    />
+                <div className="mini-toggle">
+                  <div>
+                    <label>Remember password</label>
+                    <span>Save it after connecting, encrypted with Windows DPAPI</span>
                   </div>
-                )}
+                  <Switch
+                    checked={rememberPassword}
+                    label="Remember password"
+                    onChange={setRememberPassword}
+                  />
+                </div>
 
                 {formError && <div className="form-error">{formError}</div>}
 

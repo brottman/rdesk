@@ -258,13 +258,13 @@ export default function App() {
         ]);
         setActiveViewerId(info.viewerId);
         notify(`Connected to ${info.hostname}`, "success");
-        return true;
+        return info;
       } catch (error) {
         const message = errorText(error);
         setApprovalWaiting(null);
         setConnectError(message);
         notify(message, "error");
-        return false;
+        return null;
       }
     },
     [notify],
