@@ -284,6 +284,44 @@ desktop-dependent capture test, a successful 1600×900 capture smoke test, and a
 Vite production build. See [Testing](docs/TESTING.md) for the two-machine and relay
 checklists.
 
+## Publishing an update
+
+Updates come from one folder on superheavy: `~/updates`. There is no manifest and no catalog
+to write — the file name *is* the manifest. nginx serves the folder read-only at
+`http://superheavy:8099`, and rDesk reads `~/updates/rdesk/` (and the shared root) as a JSON
+directory listing, keeps the names that start with `rdesk-` and a dotted version, and compares
+the highest one with the running build.
+
+Bump `version` in `src-tauri/tauri.conf.json` (the About card shows it at runtime), then build
+and publish in one go:
+
+```powershell
+npm run publish:update
+```
+
+That is `scripts/publish-update.ps1`, which:
+
+1. runs `npm run tauri build` (NSIS bundle),
+2. renames `src-tauri\target\release\bundle\nsis\rDesk_<version>_x64-setup.exe` to
+   `rdesk-<version>.exe`,
+3. writes `rdesk-<version>.exe.sha256` next to it, so downloads are checksum-checked,
+4. copies both to `superheavy:~/updates/rdesk/`, checksum first, each landing with a `mv` so
+   a client never sees a half-written installer.
+
+Useful switches: `-NoBuild` to publish a setup.exe that is already built, `-DryRun` to build
+and hash without uploading, `-SshHost` and `-RemoteRoot` to publish somewhere else. The script
+refuses to upload when the bundle's file name does not carry the version in
+`tauri.conf.json`, because publishing an old build under a new number would make every copy
+offer the same update forever.
+
+A copy running anything older opens the update prompt on its next launch and can also be
+checked by hand from Settings → **Updates** → **Check for updates**. **Install now** downloads
+the installer, verifies the sidecar hash when one is present, runs it and exits so the NSIS
+installer can replace the old build. Old installers can be deleted whenever they are no longer
+useful; clients ignore anything whose name does not parse. There is no signing key: the folder
+is only reachable from the LAN and the tailnet, and downloads are checksummed against the
+sidecar when it exists.
+
 ## Limitations and caveats
 
 - **Internet sessions need a relay.** There is no hosted service, NAT traversal, or hole

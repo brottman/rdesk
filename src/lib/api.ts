@@ -11,6 +11,7 @@ import type {
   PresetId,
   RelayCheck,
   SavedDevice,
+  UpdateCheck,
 } from "./types";
 
 export const api = {
@@ -71,6 +72,23 @@ export const api = {
     invoke<string | null>("get_saved_password", { hostId }),
   forgetDevicePassword: (hostId: string) =>
     invoke<SavedDevice[]>("forget_device_password", { hostId }),
+  checkForUpdate: () => invoke<UpdateCheck>("check_for_update"),
+  /**
+   * Download the newest installer, verifying its `.sha256` sidecar when one is
+   * published, then start it. The app quits so the installer can replace the
+   * running build, which means this call does not resolve on success.
+   */
+  installUpdate: async (update: UpdateCheck) => {
+    if (!update.downloadUrl || !update.fileName) {
+      throw new Error("This release has no installer to download.");
+    }
+    const path = await invoke<string>("download_update", {
+      url: update.downloadUrl,
+      fileName: update.fileName,
+      sha256: update.sha256,
+    });
+    await invoke("install_update", { path });
+  },
 };
 
 export function errorText(error: unknown): string {

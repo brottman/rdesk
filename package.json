@@ -1,14 +1,15 @@
 {
   "name": "rdesk",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "description": "A RustDesk-inspired remote desktop with LAN and self-hosted relay support.",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "publish:update": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-update.ps1"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

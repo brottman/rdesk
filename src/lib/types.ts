@@ -1,3 +1,14 @@
+/** What `check_for_update` reports about the update folder on superheavy. */
+export interface UpdateCheck {
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  notes: string | null;
+  downloadUrl: string | null;
+  fileName: string | null;
+  sha256: string | null;
+}
+
 export interface AppConfig {
   id: string;
   password: string;

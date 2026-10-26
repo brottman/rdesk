@@ -1,15 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-
-type UpdateCheck = {
-  available: boolean;
-  currentVersion: string;
-  latestVersion: string;
-  notes: string | null;
-  downloadUrl: string | null;
-  fileName: string | null;
-  sha256: string | null;
-};
+import { api } from "../lib/api";
+import type { UpdateCheck } from "../lib/types";
 
 /** Wait a moment after startup so the window paints first. */
 const CHECK_DELAY_MS = 2500;
@@ -28,7 +19,8 @@ export function UpdatePrompt() {
   useEffect(() => {
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      invoke<UpdateCheck>("check_for_update")
+      api
+        .checkForUpdate()
         .then((result) => {
           if (!cancelled && result.available) setUpdate(result);
         })
@@ -44,16 +36,11 @@ export function UpdatePrompt() {
   }, []);
 
   const install = useCallback(async () => {
-    if (!update?.downloadUrl || !update.fileName) return;
+    if (!update) return;
     setBusy(true);
     setError(null);
     try {
-      const path = await invoke<string>("download_update", {
-        url: update.downloadUrl,
-        fileName: update.fileName,
-        sha256: update.sha256,
-      });
-      await invoke("install_update", { path });
+      await api.installUpdate(update);
     } catch (reason) {
       setBusy(false);
       setError(typeof reason === "string" ? reason : String(reason));

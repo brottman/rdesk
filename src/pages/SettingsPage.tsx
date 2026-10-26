@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Copy,
+  Download,
   Eye,
   EyeOff,
   Info,
@@ -32,8 +33,18 @@ import {
   type Monitor as MonitorInfo,
   type PresetId,
   type SavedDevice,
+  type UpdateCheck,
 } from "../lib/types";
 import type { ToastKind } from "../components/Toast";
+
+/** One manual update check, as shown in the About area. */
+type UpdateState =
+  | { status: "idle" }
+  | { status: "checking" }
+  | { status: "current"; message: string }
+  | { status: "available"; message: string; release: UpdateCheck }
+  | { status: "installing"; message: string }
+  | { status: "error"; message: string };
 
 interface SettingsPageProps {
   config: AppConfig;
@@ -73,6 +84,40 @@ export function SettingsPage({
     null,
   );
   const dirty = JSON.stringify(draft) !== JSON.stringify(config);
+  const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
+
+  async function runUpdateCheck() {
+    setUpdateState({ status: "checking" });
+    try {
+      const result = await api.checkForUpdate();
+      if (result.available) {
+        setUpdateState({
+          status: "available",
+          message: `Version ${result.latestVersion} is ready. You are running ${result.currentVersion}.`,
+          release: result,
+        });
+        return;
+      }
+      setUpdateState({
+        status: "current",
+        message: `${result.currentVersion} is the newest build in the update folder.`,
+      });
+    } catch (reason) {
+      setUpdateState({
+        status: "error",
+        message: `Could not reach the update folder: ${errorText(reason)}`,
+      });
+    }
+  }
+
+  async function startUpdateInstall(release: UpdateCheck) {
+    setUpdateState({ status: "installing", message: "Downloading the installer…" });
+    try {
+      await api.installUpdate(release);
+    } catch (reason) {
+      setUpdateState({ status: "error", message: errorText(reason) });
+    }
+  }
 
   useEffect(() => {
     setDraft(config);
@@ -614,6 +659,59 @@ export function SettingsPage({
             Saved passwords can only be decrypted by this Windows user on this machine. They
             are not synced or uploaded. Forgetting one removes it immediately.
           </p>
+        </section>
+
+        <section className="card settings-card about-card">
+          <div className="settings-card-head">
+            <div className="settings-icon">
+              <RefreshCw size={19} />
+            </div>
+            <div>
+              <h2>Updates</h2>
+              <p>Every copy checks the update folder on superheavy when it starts.</p>
+            </div>
+          </div>
+
+          <p className="settings-hint" style={{ marginTop: 0 }}>
+            <Info size={14} />
+            A newer installer in ~/updates/rdesk is offered on the next launch. Nothing is
+            downloaded until you accept, and an unreachable folder is ignored.
+          </p>
+
+          <div className="about-links">
+            <button
+              className="button secondary small"
+              onClick={() => void runUpdateCheck()}
+              disabled={
+                updateState.status === "checking" || updateState.status === "installing"
+              }
+            >
+              <RefreshCw size={14} />
+              {updateState.status === "checking" ? "Checking…" : "Check for updates"}
+            </button>
+            {updateState.status === "available" ? (
+              <button
+                className="button primary small"
+                onClick={() => void startUpdateInstall(updateState.release)}
+              >
+                <Download size={14} />
+                Install {updateState.release.latestVersion} now
+              </button>
+            ) : null}
+          </div>
+
+          {updateState.status !== "idle" && "message" in updateState ? (
+            <p className="settings-hint" style={{ marginTop: 10 }}>
+              <Info size={14} />
+              {updateState.message}
+            </p>
+          ) : null}
+          {updateState.status === "installing" ? (
+            <p className="settings-hint" style={{ marginTop: 4 }}>
+              <Info size={14} />
+              The app closes and the installer takes over.
+            </p>
+          ) : null}
         </section>
 
         <section className="card settings-card about-card">
