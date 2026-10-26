@@ -1,6 +1,6 @@
 # REA recreation spec
 
-This document records how the Rottman Desk recreation was derived, what was observed, and
+This document records how the rDesk recreation was derived, what was observed, and
 what was deliberately not copied. It is both a design record and a limitation statement.
 
 ## 1. Target and tooling
@@ -68,7 +68,7 @@ The visual system is inspired by the installed 1.5.0 dark theme. Values below we
 from the public reference source (`flutter/lib/common.dart`, commit above) and compared
 with the product's visible identity on Windows.
 
-| Token | Observed value | Use in Rottman Desk |
+| Token | Observed value | Use in rDesk |
 | --- | --- | --- |
 | Accent | `#0071FF` | Primary buttons, active navigation, focus rings |
 | Accent (button) | `#2C8CFF` | Gradient button top |
@@ -85,19 +85,19 @@ with the product's visible identity on Windows.
 ### Layout decisions
 
 - The original has a left device pane (ID/password/status) and a right connection pane.
-  Rottman Desk keeps that two-panel split and adds a narrow product navigation rail, making
+  rDesk keeps that two-panel split and adds a narrow product navigation rail, making
   settings and future features discoverable without a second window.
 - The remote session is a full-window viewer with a top toolbar, matching the
   RustDesk-style session chrome (peer, encrypted badge, stats, quality, control,
   fullscreen, disconnect).
 - File Transfer and Address Book are visible as **Soon** items to make the scope
   explicit, rather than shipping dead buttons that look functional.
-- No RustDesk icons, logo, or trademark artwork are copied. The Rottman Desk mark is an
+- No RustDesk icons, logo, or trademark artwork are copied. The rDesk mark is an
   original SVG; icons come from lucide-react.
 
 ## 4. Feature matrix
 
-| Capability | RustDesk 1.5.0 (observed) | Rottman Desk MVP |
+| Capability | RustDesk 1.5.0 (observed) | rDesk MVP |
 | --- | --- | --- |
 | 9-digit ID | Yes | Yes, random and persisted |
 | Password authentication | Yes | Optional fallback, password-proof handshake |
@@ -131,7 +131,7 @@ The implementation satisfies this contract:
    state.
 2. Starting the host binds TCP 47100 and announces the ID over UDP 47101.
 3. A viewer can resolve the ID on the LAN or use `IP:port` directly.
-4. The viewer contacts the endpoint first and proves it speaks the Rottman Desk protocol
+4. The viewer contacts the endpoint first and proves it speaks the rDesk protocol
    before the UI asks for access; contact sends no credential.
 5. Default access is host approval: an encrypted X25519 session, a host Accept/Deny
    prompt, and a matching 6-digit verification code on both screens. No password is

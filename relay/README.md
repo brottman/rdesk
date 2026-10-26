@@ -1,9 +1,9 @@
-# Rottman Desk relay
+# rDesk relay
 
-A small reverse-tunnel relay that lets a Rottman Desk host behind NAT accept sessions
+A small reverse-tunnel relay that lets an rDesk host behind NAT accept sessions
 over the internet **without port forwarding**.
 
-The relay is a byte pipe. It never runs the Rottman Desk handshake and never sees
+The relay is a byte pipe. It never runs the rDesk handshake and never sees
 plaintext: the host and viewer still perform the normal X25519 approval (or
 PBKDF2 password proof) and AES-256-GCM record encryption end to end. The relay only
 sees source addresses, device IDs, session timing, and ciphertext sizes.
@@ -40,7 +40,7 @@ cd relay
 cargo build --release
 ```
 
-The binary is `relay/target/release/rottmandesk-relay`.
+The binary is `relay/target/release/rdesk-relay`.
 
 ## Configuration
 
@@ -77,18 +77,18 @@ relay.example.com {
 
 Then in the app, set the relay server to `wss://relay.example.com`.
 
-Systemd unit at `/etc/systemd/system/rottmandesk-relay.service`:
+Systemd unit at `/etc/systemd/system/rdesk-relay.service`:
 
 ```ini
 [Unit]
-Description=Rottman Desk relay
+Description=rDesk relay
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Environment=RELAY_BIND=127.0.0.1:8790
 Environment=RELAY_SECRET=replace-with-the-same-secret-as-the-app
-ExecStart=/usr/local/bin/rottmandesk-relay
+ExecStart=/usr/local/bin/rdesk-relay
 Restart=always
 RestartSec=3
 DynamicUser=yes
@@ -104,9 +104,9 @@ WantedBy=multi-user.target
 ```
 
 ```bash
-sudo install -m 0755 relay/target/release/rottmandesk-relay /usr/local/bin/
+sudo install -m 0755 relay/target/release/rdesk-relay /usr/local/bin/
 sudo systemctl daemon-reload
-sudo systemctl enable --now rottmandesk-relay
+sudo systemctl enable --now rdesk-relay
 ```
 
 Open 80/443 for Caddy. Do **not** open 8790.
@@ -122,13 +122,13 @@ RUN cargo build --release
 
 FROM debian:bookworm-slim
 RUN useradd --system --uid 10001 relay
-COPY --from=build /src/relay/target/release/rottmandesk-relay /usr/local/bin/
+COPY --from=build /src/relay/target/release/rdesk-relay /usr/local/bin/
 USER relay
 EXPOSE 8790
-ENTRYPOINT ["/usr/local/bin/rottmandesk-relay"]
+ENTRYPOINT ["/usr/local/bin/rdesk-relay"]
 ```
 
-Run it on an internal network and let your TLS proxy reach `rottmandesk-relay:8790`.
+Run it on an internal network and let your TLS proxy reach `rdesk-relay:8790`.
 
 ## Using it
 

@@ -1,6 +1,6 @@
 # Security notes
 
-Rottman Desk is a remote-control tool. It is powerful by design: a viewer who authenticates
+rDesk is a remote-control tool. It is powerful by design: a viewer who authenticates
 can see the host's screen and, when enabled, control its mouse and keyboard. Use it only
 on devices you own or are explicitly authorized to access.
 
@@ -51,7 +51,7 @@ on devices you own or are explicitly authorized to access.
   password and salt; a future compromise of the password plus a recorded handshake could
   enable decryption of recorded traffic. Approval mode uses ephemeral X25519 keys.
 - **Contact preflight is unauthenticated.** Before asking for approval or a password, the
-  viewer connects and reads the host's public intro to confirm this is a Rottman Desk
+  viewer connects and reads the host's public intro to confirm this is an rDesk
   endpoint. No credential or key confirmation is sent, and the probe is discarded.
   Contact only proves reachability/protocol, not identity.
 - **Host password stored locally in plaintext.** The optional fallback password is in the

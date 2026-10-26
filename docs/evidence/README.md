@@ -1,6 +1,6 @@
 # REA evidence bundle
 
-This folder retains the local REA output used for the Rottman Desk recreation. It was
+This folder retains the local REA output used for the rDesk recreation. It was
 captured on 2026-10-22 against the RustDesk installation on this machine.
 
 | File | Command | Notes |

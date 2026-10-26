@@ -24,7 +24,7 @@ Last verified results (2026-10-24):
   bidirectional byte relay test.
 - `cargo check`: passed with no warnings.
 - Capture smoke test, release build, and installed-app checks below were verified on
-  2026-10-22 and were not re-run for the relay change or the Rottman Desk rename.
+  2026-10-22 and were not re-run for the relay change or the rDesk rename.
 
 The ignored capture test requires an interactive Windows desktop:
 
@@ -59,7 +59,7 @@ These checks were run against the installed Windows build during development:
 | Quality switch (Speed) | Pass; host output changed to 1280×720 and lower bitrate |
 | Disconnect | Pass; viewer returned home; session ended |
 | Recent session list | Populated after a successful connection |
-| Remember remote password | No save control before connecting; prompt appears only after a password-mode session's first frame |
+| Remember remote password | **Remember password** toggle in the connect form; password saved automatically after the host accepts |
 | Password prompt persistence | Saving wrote DPAPI ciphertext; reconnect did not re-prompt |
 | Saved password autofill | Clicking a saved recent entry filled the password and connected |
 | Forget saved password | Removed the entry and cleared the file list |
@@ -72,7 +72,7 @@ testing is recommended for latency/input evaluation.
 ## Two-device checklist
 
 1. Put both Windows PCs on the same trusted LAN (or a VPN).
-2. Install/run Rottman Desk on both.
+2. Install/run rDesk on both.
 3. On the host, click **Start**. Approve the Windows Firewall prompt for **Private**
    networks. Confirm the host card says **Ready for connections**.
 4. On the viewer, open **Nearby** and click **Scan LAN**; the host should appear within a

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Rottman Desk has two roles in one Tauri application:
+rDesk has two roles in one Tauri application:
 
 - **Host** — listens on TCP, authenticates a viewer, captures a display, streams JPEG
   frames, and applies input events. It can also register with a relay over an outbound
@@ -61,7 +61,7 @@ Rottman Desk has two roles in one Tauri application:
 2. The viewer resolves an ID via UDP discovery, then the relay, or parses `IP[:port]`.
 3. **Contact:** the viewer opens TCP, reads the host's unauthenticated 58-byte intro
    (protocol version, salt, host ephemeral public key), validates the magic/version, and
-   disconnects. This confirms the endpoint is reachable and is a Rottman Desk host. No
+   disconnects. This confirms the endpoint is reachable and is an rDesk host. No
    password or key material is sent.
 4. The viewer reconnects and chooses an authentication mode:
    - **Approval** (default): ephemeral X25519 key agreement, a host Accept/Deny prompt,
@@ -80,7 +80,7 @@ byte stream instead; see [Relay transport](#relay-transport).
 
 The relay is optional and off unless `relay_url` is set. It exists so a host behind NAT
 can accept sessions without an inbound port. The relay never participates in the
-Rottman Desk handshake: it forwards bytes.
+rDesk handshake: it forwards bytes.
 
 ```text
 Host                                              Relay                         Viewer
@@ -97,7 +97,7 @@ Host                                              Relay                         
    24-byte token and pushes `{"t":"session","token":...}` to the host's control channel.
 4. The host dials `/data?token=...`, the relay sends `{"t":"attached"}` to both data
    sockets, and then splices binary WebSocket messages. Everything after that point is
-   the normal Rottman Desk intro, handshake, and encrypted records.
+   the normal rDesk intro, handshake, and encrypted records.
 5. One viewer per ID at a time, matching the app's single-session limit. The viewer is
    told `{"t":"error","message":...}` for offline, busy, or expired sessions.
 
@@ -110,6 +110,10 @@ record code is transport-agnostic. The WebSocket is bridged to a `DuplexStream` 
 ### Intro and authentication modes
 
 The first 58 bytes are plaintext:
+
+Protocol markers keep their pre-rename literals (`RTMNDESK`, the `-v3` context strings,
+and `ROTTMANDESK_DISCOVERY_V1`) so rDesk stays interoperable with earlier builds; they are
+wire constants, not branding.
 
 ```text
 magic[8]      = "RTMNDESK"
@@ -229,8 +233,9 @@ motion produces new frames at up to the configured rate. This is expected behavi
    70 seconds for `AccessDecision`. The request starts immediately after contact, so the
    host prompt and the viewer's password field are live at the same time. A password
    typed during the wait is sent on the same stream as `PasswordProof`.
-   It then reads `Hello`, binds an ephemeral loopback TCP listener, and returns a
-   `ws://127.0.0.1:<port>/?token=...` URL plus peer metadata.
+   It then reads `Hello`, binds an ephemeral loopback TCP listener, and returns a viewer
+   id plus a `ws://127.0.0.1:<port>/?token=...` URL and peer metadata. Established viewer
+   sessions live in a registry keyed by that id, one entry per tab.
 3. `client::run` accepts exactly one WebSocket connection. The request is rejected unless
    its query token matches the random 24-byte hex token.
 4. It sends `Hello` JSON to the webview and `Start` to the host.
@@ -240,8 +245,10 @@ motion produces new frames at up to the configured rate. This is expected behavi
    - a 2-second ping timer.
 6. Frames are forwarded through a bounded channel; the webview keeps only the latest
    pending frame while decoding, so a slow UI drops work instead of growing latency.
-7. On exit, the backend sends a close message, emits `viewer-closed`, cancels the session,
-   and clears the viewer handle.
+7. On exit, the backend sends a close message, emits `viewer-closed` with its viewer id,
+   cancels the session, and removes only that entry from the viewer registry. Other tabs
+   keep their connections. Only one approval handshake may be in flight at a time because
+   the pending-password channel is shared.
 
 ### Coordinate mapping
 
@@ -311,9 +318,9 @@ The `connect-src` CSP allows only `ws://127.0.0.1:*` (plus the Vite dev origin).
 
 ## Configuration and state
 
-- `%APPDATA%\com.rottmandesk.desktop\config.json` stores ID, host password, ports, monitor
+- `%APPDATA%\com.rdesk.desktop\config.json` stores ID, host password, ports, monitor
   index, input policy, auto-start, relay URL/secret, and default viewer preset.
-- `%APPDATA%\com.rottmandesk.desktop\saved_devices.json` stores remote machine labels,
+- `%APPDATA%\com.rdesk.desktop\saved_devices.json` stores remote machine labels,
   targets, and **DPAPI-encrypted** viewer passwords, keyed by the host's 9-digit ID. The
   host includes its ID in the encrypted `Hello` message so saved credentials follow the
   machine even when the viewer connects by IP address.

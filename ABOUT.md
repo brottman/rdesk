@@ -1,7 +1,7 @@
 About
 =====
 
-**Rottman Desk** is a RustDesk-inspired remote desktop built with Tauri 2, Rust, and
+**rDesk** is a RustDesk-inspired remote desktop built with Tauri 2, Rust, and
 React. It supports encrypted live screen viewing and mouse/keyboard control between
 trusted Windows PCs on a local network or through a self-hosted relay.
 
