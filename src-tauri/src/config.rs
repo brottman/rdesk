@@ -9,8 +9,9 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_HOST_PORT: u16 = 47100;
 pub const DEFAULT_DISCOVERY_PORT: u16 = 47101;
 
-/// Pre-rename application identifier. Used only for a one-time config migration.
-const LEGACY_IDENTIFIER: &str = "com.tauridesk.desktop";
+/// Pre-rename application identifiers, newest first. Used only for a one-time
+/// config migration.
+const LEGACY_IDENTIFIERS: &[&str] = &["com.rottmandesk.desktop", "com.tauridesk.desktop"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -163,25 +164,29 @@ fn migrate_legacy_config(new_config_path: &Path) {
     let Some(base_dir) = new_dir.parent() else {
         return;
     };
-    let legacy_dir = base_dir.join(LEGACY_IDENTIFIER);
-    if legacy_dir == new_dir {
-        return;
-    }
 
-    let legacy_config = legacy_dir.join("config.json");
-    let legacy_secrets = legacy_dir.join("saved_devices.json");
-    if !legacy_config.exists() && !legacy_secrets.exists() {
-        return;
-    }
-
-    if fs::create_dir_all(new_dir).is_err() {
-        return;
-    }
-    for name in ["config.json", "saved_devices.json"] {
-        let source = legacy_dir.join(name);
-        if source.exists() {
-            let _ = fs::copy(&source, new_dir.join(name));
+    for identifier in LEGACY_IDENTIFIERS {
+        let legacy_dir = base_dir.join(identifier);
+        if legacy_dir == new_dir {
+            continue;
         }
+
+        let legacy_config = legacy_dir.join("config.json");
+        let legacy_secrets = legacy_dir.join("saved_devices.json");
+        if !legacy_config.exists() && !legacy_secrets.exists() {
+            continue;
+        }
+
+        if fs::create_dir_all(new_dir).is_err() {
+            return;
+        }
+        for name in ["config.json", "saved_devices.json"] {
+            let source = legacy_dir.join(name);
+            if source.exists() {
+                let _ = fs::copy(&source, new_dir.join(name));
+            }
+        }
+        return;
     }
 }
 
@@ -191,22 +196,35 @@ mod tests {
 
     #[test]
     fn legacy_settings_are_copied_once() {
-        let base = std::env::temp_dir().join(format!(
-            "rottmandesk-migrate-{}",
-            util::random_hex(6)
-        ));
-        let legacy = base.join(LEGACY_IDENTIFIER);
-        let current = base.join("com.rottmandesk.desktop");
+        let base = std::env::temp_dir().join(format!("rdesk-migrate-{}", util::random_hex(6)));
+        let current = base.join("com.rdesk.desktop");
+
+        // Each pre-rename folder is migrated, newest first.
+        for (index, identifier) in LEGACY_IDENTIFIERS.iter().enumerate() {
+            let base = base.join(format!("case-{index}"));
+            let expected = base.join("com.rdesk.desktop");
+            let legacy = base.join(identifier);
+            fs::create_dir_all(&legacy).unwrap();
+            fs::write(legacy.join("config.json"), r#"{"id":"123456789"}"#).unwrap();
+            fs::write(legacy.join("saved_devices.json"), r#"{"devices":[]}"#).unwrap();
+
+            migrate_legacy_config(&expected.join("config.json"));
+            assert_eq!(
+                fs::read_to_string(expected.join("config.json")).unwrap(),
+                r#"{"id":"123456789"}"#
+            );
+            assert!(expected.join("saved_devices.json").exists());
+        }
+
+        let legacy = base.join(LEGACY_IDENTIFIERS[0]);
         fs::create_dir_all(&legacy).unwrap();
         fs::write(legacy.join("config.json"), r#"{"id":"123456789"}"#).unwrap();
-        fs::write(legacy.join("saved_devices.json"), r#"{"devices":[]}"#).unwrap();
 
         migrate_legacy_config(&current.join("config.json"));
         assert_eq!(
             fs::read_to_string(current.join("config.json")).unwrap(),
             r#"{"id":"123456789"}"#
         );
-        assert!(current.join("saved_devices.json").exists());
 
         // An existing config for the renamed app is never overwritten.
         fs::write(current.join("config.json"), "current").unwrap();

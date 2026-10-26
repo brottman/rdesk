@@ -5,14 +5,20 @@ export interface RecentSession {
   hostId?: string;
 }
 
-const KEY = "rottmandesk.recent.v1";
-/// Pre-rename storage key, read once so recent sessions survive the rebrand.
-const LEGACY_KEY = "tauridesk.recent.v1";
+const KEY = "rdesk.recent.v1";
+/// Pre-rename storage keys, newest first, read once so recent sessions survive rebranding.
+const LEGACY_KEYS = ["rottmandesk.recent.v1", "tauridesk.recent.v1"];
 
 export function readRecent(): RecentSession[] {
   try {
     const current = localStorage.getItem(KEY);
-    const raw = current ?? localStorage.getItem(LEGACY_KEY);
+    let raw = current;
+    if (!raw) {
+      for (const key of LEGACY_KEYS) {
+        raw = localStorage.getItem(key);
+        if (raw) break;
+      }
+    }
     if (!raw) return [];
     const parsed = JSON.parse(raw) as RecentSession[];
     if (!Array.isArray(parsed)) return [];

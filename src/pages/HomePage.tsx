@@ -61,6 +61,12 @@ interface HomePageProps {
   approvalWaiting: ApprovalWaiting | null;
   savedDevices: SavedDevice[];
   onLoadSavedPassword: (hostId: string) => Promise<string | null>;
+  onSavePassword: (
+    hostId: string,
+    label: string,
+    target: string,
+    password: string,
+  ) => Promise<boolean>;
   onChangePassword: (password: string) => Promise<boolean>;
   onRegeneratePassword: () => Promise<boolean>;
   onOpenSettings: () => void;
@@ -82,6 +88,7 @@ export function HomePage({
   approvalWaiting,
   savedDevices,
   onLoadSavedPassword,
+  onSavePassword,
   onChangePassword,
   onRegeneratePassword,
   onOpenSettings,
@@ -93,6 +100,7 @@ export function HomePage({
   const [showConnectPassword, setShowConnectPassword] = useState(false);
   const [target, setTarget] = useState("");
   const [password, setPassword] = useState("");
+  const [rememberPassword, setRememberPassword] = useState(true);
   const [preset, setPreset] = useState<PresetId>(presetId(config.viewerPreset));
   const [showRegen, setShowRegen] = useState(false);
   const [editingPassword, setEditingPassword] = useState(false);
@@ -117,6 +125,10 @@ export function HomePage({
   );
   const passwordRef = useRef<HTMLInputElement>(null);
   const scanningRef = useRef(false);
+  const connectPromise = useRef<Promise<boolean> | null>(null);
+  const loadedFromSaved = useRef(false);
+  const rememberRef = useRef(rememberPassword);
+  rememberRef.current = rememberPassword;
   const contactSeq = useRef(0);
   const lastRelayCheck = useRef("");
 
@@ -205,16 +217,36 @@ export function HomePage({
     if (connecting) return;
     setFormError(null);
     setConnecting(true);
+    const pending = onConnect(
+      confirmed.inputTarget,
+      initialPassword,
+      preset,
+      confirmed.address,
+      "approval",
+    );
+    connectPromise.current = pending;
     try {
-      const ok = await onConnect(
-        confirmed.inputTarget,
-        initialPassword,
-        preset,
-        confirmed.address,
-        "approval",
-      );
-      if (ok) setPassword("");
+      const ok = await pending;
+      if (ok) {
+        setPassword("");
+        // The password is only known to be correct after the host accepts, so
+        // save it now. A password loaded from the vault is already stored.
+        if (
+          rememberRef.current &&
+          initialPassword &&
+          !loadedFromSaved.current &&
+          confirmed.hostId
+        ) {
+          await onSavePassword(
+            confirmed.hostId,
+            confirmed.hostname || confirmed.inputTarget,
+            confirmed.inputTarget,
+            initialPassword,
+          );
+        }
+      }
     } finally {
+      connectPromise.current = null;
       setConnecting(false);
     }
   }
@@ -230,6 +262,8 @@ export function HomePage({
     setFormError(null);
     setContact(null);
     setPassword("");
+    setRememberPassword(true);
+    loadedFromSaved.current = false;
     setContacting(true);
     try {
       const found = await api.contactPeer(cleanTarget);
@@ -242,6 +276,7 @@ export function HomePage({
         if (seq !== contactSeq.current) return;
         if (saved !== null) {
           initialPassword = saved;
+          loadedFromSaved.current = true;
           setPassword(saved);
           notify("Saved password loaded", "success");
         }
@@ -261,6 +296,8 @@ export function HomePage({
     contactSeq.current += 1;
     setContact(null);
     setPassword("");
+    setRememberPassword(true);
+    loadedFromSaved.current = false;
     setFormError(null);
     setContacting(false);
     window.setTimeout(() => {
@@ -292,7 +329,21 @@ export function HomePage({
       }
       setFormError(null);
       try {
+        // Capture the pending request before sending the proof: the connect
+        // promise is cleared as soon as it settles.
+        const pending = connectPromise.current;
         await api.sendPasswordProof(password);
+        // The pending connect request resolves when the host accepts. Only
+        // then is the password known to be correct and worth saving.
+        const ok = pending ? await pending : false;
+        if (ok && rememberRef.current && contact.hostId) {
+          await onSavePassword(
+            contact.hostId,
+            contact.hostname || contact.inputTarget,
+            contact.inputTarget,
+            password,
+          );
+        }
       } catch (error) {
         setFormError(errorText(error));
       }
@@ -627,7 +678,7 @@ export function HomePage({
 
           <h2>Connect to a remote device</h2>
           <p className="connect-sub">
-            Enter a 9-digit Rottman Desk ID on your LAN or through the relay, or a direct{" "}
+            Enter a 9-digit rDesk ID on your LAN or through the relay, or a direct{" "}
             <code>IP:port</code> address.
           </p>
 
@@ -749,6 +800,20 @@ export function HomePage({
                     connect immediately instead.
                   </span>
                 </div>
+
+                {contact.hostId && (
+                  <div className="mini-toggle">
+                    <div>
+                      <label>Remember password</label>
+                      <span>Save it after connecting, encrypted with Windows DPAPI</span>
+                    </div>
+                    <Switch
+                      checked={rememberPassword}
+                      label="Remember password"
+                      onChange={setRememberPassword}
+                    />
+                  </div>
+                )}
 
                 {formError && <div className="form-error">{formError}</div>}
 

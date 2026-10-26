@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn dpapi_store_roundtrip_never_writes_plaintext() {
-        let dir = std::env::temp_dir().join(format!("rottmandesk-secrets-{}", util::random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("rdesk-secrets-{}", util::random_hex(6)));
         fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join(STORE_FILE);
 
