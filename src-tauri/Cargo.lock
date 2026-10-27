@@ -2750,7 +2750,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2781,7 +2781,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-agent"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "rdesk-core",
  "serde",
@@ -2792,7 +2792,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-core"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2815,7 +2815,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-probe"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "rdesk-core",
  "serde_json",
@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-service"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
  "rdesk-core",
