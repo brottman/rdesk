@@ -91,6 +91,9 @@ pub enum AgentControl {
         name: String,
         code: String,
     },
+    ApprovalClosed {
+        request_id: String,
+    },
 }
 
 /// Messages from the service back to the agent.

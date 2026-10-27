@@ -76,6 +76,12 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   DPAPI and new sessions use it. Verified end to end by changing the password
   from the Settings UI, confirming the old password no longer authenticates,
   and confirming the new one streams frames; the original was then restored.
+- Approval prompts now close when the host resolves them itself. A correct
+  password proof (or a timeout/viewer disconnect) calls the host's
+  `close_approval`; the agent forwards `approval_closed` over the control pipe,
+  the service drops the pending decision, and the UI removes the modal.
+  Verified with a synthetic approval request: the prompt appeared and then
+  disappeared on close.
 - M4b remaining: Authenticode signing for app/service/agent/installer and
   signature verification before running a downloaded update; UAC secure-desktop
   and `SendSAS` validation.

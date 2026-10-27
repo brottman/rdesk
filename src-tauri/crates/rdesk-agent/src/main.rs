@@ -137,6 +137,9 @@ enum ControlCommand {
         request: ApprovalRequest,
         decision: oneshot::Sender<bool>,
     },
+    CloseApproval {
+        request_id: String,
+    },
     Status {
         fps: f32,
         kbps: f32,
@@ -173,6 +176,13 @@ fn spawn_control(
                                 name: request.name,
                                 code: request.code,
                             };
+                            if write_agent_control(&mut write, &message).await.is_err() {
+                                break;
+                            }
+                        }
+                        ControlCommand::CloseApproval { request_id } => {
+                            pending.remove(&request_id);
+                            let message = AgentControl::ApprovalClosed { request_id };
                             if write_agent_control(&mut write, &message).await.is_err() {
                                 break;
                             }
@@ -294,7 +304,13 @@ impl HostEvents for AgentEvents {
         Ok(receiver)
     }
 
-    fn close_approval(&self, _request_id: &str) {}
+    fn close_approval(&self, request_id: &str) {
+        if let Some(control) = &self.control {
+            let _ = control.send(ControlCommand::CloseApproval {
+                request_id: request_id.to_string(),
+            });
+        }
+    }
 }
 
 fn parse_log_path() -> PathBuf {

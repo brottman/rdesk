@@ -130,6 +130,21 @@ impl UiHub {
         }
     }
 
+    /// Removes a prompt that is no longer relevant: accepted by password,
+    /// timed out, or the viewer disconnected. The host has already stopped
+    /// waiting, so the decision receiver resolves false.
+    pub fn close_approval(&self, request_id: &str) {
+        let sender = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.remove(request_id));
+        drop(sender);
+        let _ = self.events.send(UiEvent::ApprovalClosed {
+            request_id: request_id.to_string(),
+        });
+    }
+
     /// Deny everything still waiting, e.g. when the UI disconnects.
     pub fn deny_all(&self) {
         let pending: Vec<(String, oneshot::Sender<bool>)> = self

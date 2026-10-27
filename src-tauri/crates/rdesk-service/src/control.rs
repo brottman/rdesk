@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use rdesk_core::ipc::{AgentControl, ServiceControl};
@@ -10,9 +11,10 @@ use crate::log;
 use crate::pipe;
 use crate::ui::UiHub;
 
-/// Accepts one agent control connection per session. The agent sends approval
-/// requests here; the service forwards them to the UI pipe and returns the
-/// decision.
+/// Accepts one agent control connection per session. Approval requests are
+/// forwarded to the UI pipe; the decision wait runs in a task so the read loop
+/// can still process an `ApprovalClosed` message (password accepted, timeout,
+/// or viewer disconnected) and close the prompt.
 pub async fn serve(
     pipe_name: &'static str,
     sddl: String,
@@ -36,12 +38,21 @@ pub async fn serve(
         };
 
         log::write("agent control connected");
-        let (read, mut write) = tokio::io::split(server);
-        let mut lines = BufReader::new(read).lines();
+        let (read, write) = tokio::io::split(server);
+        let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<ServiceControl>();
+        let writer = tokio::spawn(async move {
+            let mut write = write;
+            while let Some(reply) = reply_rx.recv().await {
+                if write_control(&mut write, &reply).await.is_err() {
+                    break;
+                }
+            }
+        });
 
+        let mut lines = BufReader::new(read).lines();
         loop {
             tokio::select! {
-                _ = cancel.cancelled() => return,
+                _ = cancel.cancelled() => break,
                 line = lines.next_line() => {
                     let line = match line {
                         Ok(Some(line)) => line,
@@ -79,40 +90,51 @@ pub async fn serve(
                             name,
                             code,
                         }) => {
+                            // Register the pending prompt synchronously so an
+                            // immediately following ApprovalClosed cannot race
+                            // ahead of the UI event.
                             let decision = hub.request_approval(
                                 request_id.clone(),
                                 peer.clone(),
                                 name.clone(),
                                 code.clone(),
                             );
-                            let accepted = match decision {
+                            let reply_tx = reply_tx.clone();
+                            match decision {
                                 Some(receiver) => {
-                                    // The host session has its own 60s timeout;
-                                    // give the UI a moment longer, then deny.
-                                    match tokio::time::timeout(
-                                        Duration::from_secs(70),
-                                        receiver,
-                                    )
-                                    .await
-                                    {
-                                        Ok(Ok(value)) => value,
-                                        _ => false,
-                                    }
+                                    tokio::spawn(async move {
+                                        // The host session has its own 60s timeout;
+                                        // give the UI a moment longer, then deny.
+                                        let accepted = match tokio::time::timeout(
+                                            Duration::from_secs(70),
+                                            receiver,
+                                        )
+                                        .await
+                                        {
+                                            Ok(Ok(value)) => value,
+                                            _ => false,
+                                        };
+                                        let _ = reply_tx.send(
+                                            ServiceControl::ApprovalDecision {
+                                                request_id,
+                                                accepted,
+                                            },
+                                        );
+                                    });
                                 }
                                 None => {
                                     log::write(format!(
                                         "denying approval from {peer} ({name}): no UI attached"
                                     ));
-                                    false
+                                    let _ = reply_tx.send(ServiceControl::ApprovalDecision {
+                                        request_id,
+                                        accepted: false,
+                                    });
                                 }
-                            };
-                            let reply = ServiceControl::ApprovalDecision {
-                                request_id,
-                                accepted,
-                            };
-                            if write_control(&mut write, &reply).await.is_err() {
-                                break;
                             }
+                        }
+                        Ok(AgentControl::ApprovalClosed { request_id }) => {
+                            hub.close_approval(&request_id);
                         }
                         Err(err) => {
                             log::write(format!("invalid agent control message: {err}"));
@@ -122,6 +144,7 @@ pub async fn serve(
             }
         }
 
+        writer.abort();
         log::write("agent control disconnected");
         hub.deny_all();
     }
