@@ -299,6 +299,7 @@ export function SettingsPage({
       {error && <div className="form-error standalone">{error}</div>}
 
       <div className="settings-grid">
+        <div className="settings-column">
         <section className="card settings-card">
           <div className="settings-card-head">
             <div className="settings-icon">
@@ -441,7 +442,7 @@ export function SettingsPage({
             />
           </div>
 
-          <div className="settings-row">
+          <div className="settings-row stacked">
             <div className="settings-label">
               <strong>Relay server</strong>
               <span>
@@ -526,11 +527,13 @@ export function SettingsPage({
 
           <p className="settings-hint">
             <Info size={14} />
-            The relay forwards encrypted bytes only. Paste the secret that your relay
-            deployment generated for <code>RELAY_SECRET</code>; the relay listens on port{" "}
-            <code>8790</code> by default (put a TLS proxy in front for{" "}
-            <code>wss://</code>). See <code>relay/README.md</code> for the Caddy and
-            systemd setup.
+            <span>
+              The relay forwards encrypted bytes only. Paste the secret that your relay
+              deployment generated for <code>RELAY_SECRET</code>; the relay listens on port{" "}
+              <code>8790</code> by default (put a TLS proxy in front for{" "}
+              <code>wss://</code>). See <code>relay/README.md</code> for the Caddy and
+              systemd setup.
+            </span>
           </p>
 
           <div className="settings-row">
@@ -568,7 +571,9 @@ export function SettingsPage({
             private networks only.
           </p>
         </section>
+        </div>
 
+        <div className="settings-column">
         <section className="card settings-card">
           <div className="settings-card-head">
             <div className="settings-icon">
@@ -802,6 +807,7 @@ export function SettingsPage({
             </button>
           </div>
         </section>
+        </div>
       </div>
 
       <footer className="settings-footer">
