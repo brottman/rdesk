@@ -35,8 +35,8 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   client and with the real agent (UI saw `agentConnected` → `sessionActive` with
   peer → disconnected).
 - M3b next: make the Tauri app a `rdesk-ui` client (status/start/stop/settings
-  and the approval dialog), add secure-desktop capture plus the dedicated input
-  thread, and validate lock/UAC.
+  and the approval dialog), move the validated secure-desktop input thread and
+  GDI capture into the production agent, and validate UAC/SAS.
 
 
 ## Service development
@@ -84,9 +84,12 @@ Design consequences:
   current input desktop with `DESKTOP_ALL_ACCESS`. Do not inject from a thread
   that has already done other desktop work (capture, etc.).
 - Keep WGC for the `Default` desktop and GDI for `Winlogon`/secure desktops.
-- Still to verify: capture and input while the session is **locked** and during
-  a UAC prompt. The probe can be extended to hold the Winlogon desktop while the
-  machine is locked; that is the next validation before shipping M3.
+- **Secure-desktop probe passed**: the service launched a probe directly on
+  `winsta0\winlogon`; after locking the workstation, GDI captured the full
+  1920x1080 desktop and the dedicated input thread injected with `sent=1`. The
+  desktop returned to `Default` on unlock.
+- Still to verify: UAC (same secure-desktop family) and `SendSAS`, plus monitor
+  geometry changes across desktops.
 
 
 ## Non-goals for the first service release
