@@ -51,6 +51,7 @@ interface SettingsPageProps {
   status: HostStatus | null;
   local: LocalInfo | null;
   monitors: MonitorInfo[];
+  serviceMode: boolean;
   onSave: (config: AppConfig) => Promise<boolean>;
   onRegeneratePassword: () => Promise<boolean>;
   onRegenerateId: () => Promise<boolean>;
@@ -64,6 +65,7 @@ export function SettingsPage({
   status,
   local,
   monitors,
+  serviceMode,
   onSave,
   onRegeneratePassword,
   onRegenerateId,
@@ -284,6 +286,16 @@ export function SettingsPage({
         </div>
       )}
 
+      {serviceMode && (
+        <div className="info-banner">
+          <Server size={16} />
+          <span>
+            Host identity and security are managed by the rDesk Windows service. Only the
+            viewer default and saved passwords are local.
+          </span>
+        </div>
+      )}
+
       {error && <div className="form-error standalone">{error}</div>}
 
       <div className="settings-grid">
@@ -312,7 +324,7 @@ export function SettingsPage({
               />
               <button
                 className="button secondary small"
-                disabled={running}
+                disabled={running || serviceMode}
                 onClick={() => setConfirmId(true)}
               >
                 <RefreshCw size={14} /> New ID
@@ -333,6 +345,7 @@ export function SettingsPage({
                 <input
                   type={showPassword ? "text" : "password"}
                   value={draft.password}
+                  disabled={serviceMode}
                   onChange={(event) => update("password", event.target.value)}
                   aria-label="Device password"
                 />
@@ -347,6 +360,7 @@ export function SettingsPage({
               </div>
               <button
                 className="button secondary small"
+                disabled={serviceMode}
                 onClick={() => setConfirmPassword(true)}
               >
                 <RefreshCw size={14} /> Generate
@@ -359,11 +373,17 @@ export function SettingsPage({
               <strong>Allow remote input</strong>
               <span>When off, viewers can watch but cannot move the mouse or type.</span>
             </div>
-            <Switch
-              checked={draft.allowInput}
-              label="Allow remote input"
-              onChange={(value) => update("allowInput", value)}
-            />
+            {serviceMode ? (
+              <span className="saved-pill">
+                {config.allowInput ? "Full control" : "View only"}
+              </span>
+            ) : (
+              <Switch
+                checked={draft.allowInput}
+                label="Allow remote input"
+                onChange={(value) => update("allowInput", value)}
+              />
+            )}
           </div>
 
           <div className="security-note">
@@ -518,11 +538,15 @@ export function SettingsPage({
               <strong>Start host on launch</strong>
               <span>Begin listening automatically when rDesk opens.</span>
             </div>
-            <Switch
-              checked={draft.autoStart}
-              label="Start host on launch"
-              onChange={(value) => update("autoStart", value)}
-            />
+            {serviceMode ? (
+              <span className="saved-pill">Windows service</span>
+            ) : (
+              <Switch
+                checked={draft.autoStart}
+                label="Start host on launch"
+                onChange={(value) => update("autoStart", value)}
+              />
+            )}
           </div>
 
           <div className="network-facts">

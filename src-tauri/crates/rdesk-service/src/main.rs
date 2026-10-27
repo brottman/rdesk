@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Services::{
     SERVICE_WIN32_OWN_PROCESS,
 };
 
-use rdesk_core::ipc::ServiceStatus;
+use rdesk_core::ipc::{ServiceStatus, UiConfig};
 use rdesk_core::{discovery, util};
 
 const SERVICE_NAME: &str = "rDeskHost";
@@ -225,8 +225,22 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         monitor: config.monitor_index,
         allow_input: config.allow_input,
         relay: !config.relay_url.is_empty(),
+        fps: 0.0,
+        kbps: 0.0,
+        width: 0,
+        height: 0,
     };
-    let hub = ui::UiHub::new(status);
+    let ui_config = UiConfig {
+        id: config.id.clone(),
+        password: config.password.clone(),
+        host_port: config.host_port,
+        discovery_port: config.discovery_port,
+        monitor_index: config.monitor_index,
+        allow_input: config.allow_input,
+        relay_url: config.relay_url.clone(),
+        relay_secret: config.relay_secret.clone(),
+    };
+    let hub = ui::UiHub::new(status, ui_config);
     tokio::spawn(ui::serve(
         pipe::UI_PIPE,
         sddl.clone(),

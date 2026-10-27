@@ -137,6 +137,13 @@ enum ControlCommand {
         request: ApprovalRequest,
         decision: oneshot::Sender<bool>,
     },
+    Status {
+        fps: f32,
+        kbps: f32,
+        width: u32,
+        height: u32,
+        allow_input: bool,
+    },
 }
 
 fn spawn_control(
@@ -165,6 +172,24 @@ fn spawn_control(
                                 peer: request.peer,
                                 name: request.name,
                                 code: request.code,
+                            };
+                            if write_agent_control(&mut write, &message).await.is_err() {
+                                break;
+                            }
+                        }
+                        ControlCommand::Status {
+                            fps,
+                            kbps,
+                            width,
+                            height,
+                            allow_input,
+                        } => {
+                            let message = AgentControl::Stats {
+                                fps,
+                                kbps,
+                                width,
+                                height,
+                                allow_input,
                             };
                             if write_agent_control(&mut write, &message).await.is_err() {
                                 break;
@@ -217,6 +242,24 @@ impl HostEvents for AgentEvents {
 
     fn status(&self, update: HostStatusUpdate) {
         log(&self.log_path, format!("status: {update:?}"));
+        if let HostStatusUpdate::Stats {
+            fps,
+            kbps,
+            width,
+            height,
+            allow_input,
+        } = update
+        {
+            if let Some(control) = &self.control {
+                let _ = control.send(ControlCommand::Status {
+                    fps,
+                    kbps,
+                    width,
+                    height,
+                    allow_input,
+                });
+            }
+        }
     }
 
     fn open_approval(

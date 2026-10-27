@@ -58,6 +58,21 @@ pub async fn serve(
                         Ok(AgentControl::Hello { pid }) => {
                             log::write(format!("agent control hello: pid {pid}"));
                         }
+                        Ok(AgentControl::Stats {
+                            fps,
+                            kbps,
+                            width,
+                            height,
+                            allow_input,
+                        }) => {
+                            hub.update(|status| {
+                                status.fps = fps;
+                                status.kbps = kbps;
+                                status.width = width;
+                                status.height = height;
+                                status.allow_input = allow_input;
+                            });
+                        }
                         Ok(AgentControl::ApprovalRequest {
                             request_id,
                             peer,

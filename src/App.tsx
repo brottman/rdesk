@@ -500,6 +500,7 @@ export default function App() {
                 status={status}
                 local={local}
                 monitors={monitors}
+                serviceMode={local?.serviceMode ?? false}
                 onStartHost={startHost}
                 onStopHost={stopHost}
                 onToggleAllowInput={toggleAllowInput}
@@ -522,6 +523,7 @@ export default function App() {
                 status={status}
                 local={local}
                 monitors={monitors}
+                serviceMode={local?.serviceMode ?? false}
                 onSave={saveConfig}
                 onRegeneratePassword={regeneratePassword}
                 onRegenerateId={regenerateId}

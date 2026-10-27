@@ -46,6 +46,7 @@ interface HomePageProps {
   status: HostStatus | null;
   local: LocalInfo | null;
   monitors: MonitorInfo[];
+  serviceMode: boolean;
   onStartHost: () => Promise<boolean>;
   onStopHost: () => Promise<boolean>;
   onToggleAllowInput: (enabled: boolean) => Promise<boolean>;
@@ -79,6 +80,7 @@ export function HomePage({
   status,
   local,
   monitors,
+  serviceMode,
   onStartHost,
   onStopHost,
   onToggleAllowInput,
@@ -435,7 +437,8 @@ export function HomePage({
           <button
             className="button danger small"
             onClick={() => void withHostBusy(onStopHost)}
-            disabled={hostBusy}
+            disabled={hostBusy || serviceMode}
+            title={serviceMode ? "The host is managed by the Windows service" : undefined}
           >
             End session
           </button>
@@ -570,6 +573,7 @@ export function HomePage({
                 <button
                   className="icon-button"
                   title="Change password"
+                  disabled={serviceMode}
                   onClick={() => {
                     setPasswordDraft(config.password);
                     setPasswordError(null);
@@ -581,6 +585,7 @@ export function HomePage({
                 <button
                   className="icon-button"
                   title="Generate a new password"
+                  disabled={serviceMode}
                   onClick={() => setShowRegen(true)}
                 >
                   <RefreshCw size={16} />
@@ -589,9 +594,11 @@ export function HomePage({
             )}
             {passwordError && <p className="password-error">{passwordError}</p>}
             <p className="hint">
-              {running
-                ? "New connections use the current password. Active sessions stay connected."
-                : "Optional fallback for password access. The normal flow is an on-device approval."}
+              {serviceMode
+                ? "The host password and input policy are managed by the Windows service."
+                : running
+                  ? "New connections use the current password. Active sessions stay connected."
+                  : "Optional fallback for password access. The normal flow is an on-device approval."}
             </p>
           </div>
 
@@ -601,39 +608,51 @@ export function HomePage({
             <div className="host-toggle-text">
               <span className={`status-dot ${running ? "online" : "offline"}`} />
               <div>
-                <strong>{running ? "Ready for connections" : "Remote control is off"}</strong>
+                <strong>
+                  {serviceMode
+                    ? "Hosted by the Windows service"
+                    : running
+                      ? "Ready for connections"
+                      : "Remote control is off"}
+                </strong>
                 <span>
-                  {running
-                    ? `Listening on port ${status?.port ?? config.hostPort}${
-                        config.relayUrl
-                          ? status?.relay
-                            ? " · Relay connected"
-                            : " · Relay offline"
-                          : ""
-                      }`
-                    : "Start hosting to accept encrypted sessions on your LAN or relay."}
+                  {serviceMode
+                    ? `Listening on port ${status?.port ?? config.hostPort} · managed by the Windows service`
+                    : running
+                      ? `Listening on port ${status?.port ?? config.hostPort}${
+                          config.relayUrl
+                            ? status?.relay
+                              ? " · Relay connected"
+                              : " · Relay offline"
+                            : ""
+                        }`
+                      : "Start hosting to accept encrypted sessions on your LAN or relay."}
                 </span>
               </div>
             </div>
-            <button
-              className={`button ${running ? "secondary" : "primary"} small`}
-              onClick={() =>
-                void withHostBusy(async () => {
-                  if (running) await onStopHost();
-                  else await onStartHost();
-                })
-              }
-              disabled={hostBusy}
-            >
-              {hostBusy ? (
-                <Loader2 size={15} className="spin" />
-              ) : running ? (
-                <Square size={14} />
-              ) : (
-                <Play size={15} />
-              )}
-              {running ? "Stop" : "Start"}
-            </button>
+            {serviceMode ? (
+              <span className="saved-pill">Windows service</span>
+            ) : (
+              <button
+                className={`button ${running ? "secondary" : "primary"} small`}
+                onClick={() =>
+                  void withHostBusy(async () => {
+                    if (running) await onStopHost();
+                    else await onStartHost();
+                  })
+                }
+                disabled={hostBusy}
+              >
+                {hostBusy ? (
+                  <Loader2 size={15} className="spin" />
+                ) : running ? (
+                  <Square size={14} />
+                ) : (
+                  <Play size={15} />
+                )}
+                {running ? "Stop" : "Start"}
+              </button>
+            )}
           </div>
 
           <div className="device-options">
@@ -644,7 +663,7 @@ export function HomePage({
               <select
                 id="home-monitor"
                 value={config.monitorIndex}
-                disabled={running || monitors.length === 0}
+                disabled={serviceMode || running || monitors.length === 0}
                 onChange={(event) =>
                   void withHostBusy(() => onMonitorChange(Number(event.target.value)))
                 }
@@ -665,11 +684,15 @@ export function HomePage({
                 <label>Allow remote input</label>
                 <span>Mouse and keyboard control</span>
               </div>
-              <Switch
-                checked={config.allowInput}
-                label="Allow remote input"
-                onChange={(value) => void withHostBusy(() => onToggleAllowInput(value))}
-              />
+              {serviceMode ? (
+                <span className="saved-pill">Managed</span>
+              ) : (
+                <Switch
+                  checked={config.allowInput}
+                  label="Allow remote input"
+                  onChange={(value) => void withHostBusy(() => onToggleAllowInput(value))}
+                />
+              )}
             </div>
           </div>
 

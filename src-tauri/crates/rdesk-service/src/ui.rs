@@ -7,24 +7,26 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::sync::{broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use rdesk_core::ipc::{ServiceStatus, UiEvent, UiRequest};
+use rdesk_core::ipc::{ServiceStatus, UiConfig, UiEvent, UiRequest};
 
 use crate::{log, pipe};
 
-/// Shared state for the UI pipe: status, connected clients, and pending
-/// approval decisions from the agent control pipe.
+/// Shared state for the UI pipe: status, connected clients, the host config,
+/// and pending approval decisions from the agent control pipe.
 pub struct UiHub {
     status: RwLock<ServiceStatus>,
+    config: RwLock<UiConfig>,
     events: broadcast::Sender<UiEvent>,
     ui_connected: AtomicBool,
     pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
 }
 
 impl UiHub {
-    pub fn new(status: ServiceStatus) -> Arc<Self> {
+    pub fn new(status: ServiceStatus, config: UiConfig) -> Arc<Self> {
         let (events, _) = broadcast::channel(64);
         Arc::new(Self {
             status: RwLock::new(status),
+            config: RwLock::new(config),
             events,
             ui_connected: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
@@ -35,6 +37,13 @@ impl UiHub {
         self.status
             .read()
             .expect("ui status lock poisoned")
+            .clone()
+    }
+
+    pub fn config(&self) -> UiConfig {
+        self.config
+            .read()
+            .expect("ui config lock poisoned")
             .clone()
     }
 
@@ -186,6 +195,9 @@ where
                 match serde_json::from_str::<UiRequest>(&line) {
                     Ok(UiRequest::Status) => {
                         write_event(&mut write, &UiEvent::Status { status: hub.status() }).await?;
+                    }
+                    Ok(UiRequest::GetConfig) => {
+                        write_event(&mut write, &UiEvent::Config { config: hub.config() }).await?;
                     }
                     Ok(UiRequest::RespondApproval { request_id, accepted }) => {
                         if !hub.respond(&request_id, accepted) {

@@ -1,6 +1,7 @@
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tauri::{AppHandle, Manager, State};
 use tokio::net::TcpListener;
@@ -14,6 +15,7 @@ use crate::engine::host;
 use crate::engine::protocol::CaptureSettings;
 use crate::engine::relay::{self, RelayConfig};
 use crate::secrets::{self, SavedDevice};
+use crate::service_client::{self, ServiceClient};
 use crate::state::{
     emit_viewer_closed, update_host_status, AppState, HostRuntime, HostStatus, ViewerRuntime,
 };
@@ -25,6 +27,7 @@ pub struct LocalInfo {
     pub local_ip: String,
     pub hostname: String,
     pub version: String,
+    pub service_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,8 +48,28 @@ pub struct ConnectInfo {
 }
 
 #[tauri::command]
-pub fn get_config(state: State<'_, AppState>) -> Config {
-    state.config()
+pub async fn get_config(
+    state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
+) -> Result<Config, String> {
+    service.wait_ready(Duration::from_millis(500)).await;
+    Ok(merged_config(&state, &service))
+}
+
+fn merged_config(state: &AppState, service: &Arc<ServiceClient>) -> Config {
+    let mut config = state.config();
+    if let Some(host) = service.config() {
+        config.id = host.id;
+        config.password = host.password;
+        config.host_port = host.host_port;
+        config.discovery_port = host.discovery_port;
+        config.monitor_index = host.monitor_index;
+        config.allow_input = host.allow_input;
+        config.relay_url = host.relay_url;
+        config.relay_secret = host.relay_secret;
+        config.auto_start = true;
+    }
+    config
 }
 
 fn relay_config(config: &Config) -> Result<Option<RelayConfig>, String> {
@@ -61,12 +84,14 @@ fn relay_config(config: &Config) -> Result<Option<RelayConfig>, String> {
 }
 
 #[tauri::command]
-pub fn get_local_info() -> LocalInfo {
-    LocalInfo {
+pub async fn get_local_info(service: State<'_, Arc<ServiceClient>>) -> Result<LocalInfo, String> {
+    service.wait_ready(Duration::from_millis(500)).await;
+    Ok(LocalInfo {
         local_ip: util::local_ip(),
         hostname: util::hostname(),
         version: APP_VERSION.to_string(),
-    }
+        service_mode: service.connected(),
+    })
 }
 
 #[tauri::command]
@@ -92,8 +117,26 @@ pub fn list_monitors() -> Result<Vec<capture::Monitor>, String> {
 pub async fn save_config(
     app: AppHandle,
     state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
     config: Config,
 ) -> Result<Config, String> {
+    if service.connected() {
+        // Host settings live in ProgramData and are managed by the service.
+        // Keep the per-user viewer preference, which is the only field the
+        // portable config still owns in service mode.
+        let mut current = state.config();
+        current.viewer_preset = if matches!(
+            config.viewer_preset.as_str(),
+            "speed" | "balanced" | "quality"
+        ) {
+            config.viewer_preset.clone()
+        } else {
+            current.viewer_preset
+        };
+        state.save_config(&app, &current)?;
+        return Ok(merged_config(&state, &service));
+    }
+
     let next = config.validate_for_save()?;
     let current = state.config();
     let host_running = state
@@ -136,9 +179,31 @@ pub async fn save_config(
 pub async fn start_host(
     app: AppHandle,
     state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
     monitor_index: usize,
     allow_input: bool,
 ) -> Result<HostStatus, String> {
+    if service.connected() {
+        service.wait_ready(Duration::from_millis(500)).await;
+        if let Some(status) = service.status() {
+            return Ok(service_client::service_host_status(&status));
+        }
+        let config = merged_config(&state, &service);
+        return Ok(HostStatus {
+            running: true,
+            port: config.host_port,
+            connected: false,
+            peer: None,
+            fps: 0.0,
+            kbps: 0.0,
+            width: 0,
+            height: 0,
+            monitor: format!("Display {}", config.monitor_index + 1),
+            allow_input: config.allow_input,
+            relay: !config.relay_url.is_empty(),
+        });
+    }
+
     if state.host.lock().expect("host lock poisoned").is_some() {
         return Ok(state
             .host_status
@@ -245,7 +310,14 @@ pub async fn start_host(
 }
 
 #[tauri::command]
-pub async fn stop_host(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn stop_host(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
+) -> Result<(), String> {
+    if service.connected() {
+        return Err("The host is managed by the rDesk Windows service.".to_string());
+    }
     let runtime = state.host.lock().expect("host lock poisoned").take();
     if let Some(runtime) = runtime {
         runtime.cancel.cancel();
@@ -275,20 +347,31 @@ pub async fn stop_host(app: AppHandle, state: State<'_, AppState>) -> Result<(),
 }
 
 #[tauri::command]
-pub fn get_host_status(state: State<'_, AppState>) -> HostStatus {
-    state
+pub async fn get_host_status(
+    state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
+) -> Result<HostStatus, String> {
+    service.wait_ready(Duration::from_millis(500)).await;
+    if let Some(status) = service.status() {
+        return Ok(service_client::service_host_status(&status));
+    }
+    Ok(state
         .host_status
         .lock()
         .expect("host status lock poisoned")
-        .clone()
+        .clone())
 }
 
 #[tauri::command]
 pub async fn set_host_input_enabled(
     app: AppHandle,
     state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
     enabled: bool,
 ) -> Result<Config, String> {
+    if service.connected() {
+        return Err("Input control is managed by the rDesk Windows service.".to_string());
+    }
     let mut config = state.config();
     config.allow_input = enabled;
     state.save_config(&app, &config)?;
@@ -305,8 +388,12 @@ pub async fn set_host_input_enabled(
 pub async fn set_password(
     app: AppHandle,
     state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
     password: String,
 ) -> Result<Config, String> {
+    if service.connected() {
+        return Err("The host password is managed by the rDesk Windows service.".to_string());
+    }
     if password.len() < 6 || password.len() > 64 {
         return Err("Password must be between 6 and 64 characters.".to_string());
     }
@@ -326,7 +413,11 @@ pub async fn set_password(
 pub async fn regenerate_password(
     app: AppHandle,
     state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
 ) -> Result<Config, String> {
+    if service.connected() {
+        return Err("The host password is managed by the rDesk Windows service.".to_string());
+    }
     let mut config = state.config();
     config.password = util::generate_password();
     state.save_config(&app, &config)?;
@@ -340,7 +431,14 @@ pub async fn regenerate_password(
 }
 
 #[tauri::command]
-pub async fn regenerate_id(app: AppHandle, state: State<'_, AppState>) -> Result<Config, String> {
+pub async fn regenerate_id(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
+) -> Result<Config, String> {
+    if service.connected() {
+        return Err("The device ID is managed by the rDesk Windows service.".to_string());
+    }
     if state.host.lock().expect("host lock poisoned").is_some() {
         return Err("Stop remote control before generating a new ID.".to_string());
     }
@@ -559,9 +657,14 @@ pub fn disconnect_peer(state: State<'_, AppState>, viewer_id: u64) -> Result<(),
 #[tauri::command]
 pub fn respond_connection_request(
     state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
     request_id: String,
     accept: bool,
 ) -> Result<(), String> {
+    if service.connected() {
+        service.respond_approval(&request_id, accept);
+        return Ok(());
+    }
     let pending = {
         let mut slot = state
             .pending_request

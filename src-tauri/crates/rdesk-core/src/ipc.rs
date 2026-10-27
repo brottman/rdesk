@@ -24,12 +24,34 @@ pub struct ServiceStatus {
     pub monitor: usize,
     pub allow_input: bool,
     pub relay: bool,
+    #[serde(default)]
+    pub fps: f32,
+    #[serde(default)]
+    pub kbps: f32,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiConfig {
+    pub id: String,
+    pub password: String,
+    pub host_port: u16,
+    pub discovery_port: u16,
+    pub monitor_index: usize,
+    pub allow_input: bool,
+    pub relay_url: String,
+    pub relay_secret: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum UiRequest {
     Status,
+    GetConfig,
     RespondApproval { request_id: String, accepted: bool },
 }
 
@@ -37,6 +59,7 @@ pub enum UiRequest {
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum UiEvent {
     Status { status: ServiceStatus },
+    Config { config: UiConfig },
     ApprovalRequest {
         request_id: String,
         peer: String,
@@ -52,6 +75,13 @@ pub enum UiEvent {
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum AgentControl {
     Hello { pid: u32 },
+    Stats {
+        fps: f32,
+        kbps: f32,
+        width: u32,
+        height: u32,
+        allow_input: bool,
+    },
     ApprovalRequest {
         request_id: String,
         peer: String,

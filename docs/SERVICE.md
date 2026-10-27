@@ -44,9 +44,16 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
     from `480x648` to `960x540`. The service was then uninstalled cleanly.
   - the secure primitives (GDI + input on Winlogon) were validated with the
     probe; UAC and `SendSAS` remain to be exercised.
-- M4 next: make the Tauri app a `rdesk-ui` client (status/start/stop/settings
-  and the approval dialog), bundle the service/agent in the installer
-  (`perMachine`, hooks, firewall), and finish UAC/SAS validation.
+- M4a (app service client) done: the Tauri app detects `rdesk-ui`, merges the
+  service host config/status into its home/settings screens, forwards approval
+  prompts and decisions, and shows "managed by the Windows service" instead of
+  local Start/Stop/host settings. The service reports live stats
+  (`fps/kbps/width/height`) over the UI pipe; verified with a pipe client
+  (14 fps, 1600x900, peer) and by launching the new app against the running
+  service (`ui connected`).
+- M4b next: bundle `rdesk-service.exe` + `rdesk-agent.exe` in the installer
+  (`perMachine`, NSIS hooks, firewall, service start/stop), Authenticode, and
+  finish UAC/SAS validation.
 
 
 ## Service development

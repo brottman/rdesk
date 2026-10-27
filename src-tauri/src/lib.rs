@@ -2,6 +2,7 @@ mod commands;
 mod config;
 mod engine;
 mod secrets;
+mod service_client;
 mod state;
 mod updates;
 pub use rdesk_core::util;
@@ -26,6 +27,8 @@ pub fn run() {
         .setup(|app| {
             let state = state::AppState::new(app.handle()).map_err(std::io::Error::other)?;
             app.manage(state);
+            let service = service_client::ServiceClient::start(app.handle().clone());
+            app.manage(service);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

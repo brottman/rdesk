@@ -63,6 +63,7 @@ export interface LocalInfo {
   localIp: string;
   hostname: string;
   version: string;
+  serviceMode: boolean;
 }
 
 export type PresetId = "speed" | "balanced" | "quality";
