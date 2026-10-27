@@ -26,6 +26,14 @@ so builds land in ~/updates/rdesk/.
 .PARAMETER NoBuild
 Publish the setup.exe already in the bundle folder instead of building.
 
+.PARAMETER Bridge
+Publish a small self-elevating wrapper (scripts/bridge-installer.nsi) that
+embeds the setup instead of the setup itself. Needed while clients older than
+0.1.10 exist: those builds start the download with CreateProcess, which fails
+with error 740 for the per-machine installer and never shows UAC. The wrapper
+is asInvoker, re-launches itself through the shell, and then runs the embedded
+setup. The plain setup is uploaded alongside for manual installs.
+
 .PARAMETER DryRun
 Build and hash locally, print what would be uploaded, upload nothing.
 
@@ -34,6 +42,9 @@ npm run publish:update
 
 .EXAMPLE
 .\scripts\publish-update.ps1 -DryRun
+
+.EXAMPLE
+.\scripts\publish-update.ps1 -NoBuild -Bridge
 #>
 [CmdletBinding()]
 param(
@@ -42,6 +53,8 @@ param(
     [string]$RemoteRoot = 'updates',
 
     [switch]$NoBuild,
+
+    [switch]$Bridge,
 
     [switch]$DryRun
 )
@@ -90,6 +103,18 @@ function Send-File {
     if ($LASTEXITCODE -ne 0) {
         throw "scp failed while uploading to ${SshHost}:${RemotePath}"
     }
+}
+
+function Find-Makensis {
+    $bundled = Join-Path $env:LOCALAPPDATA 'tauri/NSIS/makensis.exe'
+    if (Test-Path -LiteralPath $bundled -PathType Leaf) {
+        return $bundled
+    }
+    $command = Get-Command makensis -ErrorAction SilentlyContinue
+    if ($command) {
+        return $command.Source
+    }
+    throw 'makensis was not found (looked in %LOCALAPPDATA%\tauri\NSIS and on PATH).'
 }
 
 $configPath = Join-Path $repoRoot 'src-tauri/tauri.conf.json'
@@ -161,7 +186,25 @@ try {
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 
     $localExe = Join-Path $tempDir $releaseName
-    Copy-Item -LiteralPath $setup.FullName -Destination $localExe
+    if ($Bridge) {
+        Write-Step 'Wrapping the setup in the self-elevating update bridge'
+        $makensis = Find-Makensis
+        $bridgeScript = Join-Path $repoRoot 'scripts/bridge-installer.nsi'
+        if (-not (Test-Path -LiteralPath $bridgeScript -PathType Leaf)) {
+            throw "Missing bridge script: $bridgeScript"
+        }
+        & $makensis /V2 "/DSETUPFILE=$($setup.FullName)" "/DOUTFILE=$localExe" $bridgeScript
+        if ($LASTEXITCODE -ne 0) {
+            throw "makensis failed with exit code $LASTEXITCODE."
+        }
+        if (-not (Test-Path -LiteralPath $localExe -PathType Leaf)) {
+            throw "The bridge was not created at $localExe."
+        }
+        Write-Detail ("bridge {0:N1} MB" -f ((Get-Item -LiteralPath $localExe).Length / 1MB))
+    }
+    else {
+        Copy-Item -LiteralPath $setup.FullName -Destination $localExe
+    }
 
     $hash = (Get-FileHash -LiteralPath $localExe -Algorithm SHA256).Hash.ToLowerInvariant()
     $size = (Get-Item -LiteralPath $localExe).Length
@@ -194,6 +237,11 @@ try {
         "mv -f $(Quote-Posix "$remoteSidecar.$stamp.tmp") $(Quote-Posix $remoteSidecar) && " +
         "mv -f $(Quote-Posix "$remoteExe.$stamp.tmp") $(Quote-Posix $remoteExe)"
     )
+
+    if ($Bridge) {
+        Write-Step 'Uploading the plain setup for manual installs'
+        Send-File -LocalPath $setup.FullName -RemotePath "$remoteDir/rdesk_setup-$version.exe"
+    }
 
     $url = "http://superheavy:8099/$app/$releaseName"
     Write-Host ''

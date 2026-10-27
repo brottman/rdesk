@@ -376,13 +376,19 @@ Implemented:
   so Windows shows the elevation prompt; `CreateProcess` would fail with
   error 740. It runs `/S /UPDATE /R`, updates in place, and relaunches the app
   through `RunAsUser` (not elevated).
-- Upgrading from 0.1.9 or earlier is a one-time manual step: those builds
-  launched the installer with `CreateProcess`, which Windows refuses for the
-  per-machine setup (error 740). Run the downloaded
-  `%LOCALAPPDATA%\com.rdesk.desktop\updates\rdesk-0.1.10.exe` (or the published
-  installer) by hand and approve the elevation prompt. The installer removes
-  the legacy per-user copy and keeps its AppData config. Later updates need no
-  manual step.
+- Upgrading from 0.1.9 or earlier: those builds launched the installer with
+  `CreateProcess`, which Windows refuses for the per-machine setup (error 740)
+  and never shows UAC. `scripts/bridge-installer.nsi` (publish with `-Bridge`)
+  wraps the setup in an asInvoker launcher that re-launches itself through
+  `ShellExecute "runas"`; old builds can start it, it shows the normal
+  elevation prompt, then runs the embedded setup. 0.1.11 is published this way,
+  so 0.1.9 machines update in one step. The plain setup is uploaded alongside
+  as `rdesk_setup-<version>.exe` for manual installs; the update parser ignores
+  that name. The installer removes the legacy per-user copy and keeps its
+  AppData config.
+- Once all machines run 0.1.11 or newer, later releases can be published
+  without `-Bridge`: the app's own updater requests elevation with
+  `ShellExecute` and can run the per-machine setup directly.
 
 Still required before shipping:
 
