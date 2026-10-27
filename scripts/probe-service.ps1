@@ -18,7 +18,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\probe-service.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\probe-service.ps1 -Inject
 #>
 param(
-    [switch]$Inject
+    [switch]$Inject,
+    [switch]$Secure
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,18 +53,30 @@ $arguments = "--service --out `"$dir`""
 if ($Inject) {
     $arguments += ' --inject'
 }
+if ($Secure) {
+    $arguments += ' --desktop winlogon --watch 30'
+}
+
+if ($Secure) {
+    Write-Host ''
+    Write-Host 'Lock this PC now (Win+L).' -ForegroundColor Yellow
+    Write-Host 'The probe is on the Winlogon desktop for 30 seconds and will capture it.' -ForegroundColor Yellow
+    Write-Host 'Unlock after a few seconds; the log is printed when the probe finishes.' -ForegroundColor Yellow
+    Write-Host ''
+}
 
 try {
     New-Service -Name $service -BinaryPathName "`"$exe`" $arguments" -StartupType Manual | Out-Null
     Start-Service -Name $service
 
     $done = Join-Path $dir 'done.txt'
-    $deadline = (Get-Date).AddSeconds(30)
+    $timeout = if ($Secure) { 90 } else { 30 }
+    $deadline = (Get-Date).AddSeconds($timeout)
     while (-not (Test-Path -LiteralPath $done) -and (Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 500
     }
     if (-not (Test-Path -LiteralPath $done)) {
-        Write-Warning 'The probe did not finish within 30 seconds.'
+        Write-Warning "The probe did not finish within $timeout seconds."
     }
 }
 finally {

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID, POINT};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -88,11 +88,22 @@ fn main() {
     }
 
     if args.iter().any(|arg| arg == "--probe") {
-        run_probe(&out, inject);
+        let desktop = arg_value(&args, "--desktop").unwrap_or_else(|| "default".to_string());
+        let watch = arg_value(&args, "--watch")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        run_probe(&out, inject, &desktop, watch);
         return;
     }
 
     println!("rdesk-probe: use --probe, or install as a service with --service");
+}
+
+fn arg_value(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|arg| arg == name)
+        .and_then(|index| args.get(index + 1))
+        .cloned()
 }
 
 fn out_dir(args: &[String]) -> PathBuf {
@@ -107,8 +118,12 @@ fn out_dir(args: &[String]) -> PathBuf {
 // Probe (runs in the console session)
 // ---------------------------------------------------------------------------
 
-fn run_probe(out: &Path, inject: bool) {
-    log(out, "probe start");
+fn run_probe(out: &Path, inject: bool, desktop: &str, watch: u64) {
+    log(out, format!("probe start (desktop={desktop}, watch={watch})"));
+    if watch > 0 {
+        run_watch(out, watch);
+        return;
+    }
     log(
         out,
         format!(
@@ -157,6 +172,33 @@ fn run_probe(out: &Path, inject: bool) {
 
     log(out, format!("sas policy: {}", sas_policy()));
     log(out, format!("active desktop (after): {}", input_desktop_name()));
+    let _ = fs::write(out.join("done.txt"), "done");
+    log(out, "probe done");
+}
+
+fn run_watch(out: &Path, seconds: u64) {
+    log(out, format!("watch start ({seconds}s)"));
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut secure = false;
+    while Instant::now() < deadline {
+        let desktop = input_desktop_name();
+        log(out, format!("watched desktop: {desktop}"));
+        if desktop != "Default" {
+            let monitors = list_monitors().unwrap_or_default();
+            probe_gdi(out, &monitors);
+            probe_input_fresh_thread(out);
+            secure = true;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    log(
+        out,
+        if secure {
+            "watch done: secure desktop captured"
+        } else {
+            "watch done: the desktop never left Default"
+        },
+    );
     let _ = fs::write(out.join("done.txt"), "done");
     log(out, "probe done");
 }
@@ -596,7 +638,16 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
         ),
     );
 
-    match launch_probe_in_console(&out, INJECT.load(Ordering::Relaxed)) {
+    match launch_probe_in_console(
+        &out,
+        INJECT.load(Ordering::Relaxed),
+        arg_value(&std::env::args().collect::<Vec<_>>(), "--desktop")
+            .unwrap_or_else(|| "default".to_string())
+            .as_str(),
+        arg_value(&std::env::args().collect::<Vec<_>>(), "--watch")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0),
+    ) {
         Ok(pid) => log(
             &out,
             format!(
@@ -642,7 +693,12 @@ unsafe fn report(
     SetServiceStatus(handle, &status);
 }
 
-fn launch_probe_in_console(out: &Path, inject: bool) -> Result<u32, String> {
+fn launch_probe_in_console(
+    out: &Path,
+    inject: bool,
+    desktop: &str,
+    watch: u64,
+) -> Result<u32, String> {
     unsafe {
         enable_privilege("SeAssignPrimaryTokenPrivilege");
         enable_privilege("SeIncreaseQuotaPrivilege");
@@ -697,7 +753,10 @@ fn launch_probe_in_console(out: &Path, inject: bool) -> Result<u32, String> {
             .map_err(|err| format!("current_exe: {err}"))?
             .display()
             .to_string();
-        let mut command = format!("\"{exe}\" --probe --out \"{}\"", out.display());
+        let mut command = format!(
+            "\"{exe}\" --probe --out \"{}\" --desktop {desktop} --watch {watch}",
+            out.display()
+        );
         if inject {
             command.push_str(" --inject");
         }
@@ -706,7 +765,12 @@ fn launch_probe_in_console(out: &Path, inject: bool) -> Result<u32, String> {
             .chain(std::iter::once(0))
             .collect();
 
-        for desktop in ["winsta0\\default", "winsta0\\winlogon"] {
+        let desktops: &[&str] = if desktop == "winlogon" {
+            &["winsta0\\winlogon"]
+        } else {
+            &["winsta0\\default", "winsta0\\winlogon"]
+        };
+        for desktop in desktops {
             let desktop = wide(desktop);
             let mut startup: STARTUPINFOW = zeroed();
             startup.cb = size_of::<STARTUPINFOW>() as u32;
