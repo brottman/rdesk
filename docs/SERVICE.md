@@ -381,11 +381,11 @@ Implemented:
   and never shows UAC. `scripts/bridge-installer.nsi` (publish with `-Bridge`)
   wraps the setup in an asInvoker launcher that re-launches itself through
   `ShellExecute "runas"`; old builds can start it, it shows the normal
-  elevation prompt, then runs the embedded setup. 0.1.11 is published this way,
-  so 0.1.9 machines update in one step. The plain setup is uploaded alongside
-  as `rdesk_setup-<version>.exe` for manual installs; the update parser ignores
-  that name. The installer removes the legacy per-user copy and keeps its
-  AppData config.
+  elevation prompt, then runs the embedded setup. 0.1.11 and 0.1.12 are
+  published this way, so 0.1.9 machines update in one step. The plain setup is
+  uploaded alongside as `rdesk_setup-<version>.exe` for manual installs; the
+  update parser ignores that name. The installer removes the legacy per-user
+  copy and keeps its AppData config.
 - Once all machines run 0.1.11 or newer, later releases can be published
   without `-Bridge`: the app's own updater requests elevation with
   `ShellExecute` and can run the per-machine setup directly.
