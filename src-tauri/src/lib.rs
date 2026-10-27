@@ -34,6 +34,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_config,
             commands::save_config,
+            commands::restart_service,
             commands::get_local_info,
             commands::test_relay,
             commands::list_monitors,

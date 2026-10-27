@@ -4,6 +4,7 @@ mod control;
 mod firewall;
 mod log;
 mod pipe;
+mod restart;
 mod ui;
 
 use std::ffi::c_void;
@@ -58,6 +59,15 @@ impl RelayHostEvents for ServiceRelayEvents {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+
+    // The restart helper is a detached child of the service. It must not enter
+    // the service dispatcher; it only waits for the old process to stop and
+    // starts the service again.
+    if args.iter().any(|arg| arg == "--restart-helper") {
+        restart::run_helper();
+        return;
+    }
+
     let data_dir = parse_data_dir(&args);
 
     if args.iter().any(|arg| arg == "--install") {

@@ -11,12 +11,14 @@ import type {
   PresetId,
   RelayCheck,
   SavedDevice,
+  SaveConfigResult,
   UpdateCheck,
 } from "./types";
 
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
-  saveConfig: (config: AppConfig) => invoke<AppConfig>("save_config", { config }),
+  saveConfig: (config: AppConfig) => invoke<SaveConfigResult>("save_config", { config }),
+  restartService: () => invoke<void>("restart_service"),
   getLocalInfo: () => invoke<LocalInfo>("get_local_info"),
   listMonitors: () => invoke<Monitor[]>("list_monitors"),
   getHostStatus: () => invoke<HostStatus>("get_host_status"),

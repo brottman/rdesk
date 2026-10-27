@@ -69,6 +69,11 @@ export interface LocalInfo {
 export type PresetId = "speed" | "balanced" | "quality";
 export type AuthMode = "approval" | "password";
 
+export interface SaveConfigResult {
+  config: AppConfig;
+  restartRequired: boolean;
+}
+
 export interface ConnectInfo {
   viewerId: number;
   wsUrl: string;

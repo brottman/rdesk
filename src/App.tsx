@@ -326,8 +326,8 @@ export default function App() {
     async (index: number) => {
       if (!config) return false;
       try {
-        const next = await api.saveConfig({ ...config, monitorIndex: index });
-        setConfig(next);
+        const result = await api.saveConfig({ ...config, monitorIndex: index });
+        setConfig(result.config);
         notify("Shared display updated", "success");
         return true;
       } catch (error) {
@@ -486,17 +486,33 @@ export default function App() {
   const saveConfig = useCallback(
     async (next: AppConfig) => {
       try {
-        const saved = await api.saveConfig(next);
-        setConfig(saved);
-        notify("Settings saved", "success");
-        return true;
+        const result = await api.saveConfig(next);
+        setConfig(result.config);
+        notify(
+          result.restartRequired
+            ? "Settings saved — restart the Windows service to apply them"
+            : "Settings saved",
+          result.restartRequired ? "info" : "success",
+        );
+        return result;
       } catch (error) {
         notify(errorText(error), "error");
-        return false;
+        return null;
       }
     },
     [notify],
   );
+
+  const restartService = useCallback(async () => {
+    try {
+      await api.restartService();
+      notify("Restarting the rDesk Windows service…", "info");
+      return true;
+    } catch (error) {
+      notify(errorText(error), "error");
+      return false;
+    }
+  }, [notify]);
 
   const changePassword = useCallback(
     async (password: string) => {
@@ -602,7 +618,7 @@ export default function App() {
         peer={status.peer}
         relay={status.relay}
         relayConfigured={!!config.relayUrl}
-        version={local?.version || "0.1.18"}
+        version={local?.version || "0.1.19"}
         onNavigate={(next) => {
           setActiveViewerId(null);
           setPage(next);
@@ -660,6 +676,7 @@ export default function App() {
                 monitors={monitors}
                 serviceMode={local?.serviceMode ?? false}
                 onSave={saveConfig}
+                onRestartService={restartService}
                 onRegeneratePassword={regeneratePassword}
                 onRegenerateId={regenerateId}
                 savedDevices={savedDevices}

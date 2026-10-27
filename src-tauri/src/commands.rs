@@ -20,6 +20,7 @@ use crate::state::{
     emit_viewer_closed, update_host_status, AppState, HostRuntime, HostStatus, ViewerRuntime,
 };
 use crate::util;
+use rdesk_core::ipc::UiConfig;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +29,26 @@ pub struct LocalInfo {
     pub hostname: String,
     pub version: String,
     pub service_mode: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveConfigResult {
+    pub config: Config,
+    pub restart_required: bool,
+}
+
+fn ui_config(config: &Config) -> UiConfig {
+    UiConfig {
+        id: config.id.clone(),
+        password: config.password.clone(),
+        host_port: config.host_port,
+        discovery_port: config.discovery_port,
+        monitor_index: config.monitor_index,
+        allow_input: config.allow_input,
+        relay_url: config.relay_url.clone(),
+        relay_secret: config.relay_secret.clone(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -122,11 +143,10 @@ pub async fn save_config(
     state: State<'_, AppState>,
     service: State<'_, Arc<ServiceClient>>,
     config: Config,
-) -> Result<Config, String> {
+) -> Result<SaveConfigResult, String> {
     if service.connected() {
         // Host settings live in ProgramData and are managed by the service.
-        // The password is the one host field the app may change here; the
-        // viewer preset stays in the per-user config.
+        // The viewer preset stays in the per-user config.
         if config.password.len() < 6 || config.password.len() > 64 {
             return Err("Password must be between 6 and 64 characters.".to_string());
         }
@@ -140,13 +160,11 @@ pub async fn save_config(
             current.viewer_preset
         };
         state.save_config(&app, &current)?;
-        if service
-            .config()
-            .is_some_and(|host| host.password != config.password)
-        {
-            service.set_password(config.password).await?;
-        }
-        return Ok(merged_config(&state, &service));
+        let (_, restart_required) = service.set_config(ui_config(&config)).await?;
+        return Ok(SaveConfigResult {
+            config: merged_config(&state, &service),
+            restart_required,
+        });
     }
 
     let next = config.validate_for_save()?;
@@ -184,7 +202,15 @@ pub async fn save_config(
         status.port = next.host_port;
         status.allow_input = next.allow_input;
     });
-    Ok(next)
+    Ok(SaveConfigResult {
+        config: next,
+        restart_required: false,
+    })
+}
+
+#[tauri::command]
+pub async fn restart_service(service: State<'_, Arc<ServiceClient>>) -> Result<(), String> {
+    service.restart().await
 }
 
 #[tauri::command]
@@ -382,7 +408,10 @@ pub async fn set_host_input_enabled(
     enabled: bool,
 ) -> Result<Config, String> {
     if service.connected() {
-        return Err("Input control is managed by the rDesk Windows service.".to_string());
+        let mut current = merged_config(&state, &service);
+        current.allow_input = enabled;
+        service.set_config(ui_config(&current)).await?;
+        return Ok(merged_config(&state, &service));
     }
     let mut config = state.config();
     config.allow_input = enabled;

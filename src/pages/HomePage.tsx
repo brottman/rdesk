@@ -672,7 +672,7 @@ export function HomePage({
               <select
                 id="home-monitor"
                 value={config.monitorIndex}
-                disabled={serviceMode || running || monitors.length === 0}
+                disabled={(running && !serviceMode) || monitors.length === 0}
                 onChange={(event) =>
                   void withHostBusy(() => onMonitorChange(Number(event.target.value)))
                 }
@@ -693,15 +693,11 @@ export function HomePage({
                 <label>Allow remote input</label>
                 <span>Mouse and keyboard control</span>
               </div>
-              {serviceMode ? (
-                <span className="saved-pill">Managed</span>
-              ) : (
-                <Switch
-                  checked={config.allowInput}
-                  label="Allow remote input"
-                  onChange={(value) => void withHostBusy(() => onToggleAllowInput(value))}
-                />
-              )}
+              <Switch
+                checked={config.allowInput}
+                label="Allow remote input"
+                onChange={(value) => void withHostBusy(() => onToggleAllowInput(value))}
+              />
             </div>
           </div>
 

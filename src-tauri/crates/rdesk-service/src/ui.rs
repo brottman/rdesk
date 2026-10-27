@@ -18,6 +18,11 @@ pub struct UiHub {
     status: RwLock<ServiceStatus>,
     config: RwLock<UiConfig>,
     data_dir: PathBuf,
+    active_id: String,
+    active_host_port: u16,
+    active_discovery_port: u16,
+    active_relay_url: String,
+    active_relay_secret: String,
     events: broadcast::Sender<UiEvent>,
     ui_connected: AtomicBool,
     pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
@@ -26,10 +31,20 @@ pub struct UiHub {
 impl UiHub {
     pub fn new(status: ServiceStatus, config: UiConfig, data_dir: PathBuf) -> Arc<Self> {
         let (events, _) = broadcast::channel(64);
+        let active_id = config.id.clone();
+        let active_host_port = config.host_port;
+        let active_discovery_port = config.discovery_port;
+        let active_relay_url = config.relay_url.clone();
+        let active_relay_secret = config.relay_secret.clone();
         Arc::new(Self {
             status: RwLock::new(status),
             config: RwLock::new(config),
             data_dir,
+            active_id,
+            active_host_port,
+            active_discovery_port,
+            active_relay_url,
+            active_relay_secret,
             events,
             ui_connected: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
@@ -68,6 +83,61 @@ impl UiHub {
         });
         log::write("host password updated");
         Ok(config)
+    }
+
+    /// Validates and persists the full host configuration from Settings.
+    /// Password, display, and input changes are picked up by new sessions.
+    /// Port, ID, and relay changes need a service restart to rebind/re-register.
+    pub fn apply_config(&self, mut config: UiConfig) -> Result<(UiConfig, bool), String> {
+        config.id = rdesk_core::util::normalize_id(&config.id)
+            .ok_or_else(|| "The device ID must be 9 digits and cannot start with 0.".to_string())?;
+        if config.password.len() < 6 || config.password.len() > 64 {
+            return Err("Password must be between 6 and 64 characters.".to_string());
+        }
+        if config.host_port < 1024 {
+            return Err("Host port must be at least 1024.".to_string());
+        }
+        if config.discovery_port < 1024 {
+            return Err("Discovery port must be at least 1024.".to_string());
+        }
+        if config.monitor_index > 32 {
+            return Err("The selected display is not valid.".to_string());
+        }
+        config.relay_url = if config.relay_url.trim().is_empty() {
+            String::new()
+        } else {
+            rdesk_core::relay::normalize_base(&config.relay_url)?
+        };
+        if !config.relay_url.is_empty() && config.relay_secret.trim().len() < 16 {
+            return Err("The relay secret must be at least 16 characters.".to_string());
+        }
+
+        config::save(&self.data_dir, &config)?;
+
+        let restart_required = config.id != self.active_id
+            || config.host_port != self.active_host_port
+            || config.discovery_port != self.active_discovery_port
+            || config.relay_url != self.active_relay_url
+            || config.relay_secret != self.active_relay_secret;
+
+        {
+            let mut guard = self.config.write().expect("ui config lock poisoned");
+            *guard = config.clone();
+        }
+        self.update(|status| {
+            status.monitor = config.monitor_index;
+            status.allow_input = config.allow_input;
+        });
+        match self.events.send(UiEvent::Config {
+            config: config.clone(),
+        }) {
+            Ok(_) => {}
+            Err(_) => {}
+        }
+        log::write(format!(
+            "host config saved (restart required: {restart_required})"
+        ));
+        Ok((config, restart_required))
     }
 
     pub fn update(&self, update: impl FnOnce(&mut ServiceStatus)) {
@@ -204,7 +274,7 @@ pub async fn serve(
         let mut events = hub.subscribe();
         let result = tokio::select! {
             _ = cancel.cancelled() => Ok(()),
-            result = handle_client(read, write, hub.clone(), &mut events, status) => result,
+            result = handle_client(read, write, hub.clone(), &mut events, status, cancel.clone()) => result,
         };
         hub.set_ui_connected(false);
         hub.deny_all();
@@ -221,6 +291,7 @@ async fn handle_client<R, W>(
     hub: Arc<UiHub>,
     events: &mut broadcast::Receiver<UiEvent>,
     status: ServiceStatus,
+    cancel: CancellationToken,
 ) -> Result<(), String>
 where
     R: AsyncRead + Unpin,
@@ -251,6 +322,43 @@ where
                     }
                     Ok(UiRequest::GetConfig) => {
                         write_event(&mut write, &UiEvent::Config { config: hub.config() }).await?;
+                    }
+                    Ok(UiRequest::SetConfig {
+                        request_id,
+                        config,
+                    }) => match hub.apply_config(config) {
+                        Ok((config, restart_required)) => {
+                            write_event(
+                                &mut write,
+                                &UiEvent::ConfigSaved {
+                                    request_id,
+                                    config,
+                                    restart_required,
+                                },
+                            )
+                            .await?;
+                        }
+                        Err(message) => {
+                            write_event(&mut write, &UiEvent::RequestError { request_id, message })
+                                .await?;
+                        }
+                    },
+                    Ok(UiRequest::RestartService { request_id }) => {
+                        match crate::restart::spawn() {
+                            Ok(()) => {
+                                write_event(&mut write, &UiEvent::Restarting { request_id })
+                                    .await?;
+                                cancel.cancel();
+                                return Ok(());
+                            }
+                            Err(message) => {
+                                write_event(
+                                    &mut write,
+                                    &UiEvent::RequestError { request_id, message },
+                                )
+                                .await?;
+                            }
+                        }
                     }
                     Ok(UiRequest::SetPassword {
                         request_id,

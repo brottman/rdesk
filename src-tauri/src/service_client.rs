@@ -21,9 +21,12 @@ pub struct ServiceClient {
     config: Arc<Mutex<Option<UiConfig>>>,
     connected: Arc<AtomicBool>,
     ready: Arc<Notify>,
-    password_seq: AtomicU64,
+    request_seq: AtomicU64,
     pending_passwords:
         Mutex<HashMap<String, oneshot::Sender<Result<UiConfig, String>>>>,
+    pending_config:
+        Mutex<HashMap<String, oneshot::Sender<Result<(UiConfig, bool), String>>>>,
+    pending_restart: Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>,
 }
 
 impl ServiceClient {
@@ -35,8 +38,10 @@ impl ServiceClient {
             config: Arc::new(Mutex::new(None)),
             connected: Arc::new(AtomicBool::new(false)),
             ready: Arc::new(Notify::new()),
-            password_seq: AtomicU64::new(0),
+            request_seq: AtomicU64::new(0),
             pending_passwords: Mutex::new(HashMap::new()),
+            pending_config: Mutex::new(HashMap::new()),
+            pending_restart: Mutex::new(HashMap::new()),
         });
         let task_client = client.clone();
         tauri::async_runtime::spawn(async move {
@@ -99,7 +104,7 @@ impl ServiceClient {
         let request_id = format!(
             "{}-{}",
             std::process::id(),
-            self.password_seq.fetch_add(1, Ordering::Relaxed)
+            self.request_seq.fetch_add(1, Ordering::Relaxed)
         );
         let (sender, receiver) = oneshot::channel();
         self.pending_passwords
@@ -132,6 +137,87 @@ impl ServiceClient {
             }
         }
     }
+
+    /// Saves the full host configuration in the service. Returns the accepted
+    /// config and whether a service restart is required to apply it.
+    pub async fn set_config(&self, config: UiConfig) -> Result<(UiConfig, bool), String> {
+        if !self.connected() {
+            return Err("The rDesk Windows service is not connected.".to_string());
+        }
+        let request_id = format!(
+            "{}-{}",
+            std::process::id(),
+            self.request_seq.fetch_add(1, Ordering::Relaxed)
+        );
+        let (sender, receiver) = oneshot::channel();
+        self.pending_config
+            .lock()
+            .map_err(|_| "The service request state is unavailable.".to_string())?
+            .insert(request_id.clone(), sender);
+        if self
+            .tx
+            .send(UiRequest::SetConfig {
+                request_id: request_id.clone(),
+                config,
+            })
+            .is_err()
+        {
+            if let Ok(mut pending) = self.pending_config.lock() {
+                pending.remove(&request_id);
+            }
+            return Err("The rDesk Windows service is not connected.".to_string());
+        }
+        match tokio::time::timeout(Duration::from_secs(8), receiver).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("The service closed the settings request.".to_string()),
+            Err(_) => {
+                if let Ok(mut pending) = self.pending_config.lock() {
+                    pending.remove(&request_id);
+                }
+                Err("Timed out waiting for the service to save settings.".to_string())
+            }
+        }
+    }
+
+    /// Asks the service to restart itself. The service acknowledges, then the
+    /// pipe closes while a detached helper stops/starts the service.
+    pub async fn restart(&self) -> Result<(), String> {
+        if !self.connected() {
+            return Err("The rDesk Windows service is not connected.".to_string());
+        }
+        let request_id = format!(
+            "{}-{}",
+            std::process::id(),
+            self.request_seq.fetch_add(1, Ordering::Relaxed)
+        );
+        let (sender, receiver) = oneshot::channel();
+        self.pending_restart
+            .lock()
+            .map_err(|_| "The service request state is unavailable.".to_string())?
+            .insert(request_id.clone(), sender);
+        if self
+            .tx
+            .send(UiRequest::RestartService {
+                request_id: request_id.clone(),
+            })
+            .is_err()
+        {
+            if let Ok(mut pending) = self.pending_restart.lock() {
+                pending.remove(&request_id);
+            }
+            return Err("The rDesk Windows service is not connected.".to_string());
+        }
+        match tokio::time::timeout(Duration::from_secs(10), receiver).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("The service closed the restart request.".to_string()),
+            Err(_) => {
+                if let Ok(mut pending) = self.pending_restart.lock() {
+                    pending.remove(&request_id);
+                }
+                Err("Timed out waiting for the service to restart.".to_string())
+            }
+        }
+    }
 }
 
 async fn run(
@@ -139,13 +225,15 @@ async fn run(
     client: Arc<ServiceClient>,
     mut rx: mpsc::UnboundedReceiver<UiRequest>,
 ) {
+    let mut had_connection = false;
     loop {
-        let Some(pipe) = connect().await else {
+        let Some(pipe) = connect(had_connection).await else {
             // No service installed or it was stopped; let boot proceed in
             // portable mode.
             client.ready.notify_waiters();
             return;
         };
+        had_connection = true;
 
         client.connected.store(true, Ordering::Relaxed);
         client.ready.notify_waiters();
@@ -191,6 +279,20 @@ async fn run(
                 ));
             }
         }
+        if let Ok(mut pending) = client.pending_config.lock() {
+            for (_, sender) in pending.drain() {
+                let _ = sender.send(Err(
+                    "The rDesk Windows service disconnected.".to_string()
+                ));
+            }
+        }
+        if let Ok(mut pending) = client.pending_restart.lock() {
+            for (_, sender) in pending.drain() {
+                let _ = sender.send(Err(
+                    "The rDesk Windows service disconnected.".to_string()
+                ));
+            }
+        }
         let _ = app.emit(
             "host-error",
             "The rDesk Windows service disconnected. Reconnecting…".to_string(),
@@ -198,10 +300,13 @@ async fn run(
     }
 }
 
-/// Opens the UI pipe. While the service is running this keeps retrying, so an
-/// update that restarts the service reconnects and the UI picks up service mode.
-async fn connect() -> Option<tokio::net::windows::named_pipe::NamedPipeClient> {
+/// Opens the UI pipe. The first attempt gives up quickly when no service is
+/// running, so portable mode boots fast. After a disconnect we keep trying for
+/// 30 seconds because a service restart or an update needs a moment.
+async fn connect(after_disconnect: bool) -> Option<tokio::net::windows::named_pipe::NamedPipeClient> {
     let mut failures = 0u32;
+    let deadline = after_disconnect
+        .then(|| tokio::time::Instant::now() + Duration::from_secs(30));
     loop {
         match ClientOptions::new().open(UI_PIPE) {
             Ok(pipe) => return Some(pipe),
@@ -209,6 +314,13 @@ async fn connect() -> Option<tokio::net::windows::named_pipe::NamedPipeClient> {
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
             Err(_) => {
+                if let Some(deadline) = deadline {
+                    if tokio::time::Instant::now() < deadline {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        continue;
+                    }
+                    return None;
+                }
                 failures += 1;
                 if failures >= 3 {
                     return None;
@@ -234,6 +346,28 @@ fn handle_event(app: &AppHandle, client: &ServiceClient, event: UiEvent) {
             }
             client.ready.notify_waiters();
         }
+        UiEvent::ConfigSaved {
+            request_id,
+            config,
+            restart_required,
+        } => {
+            if let Ok(mut slot) = client.config.lock() {
+                *slot = Some(config.clone());
+            }
+            client.ready.notify_waiters();
+            if let Ok(mut pending) = client.pending_config.lock() {
+                if let Some(sender) = pending.remove(&request_id) {
+                    let _ = sender.send(Ok((config, restart_required)));
+                }
+            }
+        }
+        UiEvent::Restarting { request_id } => {
+            if let Ok(mut pending) = client.pending_restart.lock() {
+                if let Some(sender) = pending.remove(&request_id) {
+                    let _ = sender.send(Ok(()));
+                }
+            }
+        }
         UiEvent::PasswordSet { request_id, config } => {
             if let Ok(mut slot) = client.config.lock() {
                 *slot = Some(config.clone());
@@ -246,9 +380,26 @@ fn handle_event(app: &AppHandle, client: &ServiceClient, event: UiEvent) {
             }
         }
         UiEvent::RequestError { request_id, message } => {
-            if let Ok(mut pending) = client.pending_passwords.lock() {
+            let mut resolved = false;
+            if let Ok(mut pending) = client.pending_config.lock() {
                 if let Some(sender) = pending.remove(&request_id) {
-                    let _ = sender.send(Err(message));
+                    let _ = sender.send(Err(message.clone()));
+                    resolved = true;
+                }
+            }
+            if !resolved {
+                if let Ok(mut pending) = client.pending_passwords.lock() {
+                    if let Some(sender) = pending.remove(&request_id) {
+                        let _ = sender.send(Err(message.clone()));
+                        resolved = true;
+                    }
+                }
+            }
+            if !resolved {
+                if let Ok(mut pending) = client.pending_restart.lock() {
+                    if let Some(sender) = pending.remove(&request_id) {
+                        let _ = sender.send(Err(message));
+                    }
                 }
             }
         }

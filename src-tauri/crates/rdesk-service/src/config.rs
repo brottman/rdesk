@@ -13,6 +13,7 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 
 use crate::log;
+use rdesk_core::ipc::UiConfig;
 use rdesk_core::util;
 
 const CONFIG_FILE: &str = "config.json";
@@ -155,6 +156,22 @@ pub fn set_password(data_dir: &Path, password: &str) -> Result<(), String> {
     let path = data_dir.join(CONFIG_FILE);
     let mut stored = read_stored(&path)?;
     stored.password_dpapi = protect(password)?;
+    write_stored(data_dir, &stored)
+}
+
+/// Persists the full host configuration sent by the settings UI. The service
+/// decides separately whether the changed fields need a restart.
+pub fn save(data_dir: &Path, config: &UiConfig) -> Result<(), String> {
+    let path = data_dir.join(CONFIG_FILE);
+    let mut stored = read_stored(&path)?;
+    stored.id = config.id.clone();
+    stored.password_dpapi = protect(&config.password)?;
+    stored.host_port = config.host_port;
+    stored.discovery_port = config.discovery_port;
+    stored.monitor_index = config.monitor_index;
+    stored.allow_input = config.allow_input;
+    stored.relay_url = config.relay_url.clone();
+    stored.relay_secret_dpapi = protect(&config.relay_secret)?;
     write_stored(data_dir, &stored)
 }
 

@@ -33,6 +33,7 @@ import {
   type Monitor as MonitorInfo,
   type PresetId,
   type SavedDevice,
+  type SaveConfigResult,
   type UpdateCheck,
 } from "../lib/types";
 import type { ToastKind } from "../components/Toast";
@@ -52,7 +53,8 @@ interface SettingsPageProps {
   local: LocalInfo | null;
   monitors: MonitorInfo[];
   serviceMode: boolean;
-  onSave: (config: AppConfig) => Promise<boolean>;
+  onSave: (config: AppConfig) => Promise<SaveConfigResult | null>;
+  onRestartService: () => Promise<boolean>;
   onRegeneratePassword: () => Promise<boolean>;
   onRegenerateId: () => Promise<boolean>;
   savedDevices: SavedDevice[];
@@ -67,6 +69,7 @@ export function SettingsPage({
   monitors,
   serviceMode,
   onSave,
+  onRestartService,
   onRegeneratePassword,
   onRegenerateId,
   savedDevices,
@@ -87,6 +90,8 @@ export function SettingsPage({
   );
   const dirty = JSON.stringify(draft) !== JSON.stringify(config);
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
+  const [restartRequired, setRestartRequired] = useState(false);
+  const [confirmRestart, setConfirmRestart] = useState(false);
 
   async function runUpdateCheck() {
     setUpdateState({ status: "checking" });
@@ -222,10 +227,19 @@ export function SettingsPage({
     setSaving(true);
     setError(null);
     try {
-      await onSave(draft);
+      const result = await onSave(draft);
+      if (!result) return;
+      setDraft(result.config);
+      setRestartRequired(result.restartRequired);
+      if (result.restartRequired) setConfirmRestart(true);
     } finally {
       setSaving(false);
     }
+  }
+
+  async function restartNow() {
+    const ok = await onRestartService();
+    if (ok) setRestartRequired(false);
   }
 
   const relayStatus = (() => {
@@ -276,7 +290,7 @@ export function SettingsPage({
         </button>
       </header>
 
-      {running && (
+      {running && !serviceMode && (
         <div className="info-banner">
           <LockKeyhole size={16} />
           <span>
@@ -290,10 +304,27 @@ export function SettingsPage({
         <div className="info-banner">
           <Server size={16} />
           <span>
-            Host identity, network, and input policy are managed by the rDesk Windows
-            service. The host password, viewer default, and saved passwords can still be
-            changed here.
+            Host settings are saved by the rDesk Windows service. Password, display, and
+            input changes apply to new sessions; port, display, or relay changes need a
+            service restart, and the app will ask before restarting it.
           </span>
+        </div>
+      )}
+
+      {restartRequired && (
+        <div className="info-banner">
+          <RefreshCw size={16} />
+          <span>
+            Settings saved. Restart the rDesk Windows service to apply the new port,
+            display, or relay settings.
+          </span>
+          <button
+            className="button primary small"
+            style={{ marginLeft: "auto" }}
+            onClick={() => void restartNow()}
+          >
+            Restart service
+          </button>
         </div>
       )}
 
@@ -373,17 +404,11 @@ export function SettingsPage({
               <strong>Allow remote input</strong>
               <span>When off, viewers can watch but cannot move the mouse or type.</span>
             </div>
-            {serviceMode ? (
-              <span className="saved-pill">
-                {config.allowInput ? "Full control" : "View only"}
-              </span>
-            ) : (
-              <Switch
-                checked={draft.allowInput}
-                label="Allow remote input"
-                onChange={(value) => update("allowInput", value)}
-              />
-            )}
+            <Switch
+              checked={draft.allowInput}
+              label="Allow remote input"
+              onChange={(value) => update("allowInput", value)}
+            />
           </div>
 
           <div className="security-note">
@@ -420,8 +445,9 @@ export function SettingsPage({
               min={1024}
               max={65535}
               value={draft.hostPort}
-              disabled={running}
+              disabled={running && !serviceMode}
               onChange={(event) => update("hostPort", Number(event.target.value))}
+              aria-label="Host port"
             />
           </div>
 
@@ -436,8 +462,9 @@ export function SettingsPage({
               min={1024}
               max={65535}
               value={draft.discoveryPort}
-              disabled={running}
+              disabled={running && !serviceMode}
               onChange={(event) => update("discoveryPort", Number(event.target.value))}
+              aria-label="Discovery port"
             />
           </div>
 
@@ -455,7 +482,7 @@ export function SettingsPage({
                 <input
                   type="text"
                   value={draft.relayUrl}
-                  disabled={running}
+                  disabled={running && !serviceMode}
                   onChange={(event) => update("relayUrl", event.target.value)}
                   placeholder="wss://relay.example.com"
                   aria-label="Relay server"
@@ -501,7 +528,7 @@ export function SettingsPage({
                 <input
                   type={showRelaySecret ? "text" : "password"}
                   value={draft.relaySecret}
-                  disabled={running}
+                  disabled={running && !serviceMode}
                   onChange={(event) => update("relaySecret", event.target.value)}
                   placeholder="Paste the relay's RELAY_SECRET"
                   aria-label="Relay secret"
@@ -593,7 +620,7 @@ export function SettingsPage({
             <select
               className="select-input"
               value={draft.monitorIndex}
-              disabled={running}
+              disabled={running && !serviceMode}
               onChange={(event) => update("monitorIndex", Number(event.target.value))}
             >
               {monitors.length === 0 && <option value={0}>Primary display</option>}
@@ -819,6 +846,18 @@ export function SettingsPage({
           Save changes
         </button>
       </footer>
+
+      <ConfirmDialog
+        open={confirmRestart}
+        title="Restart the Windows service?"
+        description="The saved port, display, or relay changes take effect after the rDesk Windows service restarts. Active remote sessions will disconnect and can reconnect automatically."
+        confirmLabel="Restart service"
+        onCancel={() => setConfirmRestart(false)}
+        onConfirm={async () => {
+          setConfirmRestart(false);
+          await restartNow();
+        }}
+      />
 
       <ConfirmDialog
         open={confirmPassword}

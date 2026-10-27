@@ -52,8 +52,21 @@ pub struct UiConfig {
 pub enum UiRequest {
     Status,
     GetConfig,
-    SetPassword { request_id: String, password: String },
-    RespondApproval { request_id: String, accepted: bool },
+    SetConfig {
+        request_id: String,
+        config: UiConfig,
+    },
+    SetPassword {
+        request_id: String,
+        password: String,
+    },
+    RestartService {
+        request_id: String,
+    },
+    RespondApproval {
+        request_id: String,
+        accepted: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +74,12 @@ pub enum UiRequest {
 pub enum UiEvent {
     Status { status: ServiceStatus },
     Config { config: UiConfig },
+    ConfigSaved {
+        request_id: String,
+        config: UiConfig,
+        restart_required: bool,
+    },
+    Restarting { request_id: String },
     PasswordSet { request_id: String, config: UiConfig },
     RequestError { request_id: String, message: String },
     ApprovalRequest {
