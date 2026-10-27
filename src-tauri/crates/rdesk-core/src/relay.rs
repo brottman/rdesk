@@ -47,6 +47,19 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 const RELAY_BUFFER: usize = 64 * 1024;
 const RECONNECT_MAX: u64 = 30;
+/// How often the host pings the relay while its registration is idle. This both
+/// keeps NAT/firewall mappings alive and gives us a liveness signal.
+#[cfg(not(test))]
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(200);
+/// Reconnect when the relay has not sent anything (including a pong) for this
+/// long. Without this, a half-open socket after a sleep/network change would
+/// leave the host silently unregistered until the service was restarted.
+#[cfg(not(test))]
+const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(75);
+#[cfg(test)]
+const KEEPALIVE_TIMEOUT: Duration = Duration::from_millis(800);
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -269,6 +282,10 @@ async fn host_connection(
     events.online(true);
 
     let (mut sink, mut stream) = ws.split();
+    let mut keepalive = tokio::time::interval(KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    let mut last_seen = tokio::time::Instant::now();
 
     loop {
         tokio::select! {
@@ -276,7 +293,24 @@ async fn host_connection(
                 let _ = sink.close().await;
                 return Ok(());
             }
+            _ = keepalive.tick() => {
+                if last_seen.elapsed() >= KEEPALIVE_TIMEOUT {
+                    return Err(format!(
+                        "The relay stopped responding for {} seconds",
+                        KEEPALIVE_TIMEOUT.as_secs()
+                    ));
+                }
+                let sent = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    sink.send(Message::Ping(Vec::new().into())),
+                )
+                .await;
+                if !matches!(sent, Ok(Ok(()))) {
+                    return Err("The relay connection closed".to_string());
+                }
+            }
             message = stream.next() => {
+                last_seen = tokio::time::Instant::now();
                 match message {
                     Some(Ok(Message::Text(text))) => match parse_control(&text) {
                         Control::Session { token } => {
@@ -431,6 +465,74 @@ fn spawn_bridge(ws: Ws) -> RelayStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::accept_async;
+
+    #[derive(Default)]
+    struct TestEvents {
+        registrations: AtomicUsize,
+    }
+
+    impl RelayHostEvents for TestEvents {
+        fn online(&self, online: bool) {
+            if online {
+                self.registrations.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn log(&self, _message: String) {}
+        fn error(&self, _message: String) {}
+    }
+
+    #[tokio::test]
+    async fn host_reconnects_when_the_relay_goes_silent() {
+        // A relay that registers the host and then stops answering: the socket
+        // stays open, but nothing is read or sent. That is what a half-open
+        // connection after a sleep or NAT timeout looks like.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut ws = accept_async(stream).await.unwrap();
+                    let ready = r#"{"t":"ready"}"#;
+                    if ws.send(Message::text(ready)).await.is_ok() {
+                        std::future::pending::<()>().await;
+                    }
+                });
+            }
+        });
+
+        let cfg = RelayConfig {
+            url: format!("ws://{address}"),
+            secret: String::new(),
+        };
+        let (sessions, _session_rx) = mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let events = Arc::new(TestEvents::default());
+
+        let handle = tokio::spawn(host_loop(
+            cfg,
+            "123456789".to_string(),
+            sessions,
+            cancel.clone(),
+            events.clone(),
+        ));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while events.registrations.load(Ordering::SeqCst) < 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the host did not re-register after the relay went silent"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        cancel.cancel();
+        let _ = handle.await;
+    }
 
     #[test]
     fn relay_urls_are_normalized() {

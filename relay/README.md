@@ -174,6 +174,9 @@ matching the app's single-session limit.
   start/end events, but never frame content.
 - **Restarting the relay** drops all sessions; hosts reconnect automatically within
   30 seconds.
+- **Idle hosts stay registered.** The host pings the relay every 20 seconds and
+  reconnects if the relay is silent for 75 seconds, so a laptop waking from sleep
+  or a NAT mapping timing out does not leave the device silently offline.
 - The relay has no persistence and no database. State is in memory.
 
 ## Tests
