@@ -30,8 +30,18 @@ import {
   type ViewerClosed,
 } from "./lib/types";
 
+interface ReconnectTarget {
+  target: string;
+  address: string;
+  mode: AuthMode;
+  password: string;
+  preset: PresetId;
+}
+
 interface SessionTab {
   info: ConnectInfo;
+  reconnect?: ReconnectTarget;
+  reconnecting?: boolean;
 }
 
 export default function App() {
@@ -56,6 +66,9 @@ export default function App() {
   const autoStartTried = useRef(false);
   const activeViewerIdRef = useRef<number | null>(null);
   activeViewerIdRef.current = activeViewerId;
+  const sessionsRef = useRef<SessionTab[]>([]);
+  sessionsRef.current = sessions;
+  const reconnectTokens = useRef(new Map<number, { cancelled: boolean }>());
 
   const notify = useCallback((message: string, kind: ToastKind = "info") => {
     const id = ++toastSeq.current;
@@ -74,6 +87,73 @@ export default function App() {
       setPage("home");
     }
   }, []);
+
+  // A host update (or a brief network outage) ends the viewer stream. Keep the
+  // tab and retry with the same credentials for about two minutes instead of
+  // dropping the session immediately.
+  const reconnectSession = useCallback(
+    async (session: SessionTab) => {
+      const oldViewerId = session.info.viewerId;
+      const reconnect = session.reconnect;
+      if (!reconnect || session.reconnecting) return;
+
+      const token = { cancelled: false };
+      reconnectTokens.current.set(oldViewerId, token);
+      setSessions((current) =>
+        current.map((item) =>
+          item.info.viewerId === oldViewerId ? { ...item, reconnecting: true } : item,
+        ),
+      );
+      notify(
+        `Connection lost — reconnecting to ${
+          session.info.hostname || reconnect.target
+        }…`,
+        "info",
+      );
+
+      const delays = [1000, 2000, 3000, 5000, 8000, 13000, 21000, 30000, 30000];
+      for (const delay of delays) {
+        await new Promise((resolve) => window.setTimeout(resolve, delay));
+        if (token.cancelled) return;
+        try {
+          const next = await api.connectPeer(
+            reconnect.target,
+            reconnect.address,
+            reconnect.mode,
+            reconnect.password,
+            reconnect.preset,
+          );
+          if (token.cancelled) {
+            void api.disconnectPeer(next.viewerId).catch(() => undefined);
+            return;
+          }
+          reconnectTokens.current.delete(oldViewerId);
+          setSessions((current) =>
+            current.map((item) =>
+              item.info.viewerId === oldViewerId
+                ? { info: next, reconnect, reconnecting: false }
+                : item,
+            ),
+          );
+          setActiveViewerId((current) =>
+            current === oldViewerId ? next.viewerId : current,
+          );
+          notify(`Reconnected to ${next.hostname}`, "success");
+          return;
+        } catch {
+          // The host may still be restarting; keep trying.
+        }
+      }
+
+      reconnectTokens.current.delete(oldViewerId);
+      dropSession(oldViewerId);
+      notify(
+        `Could not reconnect to ${session.info.hostname || reconnect.target}.`,
+        "error",
+      );
+    },
+    [dropSession, notify],
+  );
 
   useEffect(() => {
     let disposed = false;
@@ -100,7 +180,14 @@ export default function App() {
     });
     register<string>("host-error", (message) => notify(message, "error"));
     register<ViewerClosed>("viewer-closed", (payload) => {
-      dropSession(payload.viewerId);
+      const session = sessionsRef.current.find(
+        (item) => item.info.viewerId === payload.viewerId,
+      );
+      if (!session?.reconnect || payload.reason === "Disconnected") {
+        dropSession(payload.viewerId);
+        return;
+      }
+      void reconnectSession(session);
     });
     register<ApprovalWaiting>("approval-waiting", (payload) => {
       setApprovalWaiting(payload);
@@ -137,7 +224,7 @@ export default function App() {
       disposed = true;
       cleanups.forEach((cleanup) => cleanup());
     };
-  }, [dropSession, notify]);
+  }, [dropSession, notify, reconnectSession]);
 
   useEffect(() => {
     let disposed = false;
@@ -271,9 +358,16 @@ export default function App() {
         );
         addRecent(target, info.hostname || target, info.hostId);
         setApprovalWaiting(null);
+        const reconnect: ReconnectTarget = {
+          target,
+          address,
+          mode,
+          password,
+          preset,
+        };
         setSessions((current) => [
           ...current.filter((session) => session.info.viewerId !== info.viewerId),
-          { info },
+          { info, reconnect },
         ]);
         setActiveViewerId(info.viewerId);
         notify(`Connected to ${info.hostname}`, "success");
@@ -307,6 +401,22 @@ export default function App() {
       }
     },
     [incomingRequest, notify],
+  );
+
+  const rememberSessionPassword = useCallback(
+    (viewerId: number, password: string) => {
+      setSessions((current) =>
+        current.map((session) =>
+          session.info.viewerId === viewerId && session.reconnect
+            ? {
+                ...session,
+                reconnect: { ...session.reconnect, password },
+              }
+            : session,
+        ),
+      );
+    },
+    [],
   );
 
   const loadSavedPassword = useCallback(async (hostId: string) => {
@@ -350,6 +460,11 @@ export default function App() {
 
   const closeSession = useCallback(
     (viewerId: number) => {
+      const token = reconnectTokens.current.get(viewerId);
+      if (token) {
+        token.cancelled = true;
+        reconnectTokens.current.delete(viewerId);
+      }
       void api.disconnectPeer(viewerId).catch(() => undefined);
       dropSession(viewerId);
     },
@@ -487,7 +602,7 @@ export default function App() {
         peer={status.peer}
         relay={status.relay}
         relayConfigured={!!config.relayUrl}
-        version={local?.version || "0.1.16"}
+        version={local?.version || "0.1.17"}
         onNavigate={(next) => {
           setActiveViewerId(null);
           setPage(next);
@@ -531,6 +646,7 @@ export default function App() {
                 savedDevices={savedDevices}
                 onLoadSavedPassword={loadSavedPassword}
                 onSavePassword={saveDevicePassword}
+                onRememberSessionPassword={rememberSessionPassword}
                 onChangePassword={changePassword}
                 onRegeneratePassword={regeneratePassword}
                 onOpenSettings={() => setPage("settings")}
@@ -562,6 +678,7 @@ export default function App() {
                 <ViewerPage
                   session={session.info}
                   active={isActive}
+                  reconnecting={session.reconnecting}
                   onClose={() => closeSession(session.info.viewerId)}
                 />
               </div>

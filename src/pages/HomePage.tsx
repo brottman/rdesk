@@ -69,6 +69,7 @@ interface HomePageProps {
     target: string,
     password: string,
   ) => Promise<boolean>;
+  onRememberSessionPassword: (viewerId: number, password: string) => void;
   onChangePassword: (password: string) => Promise<boolean>;
   onRegeneratePassword: () => Promise<boolean>;
   onOpenSettings: () => void;
@@ -92,6 +93,7 @@ export function HomePage({
   savedDevices,
   onLoadSavedPassword,
   onSavePassword,
+  onRememberSessionPassword,
   onChangePassword,
   onRegeneratePassword,
   onOpenSettings,
@@ -347,13 +349,16 @@ export function HomePage({
         // The pending connect request resolves when the host accepts. Only
         // then is the password known to be correct and worth saving.
         const info = pending ? await pending : null;
-        if (info && rememberRef.current) {
-          await onSavePassword(
-            info.hostId || contact.inputTarget,
-            info.hostname || contact.hostname || contact.inputTarget,
-            contact.inputTarget,
-            password,
-          );
+        if (info) {
+          onRememberSessionPassword(info.viewerId, password);
+          if (rememberRef.current) {
+            await onSavePassword(
+              info.hostId || contact.inputTarget,
+              info.hostname || contact.hostname || contact.inputTarget,
+              contact.inputTarget,
+              password,
+            );
+          }
         }
       } catch (error) {
         setFormError(errorText(error));

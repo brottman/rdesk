@@ -42,10 +42,12 @@ export function ViewerPage({
   session,
   onClose,
   active = true,
+  reconnecting = false,
 }: {
   session: ConnectInfo;
   onClose: () => void;
   active?: boolean;
+  reconnecting?: boolean;
 }) {
   const [phase, setPhase] = useState<"connecting" | "live">("connecting");
   const [hostname, setHostname] = useState(session.hostname);
@@ -69,10 +71,7 @@ export function ViewerPage({
   const aliveRef = useRef(true);
   const activeRef = useRef(active);
   activeRef.current = active;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const endedRef = useRef(false);
-  const closingRef = useRef(false);
   const frameReadyRef = useRef(false);
   const pendingFrameRef = useRef<Blob | null>(null);
   const decodingRef = useRef(false);
@@ -90,7 +89,8 @@ export function ViewerPage({
   });
   const canvasLayoutRef = useRef({ stageWidth: 0, stageHeight: 0, width: 0, height: 0 });
 
-  const inputAllowed = phase === "live" && !ended && stats.inputEnabled;
+  const inputAllowed =
+    phase === "live" && !ended && !reconnecting && stats.inputEnabled;
   inputAllowedRef.current = inputAllowed;
 
   const phaseRef = useRef(phase);
@@ -344,11 +344,9 @@ export function ViewerPage({
   }, [enqueueFrame, releaseRemoteInput, session.wsUrl]);
 
   useEffect(() => {
-    if (!ended || closingRef.current) return;
-    closingRef.current = true;
+    if (!ended) return;
     releaseRemoteInput();
     wsRef.current?.close();
-    onCloseRef.current();
   }, [ended, releaseRemoteInput]);
 
   // Re-negotiate the remote resolution when the window, tab strip or
@@ -722,7 +720,7 @@ export function ViewerPage({
         </div>
       </footer>
 
-      {phase === "connecting" && !ended && (
+      {phase === "connecting" && !ended && !reconnecting && (
         <div className="viewer-overlay">
           <div className="connecting-card">
             <div className="connecting-icon">
@@ -738,6 +736,28 @@ export function ViewerPage({
               Access granted
               <span className="dot-sep">·</span>
               AES-256-GCM
+            </div>
+            <button className="button secondary" onClick={closeViewer}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {reconnecting && (
+        <div className="viewer-overlay">
+          <div className="connecting-card">
+            <div className="connecting-icon">
+              <Loader2 size={26} className="spin" />
+            </div>
+            <h2>Connection lost</h2>
+            <p>
+              Reconnecting to <strong>{hostname}</strong> after the remote
+              service restart…
+            </p>
+            <div className="connecting-detail">
+              <span className="status-dot offline" />
+              Retrying with the same credentials
             </div>
             <button className="button secondary" onClick={closeViewer}>
               Cancel
