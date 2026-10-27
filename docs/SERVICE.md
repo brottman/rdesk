@@ -68,6 +68,11 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   rejects non-console sessions, and the app retries the pipe after an update
   restart and re-reads service state; verified that the relaunched app
   reconnects and streams status/stats.
+- The app can change the host password in service mode. Settings and the home
+  password editor send `SetPassword`; the service persists it with machine
+  DPAPI and new sessions use it. Verified end to end by changing the password
+  from the Settings UI, confirming the old password no longer authenticates,
+  and confirming the new one streams frames; the original was then restored.
 - M4b remaining: Authenticode signing for app/service/agent/installer and
   signature verification before running a downloaded update; UAC secure-desktop
   and `SendSAS` validation.
@@ -283,9 +288,13 @@ Two named pipes, both owned by the service.
 - Server: service. Client: the interactive `rDesk.exe`.
 - DACL: SYSTEM, Administrators, and `NT AUTHORITY\INTERACTIVE`; the service still
   checks that the client is in the console session and records its user SID.
-- JSON lines both ways. Requests: `status`, `start`, `stop`, `set_password`,
-  `regenerate_id`, `respond_approval`, `check_update`, `install_update`.
-  Events: `status`, `host_error`, `approval_request`, `approval_closed`.
+- JSON lines both ways. Requests: `status`, `get_config`, `set_password`,
+  `respond_approval`. Events: `status`, `config`, `password_set`,
+  `request_error`, `approval_request`, `approval_closed`, `error`.
+- `set_password` validates the length, re-encrypts the value with machine DPAPI,
+  writes `ProgramData\rDesk\config.json`, updates the shared config, and
+  acknowledges with `password_set`. New agent sessions read the password from
+  that shared config, so no service restart is needed.
 - If no UI client is connected, password-authenticated sessions still work.
   Approval-mode sessions are denied after the normal prompt timeout and the event
   is logged. This matches the chosen "password-first, UI prompt when open" policy.

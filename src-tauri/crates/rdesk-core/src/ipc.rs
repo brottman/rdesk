@@ -52,6 +52,7 @@ pub struct UiConfig {
 pub enum UiRequest {
     Status,
     GetConfig,
+    SetPassword { request_id: String, password: String },
     RespondApproval { request_id: String, accepted: bool },
 }
 
@@ -60,6 +61,8 @@ pub enum UiRequest {
 pub enum UiEvent {
     Status { status: ServiceStatus },
     Config { config: UiConfig },
+    PasswordSet { request_id: String, config: UiConfig },
+    RequestError { request_id: String, message: String },
     ApprovalRequest {
         request_id: String,
         peer: String,

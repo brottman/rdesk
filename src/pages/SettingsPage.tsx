@@ -280,8 +280,8 @@ export function SettingsPage({
         <div className="info-banner">
           <LockKeyhole size={16} />
           <span>
-            Remote control is running. Password, ports, and display selection are locked
-            until you stop hosting.
+            Remote control is running. Ports, display selection, and input policy are
+            locked until you stop hosting.
           </span>
         </div>
       )}
@@ -290,8 +290,9 @@ export function SettingsPage({
         <div className="info-banner">
           <Server size={16} />
           <span>
-            Host identity and security are managed by the rDesk Windows service. Only the
-            viewer default and saved passwords are local.
+            Host identity, network, and input policy are managed by the rDesk Windows
+            service. The host password, viewer default, and saved passwords can still be
+            changed here.
           </span>
         </div>
       )}
@@ -346,7 +347,6 @@ export function SettingsPage({
                 <input
                   type={showPassword ? "text" : "password"}
                   value={draft.password}
-                  disabled={serviceMode}
                   onChange={(event) => update("password", event.target.value)}
                   aria-label="Device password"
                 />
@@ -361,7 +361,6 @@ export function SettingsPage({
               </div>
               <button
                 className="button secondary small"
-                disabled={serviceMode}
                 onClick={() => setConfirmPassword(true)}
               >
                 <RefreshCw size={14} /> Generate

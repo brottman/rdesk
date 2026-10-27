@@ -149,6 +149,15 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
     })
 }
 
+/// Re-encrypts and persists a new host password. New sessions pick it up from
+/// the UI hub, so no service restart is needed.
+pub fn set_password(data_dir: &Path, password: &str) -> Result<(), String> {
+    let path = data_dir.join(CONFIG_FILE);
+    let mut stored = read_stored(&path)?;
+    stored.password_dpapi = protect(password)?;
+    write_stored(data_dir, &stored)
+}
+
 fn read_stored(path: &Path) -> Result<StoredConfig, String> {
     let raw = fs::read_to_string(path).map_err(|err| format!("read: {err}"))?;
     serde_json::from_str(&raw).map_err(|err| format!("parse: {err}"))

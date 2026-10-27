@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -9,24 +10,26 @@ use tokio_util::sync::CancellationToken;
 
 use rdesk_core::ipc::{ServiceStatus, UiConfig, UiEvent, UiRequest};
 
-use crate::{log, pipe};
+use crate::{config, log, pipe};
 
 /// Shared state for the UI pipe: status, connected clients, the host config,
 /// and pending approval decisions from the agent control pipe.
 pub struct UiHub {
     status: RwLock<ServiceStatus>,
     config: RwLock<UiConfig>,
+    data_dir: PathBuf,
     events: broadcast::Sender<UiEvent>,
     ui_connected: AtomicBool,
     pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
 }
 
 impl UiHub {
-    pub fn new(status: ServiceStatus, config: UiConfig) -> Arc<Self> {
+    pub fn new(status: ServiceStatus, config: UiConfig, data_dir: PathBuf) -> Arc<Self> {
         let (events, _) = broadcast::channel(64);
         Arc::new(Self {
             status: RwLock::new(status),
             config: RwLock::new(config),
+            data_dir,
             events,
             ui_connected: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
@@ -45,6 +48,26 @@ impl UiHub {
             .read()
             .expect("ui config lock poisoned")
             .clone()
+    }
+
+    /// Persists a new host password and publishes the updated config. The
+    /// agent reads the password from this config when a session starts, so new
+    /// connections use it without restarting the service.
+    pub fn set_password(&self, password: String) -> Result<UiConfig, String> {
+        if password.len() < 6 || password.len() > 64 {
+            return Err("Password must be between 6 and 64 characters.".to_string());
+        }
+        config::set_password(&self.data_dir, &password)?;
+        let config = {
+            let mut guard = self.config.write().expect("ui config lock poisoned");
+            guard.password = password;
+            guard.clone()
+        };
+        let _ = self.events.send(UiEvent::Config {
+            config: config.clone(),
+        });
+        log::write("host password updated");
+        Ok(config)
     }
 
     pub fn update(&self, update: impl FnOnce(&mut ServiceStatus)) {
@@ -214,6 +237,19 @@ where
                     Ok(UiRequest::GetConfig) => {
                         write_event(&mut write, &UiEvent::Config { config: hub.config() }).await?;
                     }
+                    Ok(UiRequest::SetPassword {
+                        request_id,
+                        password,
+                    }) => match hub.set_password(password) {
+                        Ok(config) => {
+                            write_event(&mut write, &UiEvent::PasswordSet { request_id, config })
+                                .await?;
+                        }
+                        Err(message) => {
+                            write_event(&mut write, &UiEvent::RequestError { request_id, message })
+                                .await?;
+                        }
+                    },
                     Ok(UiRequest::RespondApproval { request_id, accepted }) => {
                         if !hub.respond(&request_id, accepted) {
                             write_event(

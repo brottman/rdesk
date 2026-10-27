@@ -573,7 +573,6 @@ export function HomePage({
                 <button
                   className="icon-button"
                   title="Change password"
-                  disabled={serviceMode}
                   onClick={() => {
                     setPasswordDraft(config.password);
                     setPasswordError(null);
@@ -585,7 +584,6 @@ export function HomePage({
                 <button
                   className="icon-button"
                   title="Generate a new password"
-                  disabled={serviceMode}
                   onClick={() => setShowRegen(true)}
                 >
                   <RefreshCw size={16} />
@@ -595,7 +593,7 @@ export function HomePage({
             {passwordError && <p className="password-error">{passwordError}</p>}
             <p className="hint">
               {serviceMode
-                ? "The host password and input policy are managed by the Windows service."
+                ? "Changing the password here updates the Windows service. Input policy is managed in Settings."
                 : running
                   ? "New connections use the current password. Active sessions stay connected."
                   : "Optional fallback for password access. The normal flow is an on-device approval."}

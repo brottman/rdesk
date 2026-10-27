@@ -122,8 +122,11 @@ pub async fn save_config(
 ) -> Result<Config, String> {
     if service.connected() {
         // Host settings live in ProgramData and are managed by the service.
-        // Keep the per-user viewer preference, which is the only field the
-        // portable config still owns in service mode.
+        // The password is the one host field the app may change here; the
+        // viewer preset stays in the per-user config.
+        if config.password.len() < 6 || config.password.len() > 64 {
+            return Err("Password must be between 6 and 64 characters.".to_string());
+        }
         let mut current = state.config();
         current.viewer_preset = if matches!(
             config.viewer_preset.as_str(),
@@ -134,6 +137,12 @@ pub async fn save_config(
             current.viewer_preset
         };
         state.save_config(&app, &current)?;
+        if service
+            .config()
+            .is_some_and(|host| host.password != config.password)
+        {
+            service.set_password(config.password).await?;
+        }
         return Ok(merged_config(&state, &service));
     }
 
@@ -392,7 +401,11 @@ pub async fn set_password(
     password: String,
 ) -> Result<Config, String> {
     if service.connected() {
-        return Err("The host password is managed by the rDesk Windows service.".to_string());
+        if password.len() < 6 || password.len() > 64 {
+            return Err("Password must be between 6 and 64 characters.".to_string());
+        }
+        service.set_password(password).await?;
+        return Ok(merged_config(&state, &service));
     }
     if password.len() < 6 || password.len() > 64 {
         return Err("Password must be between 6 and 64 characters.".to_string());
@@ -416,7 +429,9 @@ pub async fn regenerate_password(
     service: State<'_, Arc<ServiceClient>>,
 ) -> Result<Config, String> {
     if service.connected() {
-        return Err("The host password is managed by the rDesk Windows service.".to_string());
+        let password = util::generate_password();
+        service.set_password(password).await?;
+        return Ok(merged_config(&state, &service));
     }
     let mut config = state.config();
     config.password = util::generate_password();

@@ -26,7 +26,6 @@ use windows_sys::Win32::System::Threading::{
 use rdesk_core::ipc::{read_line, SessionStart};
 use rdesk_core::util;
 
-use crate::config::ServiceConfig;
 use crate::log;
 use crate::pipe;
 use crate::ui::UiHub;
@@ -37,7 +36,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// supervisor starts a fresh one. If no agent connects within the accept
 /// timeout, it tries again.
 pub async fn supervise(
-    config: Arc<ServiceConfig>,
     data_dir: PathBuf,
     mut viewers: mpsc::Receiver<(TcpStream, SocketAddr)>,
     sddl: String,
@@ -103,12 +101,13 @@ pub async fn supervise(
             status.peer = Some(addr.to_string());
         });
 
+        let current = hub.config();
         let start = SessionStart {
-            id: config.id.clone(),
-            password: config.password.clone(),
+            id: current.id,
+            password: current.password,
             hostname: util::hostname(),
-            monitor: config.monitor_index,
-            allow_input: config.allow_input,
+            monitor: current.monitor_index,
+            allow_input: current.allow_input,
             peer: addr.to_string(),
         };
         let mut line = match serde_json::to_vec(&start) {

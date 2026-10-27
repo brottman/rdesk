@@ -1,11 +1,12 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::ClientOptions;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, oneshot, Notify};
 
 use rdesk_core::ipc::{ServiceStatus, UiConfig, UiEvent, UiRequest, UI_PIPE};
 
@@ -20,6 +21,9 @@ pub struct ServiceClient {
     config: Arc<Mutex<Option<UiConfig>>>,
     connected: Arc<AtomicBool>,
     ready: Arc<Notify>,
+    password_seq: AtomicU64,
+    pending_passwords:
+        Mutex<HashMap<String, oneshot::Sender<Result<UiConfig, String>>>>,
 }
 
 impl ServiceClient {
@@ -31,6 +35,8 @@ impl ServiceClient {
             config: Arc::new(Mutex::new(None)),
             connected: Arc::new(AtomicBool::new(false)),
             ready: Arc::new(Notify::new()),
+            password_seq: AtomicU64::new(0),
+            pending_passwords: Mutex::new(HashMap::new()),
         });
         let task_client = client.clone();
         tauri::async_runtime::spawn(async move {
@@ -82,6 +88,49 @@ impl ServiceClient {
             request_id: request_id.to_string(),
             accepted,
         });
+    }
+
+    /// Changes the host password held by the service. The request is
+    /// acknowledged with the updated config (or the validation error).
+    pub async fn set_password(&self, password: String) -> Result<UiConfig, String> {
+        if !self.connected() {
+            return Err("The rDesk Windows service is not connected.".to_string());
+        }
+        let request_id = format!(
+            "{}-{}",
+            std::process::id(),
+            self.password_seq.fetch_add(1, Ordering::Relaxed)
+        );
+        let (sender, receiver) = oneshot::channel();
+        self.pending_passwords
+            .lock()
+            .map_err(|_| "The service request state is unavailable.".to_string())?
+            .insert(request_id.clone(), sender);
+
+        if self
+            .tx
+            .send(UiRequest::SetPassword {
+                request_id: request_id.clone(),
+                password,
+            })
+            .is_err()
+        {
+            if let Ok(mut pending) = self.pending_passwords.lock() {
+                pending.remove(&request_id);
+            }
+            return Err("The rDesk Windows service is not connected.".to_string());
+        }
+
+        match tokio::time::timeout(Duration::from_secs(5), receiver).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("The service closed the password request.".to_string()),
+            Err(_) => {
+                if let Ok(mut pending) = self.pending_passwords.lock() {
+                    pending.remove(&request_id);
+                }
+                Err("Timed out waiting for the service to change the password.".to_string())
+            }
+        }
     }
 }
 
@@ -135,6 +184,13 @@ async fn run(
         }
 
         client.connected.store(false, Ordering::Relaxed);
+        if let Ok(mut pending) = client.pending_passwords.lock() {
+            for (_, sender) in pending.drain() {
+                let _ = sender.send(Err(
+                    "The rDesk Windows service disconnected.".to_string()
+                ));
+            }
+        }
         let _ = app.emit(
             "host-error",
             "The rDesk Windows service disconnected. Reconnecting…".to_string(),
@@ -177,6 +233,24 @@ fn handle_event(app: &AppHandle, client: &ServiceClient, event: UiEvent) {
                 *slot = Some(config);
             }
             client.ready.notify_waiters();
+        }
+        UiEvent::PasswordSet { request_id, config } => {
+            if let Ok(mut slot) = client.config.lock() {
+                *slot = Some(config.clone());
+            }
+            client.ready.notify_waiters();
+            if let Ok(mut pending) = client.pending_passwords.lock() {
+                if let Some(sender) = pending.remove(&request_id) {
+                    let _ = sender.send(Ok(config));
+                }
+            }
+        }
+        UiEvent::RequestError { request_id, message } => {
+            if let Ok(mut pending) = client.pending_passwords.lock() {
+                if let Some(sender) = pending.remove(&request_id) {
+                    let _ = sender.send(Err(message));
+                }
+            }
         }
         UiEvent::ApprovalRequest {
             request_id,

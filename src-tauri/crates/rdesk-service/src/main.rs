@@ -247,7 +247,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         relay_url: config.relay_url.clone(),
         relay_secret: config.relay_secret.clone(),
     };
-    let hub = ui::UiHub::new(status, ui_config);
+    let hub = ui::UiHub::new(status, ui_config, data_dir.clone());
     tokio::spawn(ui::serve(
         pipe::UI_PIPE,
         ui_sddl,
@@ -263,7 +263,6 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
     let (viewer_tx, viewer_rx) = mpsc::channel(1);
     if launch_agents {
         tokio::spawn(agent::supervise(
-            config.clone(),
             data_dir.clone(),
             viewer_rx,
             sddl,
