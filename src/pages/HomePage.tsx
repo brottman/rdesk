@@ -254,6 +254,12 @@ export function HomePage({
             initialPassword,
           );
         }
+        // The session is open in its own tab. Drop the contact flow so going
+        // back to Remote Control starts with an empty address field ready for
+        // the next connection.
+        resetContact();
+        setTarget("");
+        setRecent(readRecent());
       }
     } finally {
       connectPromise.current = null;
