@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::os::windows::io::RawHandle;
+use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::ptr::null_mut;
 use std::time::Duration;
 
@@ -78,6 +78,23 @@ pub fn current_user_sddl() -> Result<String, String> {
             "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})"
         ))
     }
+}
+
+/// DACL for the UI pipe: the same service/administrator access as the control
+/// pipes, plus interactive users. The service starts before anyone logs in, so
+/// it cannot know the console user's SID yet; `ui::serve` rejects clients from
+/// any session other than the active console session.
+pub fn ui_sddl() -> Result<String, String> {
+    Ok(format!("{}(A;;GA;;;IU)", current_user_sddl()?))
+}
+
+/// Session id of the process at the other end of a connected pipe.
+pub fn client_session(server: &NamedPipeServer) -> Option<u32> {
+    use windows_sys::Win32::System::Pipes::GetNamedPipeClientSessionId;
+
+    let mut session = 0u32;
+    let ok = unsafe { GetNamedPipeClientSessionId(server.as_raw_handle() as HANDLE, &mut session) };
+    (ok != 0).then_some(session)
 }
 
 /// Waits up to `timeout` for an agent to connect, then returns the connected

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Command;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
@@ -449,6 +450,67 @@ pub async fn download_update(
 /// shortcuts and app data stay), and `/R` starts the new build again when the
 /// installer finishes. The app exits immediately; the installer's Restart
 /// Manager waits for this process before replacing the executable.
+///
+/// The bundle is per-machine, so the setup manifest requires administrator
+/// rights. `CreateProcess` (what `Command` uses) refuses such a binary with
+/// `ERROR_ELEVATION_REQUIRED` (740) when the app is not elevated. Going through
+/// the shell with the `runas` verb shows the normal Windows elevation prompt;
+/// the installer then relaunches the new build as the signed-in user.
+#[cfg(windows)]
+fn launch_installer(installer: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+        value.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let file = wide(installer.as_os_str());
+    let verb = wide(std::ffi::OsStr::new("runas"));
+    let parameters = wide(std::ffi::OsStr::new("/S /UPDATE /R"));
+
+    // ShellExecuteW returns a value greater than 32 on success and a shell
+    // error code otherwise; 1223 is ERROR_CANCELLED from the elevation prompt.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            parameters.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+
+    match result {
+        0 => Err(format!(
+            "could not start {}: the shell ran out of memory",
+            installer.display()
+        )),
+        5 => Err(format!(
+            "Windows denied access while starting {}. Approve the update when the \
+             elevation prompt appears.",
+            installer.display()
+        )),
+        1223 => Err("The update was cancelled at the Windows elevation prompt.".to_string()),
+        code if code <= 32 => Err(format!(
+            "could not start {}: shell error {code}",
+            installer.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+fn launch_installer(installer: &Path) -> Result<(), String> {
+    Command::new(installer)
+        .args(["/S", "/UPDATE", "/R"])
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| io_error("starting it", installer, error, None))
+}
+
 #[tauri::command]
 pub fn install_update(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let installer = PathBuf::from(&path);
@@ -456,11 +518,7 @@ pub fn install_update(app: tauri::AppHandle, path: String) -> Result<(), String>
         return Err(format!("installer not found: {path}"));
     }
 
-    let started = Command::new(&installer)
-        .args(["/S", "/UPDATE", "/R"])
-        .spawn();
-
-    started.map_err(|error| io_error("starting it", &installer, error, None))?;
+    launch_installer(&installer)?;
     app.exit(0);
     Ok(())
 }

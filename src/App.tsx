@@ -113,6 +113,25 @@ export default function App() {
         current && current.requestId === requestId ? null : current,
       );
     });
+    // The service client reconnects after an update restarts the service, or
+    // when the service starts after the app. Re-read its state so the UI
+    // switches from the portable host to service mode.
+    register<unknown>("service-ready", () => {
+      void (async () => {
+        try {
+          const [nextConfig, nextLocal, nextStatus] = await Promise.all([
+            api.getConfig(),
+            api.getLocalInfo(),
+            api.getHostStatus(),
+          ]);
+          setConfig(nextConfig);
+          setLocal(nextLocal);
+          setStatus(nextStatus);
+        } catch (error) {
+          console.error("Could not refresh the service state", error);
+        }
+      })();
+    });
 
     return () => {
       disposed = true;

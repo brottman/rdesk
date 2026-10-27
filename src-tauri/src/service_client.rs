@@ -19,7 +19,6 @@ pub struct ServiceClient {
     status: Arc<Mutex<Option<ServiceStatus>>>,
     config: Arc<Mutex<Option<UiConfig>>>,
     connected: Arc<AtomicBool>,
-    attempted: Arc<AtomicBool>,
     ready: Arc<Notify>,
 }
 
@@ -31,7 +30,6 @@ impl ServiceClient {
             status: Arc::new(Mutex::new(None)),
             config: Arc::new(Mutex::new(None)),
             connected: Arc::new(AtomicBool::new(false)),
-            attempted: Arc::new(AtomicBool::new(false)),
             ready: Arc::new(Notify::new()),
         });
         let task_client = client.clone();
@@ -53,16 +51,30 @@ impl ServiceClient {
         self.config.lock().ok().and_then(|slot| slot.clone())
     }
 
-    /// Waits for the initial status/config. Returns immediately when the
-    /// service is absent after the connection attempts finish.
+    /// Waits until the service status and host config are available. Returns
+    /// immediately when no service is running, so the portable host can boot
+    /// without a delay.
     pub async fn wait_ready(&self, timeout: Duration) {
-        if self.status().is_some() || self.config().is_some() {
-            return;
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if self.status().is_some() && self.config().is_some() {
+                return;
+            }
+            if !self.connected() && !service_running() {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            // Register before the final check so a reply that lands in between
+            // is not missed.
+            let notified = self.ready.notified();
+            if self.status().is_some() && self.config().is_some() {
+                return;
+            }
+            let _ = tokio::time::timeout(remaining, notified).await;
         }
-        if self.attempted.load(Ordering::Relaxed) && !self.connected() {
-            return;
-        }
-        let _ = tokio::time::timeout(timeout, self.ready.notified()).await;
     }
 
     pub fn respond_approval(&self, request_id: &str, accepted: bool) {
@@ -76,61 +88,79 @@ impl ServiceClient {
 async fn run(
     app: AppHandle,
     client: Arc<ServiceClient>,
-    rx: mpsc::UnboundedReceiver<UiRequest>,
+    mut rx: mpsc::UnboundedReceiver<UiRequest>,
 ) {
-    let mut pipe = None;
-    for _ in 0..3 {
-        match ClientOptions::new().open(UI_PIPE) {
-            Ok(candidate) => {
-                pipe = Some(candidate);
-                break;
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(150)).await,
-        }
-    }
-
-    let Some(pipe) = pipe else {
-        // No service installed. Let the boot commands proceed in portable mode.
-        client.attempted.store(true, Ordering::Relaxed);
-        client.ready.notify_waiters();
-        return;
-    };
-
-    client.connected.store(true, Ordering::Relaxed);
-    client.attempted.store(true, Ordering::Relaxed);
-    client.ready.notify_waiters();
-
-    let (read, mut write) = tokio::io::split(pipe);
-    let mut requests = rx;
-    let writer = tokio::spawn(async move {
-        while let Some(request) = requests.recv().await {
-            if write_json(&mut write, &request).await.is_err() {
-                break;
-            }
-        }
-    });
-
-    let _ = client.tx.send(UiRequest::Status);
-    let _ = client.tx.send(UiRequest::GetConfig);
-
-    let mut lines = BufReader::new(read).lines();
     loop {
-        match lines.next_line().await {
-            Ok(Some(line)) => {
-                if let Ok(event) = serde_json::from_str::<UiEvent>(&line) {
-                    handle_event(&app, &client, event);
+        let Some(pipe) = connect().await else {
+            // No service installed or it was stopped; let boot proceed in
+            // portable mode.
+            client.ready.notify_waiters();
+            return;
+        };
+
+        client.connected.store(true, Ordering::Relaxed);
+        client.ready.notify_waiters();
+        let _ = app.emit("service-ready", ());
+
+        let (read, mut write) = tokio::io::split(pipe);
+        let mut lines = BufReader::new(read).lines();
+
+        if write_json(&mut write, &UiRequest::Status).await.is_err()
+            || write_json(&mut write, &UiRequest::GetConfig).await.is_err()
+        {
+            client.connected.store(false, Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            continue;
+        }
+
+        loop {
+            tokio::select! {
+                line = lines.next_line() => {
+                    match line {
+                        Ok(Some(line)) => {
+                            if let Ok(event) = serde_json::from_str::<UiEvent>(&line) {
+                                handle_event(&app, &client, event);
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                request = rx.recv() => {
+                    let Some(request) = request else { return };
+                    if write_json(&mut write, &request).await.is_err() {
+                        break;
+                    }
                 }
             }
-            _ => break,
+        }
+
+        client.connected.store(false, Ordering::Relaxed);
+        let _ = app.emit(
+            "host-error",
+            "The rDesk Windows service disconnected. Reconnecting…".to_string(),
+        );
+    }
+}
+
+/// Opens the UI pipe. While the service is running this keeps retrying, so an
+/// update that restarts the service reconnects and the UI picks up service mode.
+async fn connect() -> Option<tokio::net::windows::named_pipe::NamedPipeClient> {
+    let mut failures = 0u32;
+    loop {
+        match ClientOptions::new().open(UI_PIPE) {
+            Ok(pipe) => return Some(pipe),
+            Err(_) if service_running() => {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Err(_) => {
+                failures += 1;
+                if failures >= 3 {
+                    return None;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
         }
     }
-
-    client.connected.store(false, Ordering::Relaxed);
-    writer.abort();
-    let _ = app.emit(
-        "host-error",
-        "The rDesk Windows service disconnected.".to_string(),
-    );
 }
 
 fn handle_event(app: &AppHandle, client: &ServiceClient, event: UiEvent) {
@@ -171,6 +201,58 @@ fn handle_event(app: &AppHandle, client: &ServiceClient, event: UiEvent) {
             let _ = app.emit("host-error", message);
         }
     }
+}
+
+/// Whether the Windows service is running (or starting). The app waits for its
+/// pipe only in that case, so a machine without the service still boots
+/// straight into portable mode.
+#[cfg(windows)]
+fn service_running() -> bool {
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx,
+        SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS_PROCESS,
+        SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_QUERY_STATUS,
+    };
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let name = wide("rDeskHost");
+    unsafe {
+        let manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if manager.is_null() {
+            return false;
+        }
+        let service = OpenServiceW(manager, name.as_ptr(), SERVICE_QUERY_STATUS);
+        if service.is_null() {
+            CloseServiceHandle(manager);
+            return false;
+        }
+
+        let mut status: SERVICE_STATUS_PROCESS = std::mem::zeroed();
+        let mut needed = 0u32;
+        let queried = QueryServiceStatusEx(
+            service,
+            SC_STATUS_PROCESS_INFO,
+            &mut status as *mut SERVICE_STATUS_PROCESS as *mut u8,
+            std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32,
+            &mut needed,
+        ) != 0;
+
+        CloseServiceHandle(service);
+        CloseServiceHandle(manager);
+        queried
+            && matches!(
+                status.dwCurrentState,
+                SERVICE_RUNNING | SERVICE_START_PENDING
+            )
+    }
+}
+
+#[cfg(not(windows))]
+fn service_running() -> bool {
+    false
 }
 
 pub fn service_host_status(status: &ServiceStatus) -> HostStatus {

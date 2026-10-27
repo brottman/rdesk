@@ -215,6 +215,13 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         log::write(format!("pipe ACL fallback: {err}"));
         "D:(A;;GA;;;SY)(A;;GA;;;BA)".to_string()
     });
+    // The UI is opened by the interactive user, not SYSTEM; give that pipe the
+    // extra interactive-users entry. The control and agent pipes stay
+    // SYSTEM/Administrators only.
+    let ui_sddl = pipe::ui_sddl().unwrap_or_else(|err| {
+        log::write(format!("ui pipe ACL fallback: {err}"));
+        format!("{sddl}(A;;GA;;;IU)")
+    });
     let status = ServiceStatus {
         id: config.id.clone(),
         version: rdesk_core::APP_VERSION.to_string(),
@@ -243,7 +250,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
     let hub = ui::UiHub::new(status, ui_config);
     tokio::spawn(ui::serve(
         pipe::UI_PIPE,
-        sddl.clone(),
+        ui_sddl,
         hub.clone(),
         cancel.clone(),
     ));
@@ -421,8 +428,13 @@ fn restrict_file(path: &Path) -> Result<(), String> {
 }
 
 fn uninstall() -> Result<(), String> {
+    // The agent is a separate SYSTEM process, not a service child that Windows
+    // terminates with the service. Kill it before removing the service files.
+    let _ = std::process::Command::new("taskkill.exe")
+        .args(["/F", "/IM", "rdesk-agent.exe"])
+        .output();
     let _ = sc(&["stop", SERVICE_NAME]);
-    std::thread::sleep(Duration::from_millis(800));
+    std::thread::sleep(Duration::from_millis(1200));
     sc(&["delete", SERVICE_NAME])
 }
 

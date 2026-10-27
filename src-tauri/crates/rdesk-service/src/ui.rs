@@ -144,6 +144,21 @@ pub async fn serve(
             continue;
         };
 
+        // The UI pipe is interactive-user accessible. Keep it to the console
+        // session so another logged-in or RDP session cannot read the host
+        // password or answer approval prompts.
+        if let Some(session) = pipe::client_session(&server) {
+            let console = unsafe {
+                windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId()
+            };
+            if console != u32::MAX && session != console {
+                log::write(format!(
+                    "ui connection from session {session} rejected (console session {console})"
+                ));
+                continue;
+            }
+        }
+
         log::write("ui connected");
         hub.set_ui_connected(true);
         let status = hub.status();

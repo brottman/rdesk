@@ -3,6 +3,7 @@ dist
 dist-ssr
 src-tauri/target
 src-tauri/gen
+src-tauri/binaries
 relay/target
 *.local
 .DS_Store

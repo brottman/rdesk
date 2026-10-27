@@ -51,9 +51,26 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   (`fps/kbps/width/height`) over the UI pipe; verified with a pipe client
   (14 fps, 1600x900, peer) and by launching the new app against the running
   service (`ui connected`).
-- M4b next: bundle `rdesk-service.exe` + `rdesk-agent.exe` in the installer
-  (`perMachine`, NSIS hooks, firewall, service start/stop), Authenticode, and
-  finish UAC/SAS validation.
+- M4b (installer) done: NSIS is `perMachine`; `beforeBuildCommand` stages
+  `rdesk-service.exe`/`rdesk-agent.exe` as Tauri sidecars, and
+  `installer-hooks.nsh` registers the service, adds Private/Domain firewall
+  rules, and on uninstall kills the agent, stops/deletes the service, and
+  removes the rules. A first per-machine install removes a legacy per-user
+  install (HKCU location + `%LOCALAPPDATA%\rDesk`) while keeping its AppData
+  config, which the service imports. Silent install, install-over-install,
+  per-user → per-machine migration, and silent uninstall were verified: no
+  leftover agent, service, rules, or install files.
+- Updates with the per-machine installer: the app still downloads over HTTP
+  and verifies SHA-256, then launches the setup through `ShellExecuteW` with
+  the `runas` verb (a plain `CreateProcess` fails with 740 once the manifest
+  requires elevation). `/S /UPDATE /R` updates in place and relaunches the app
+  as the signed-in user. The UI pipe now also allows interactive users and
+  rejects non-console sessions, and the app retries the pipe after an update
+  restart and re-reads service state; verified that the relaunched app
+  reconnects and streams status/stats.
+- M4b remaining: Authenticode signing for app/service/agent/installer and
+  signature verification before running a downloaded update; UAC secure-desktop
+  and `SendSAS` validation.
 
 
 ## Service development
@@ -335,32 +352,40 @@ proxies:
 
 ## Installer and updates
 
-- The bundle must install `rdesk-service.exe` and `rdesk-agent.exe` **side by
-  side**: the service resolves the agent as `rdesk-agent.exe` next to its own
-  executable. The UI binary remains separate.
-- Switch the NSIS bundle to `"installMode": "perMachine"` and require elevation.
-  The current default is `currentUser`, which cannot host a service.
-- Add `"installerHooks": "installer-hooks.nsh"`:
-  - `NSIS_HOOK_POSTINSTALL`: create/update the service
-    (`sc create rDeskHost binPath= "$INSTDIR\rdesk-service.exe" start= auto`),
-    set recovery (`sc failure ... restart/5000`), add firewall rules for TCP/UDP
-    on Private and Domain, set the SAS policy only if the user enabled it, then
-    start the service.
-  - `NSIS_HOOK_PREUNINSTALL`: stop the service, stop agents, delete the service,
-    remove firewall rules, optionally keep ProgramData config.
-- The service binary, agent binary, and UI must be Authenticode-signed. A SYSTEM
-  service that can capture the screen is a high-value target; unsigned binaries
-  will be flagged and are a supply-chain risk.
-- Updates:
-  - The service performs update checks/installs because it can write Program Files
-    and stop itself; the UI asks it to.
-  - Verify the installer's SHA-256 **and** Authenticode signature before running.
-    A checksum served from the same host is not sufficient for SYSTEM execution.
-  - Installer must stop the service and all agents before replacing files, then
-    restart. The UI must tolerate the service being briefly unavailable.
-- Uninstall removes the service, firewall rules, and (with a checkbox) the
-  ProgramData config. Per-user AppData is removed by the user-scope uninstaller as
-  today.
+Implemented:
+
+- `rdesk-service.exe` and `rdesk-agent.exe` are Tauri `externalBin` sidecars,
+  installed next to `rDesk.exe`. `scripts/prepare-service-binaries.ps1` builds
+  and stages them before the bundle; the service resolves the agent next to
+  its own executable.
+- NSIS is `perMachine` (Program Files, HKLM) and requires elevation.
+- `installer-hooks.nsh`:
+  - `NSIS_HOOK_PREINSTALL`: kills a stale agent, uninstalls the previous
+    service before files are replaced, and removes a legacy per-user install
+    (`HKCU\Software\rDesk\rDesk` location, falling back to
+    `$PROFILE\AppData\Local\rDesk`). Its AppData config is kept so the service
+    imports the existing host identity, password, and relay settings.
+  - `NSIS_HOOK_POSTINSTALL`: `rdesk-service.exe --install` creates/starts
+    `rDeskHost`, and firewall rules allow TCP 47100 / UDP 47101 on Private and
+    Domain.
+  - `NSIS_HOOK_PREUNINSTALL`: kills the agent, stops/deletes the service, and
+    removes the firewall rules.
+- Uninstall keeps `C:\ProgramData\rDesk` (host config and saved secrets) by
+  design; the per-user AppData viewer config is untouched.
+- `install_update` launches the downloaded setup with `ShellExecuteW`/`runas`
+  so Windows shows the elevation prompt; `CreateProcess` would fail with
+  error 740. It runs `/S /UPDATE /R`, updates in place, and relaunches the app
+  through `RunAsUser` (not elevated).
+
+Still required before shipping:
+
+- Authenticode-sign the app, service, agent, and installer. A SYSTEM service
+  that can capture the screen is a high-value target; unsigned binaries will
+  be flagged and are a supply-chain risk.
+- Verify the installer's Authenticode signature before running it. The current
+  SHA-256 check is not sufficient for SYSTEM execution, and the update host is
+  still plain HTTP. Prefer having the service run update checks/installs in a
+  later milestone; today the user-scope app downloads and elevates.
 
 ## Security model
 

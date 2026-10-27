@@ -52,7 +52,7 @@ pub async fn get_config(
     state: State<'_, AppState>,
     service: State<'_, Arc<ServiceClient>>,
 ) -> Result<Config, String> {
-    service.wait_ready(Duration::from_millis(500)).await;
+    service.wait_ready(Duration::from_millis(8000)).await;
     Ok(merged_config(&state, &service))
 }
 
@@ -85,7 +85,7 @@ fn relay_config(config: &Config) -> Result<Option<RelayConfig>, String> {
 
 #[tauri::command]
 pub async fn get_local_info(service: State<'_, Arc<ServiceClient>>) -> Result<LocalInfo, String> {
-    service.wait_ready(Duration::from_millis(500)).await;
+    service.wait_ready(Duration::from_millis(8000)).await;
     Ok(LocalInfo {
         local_ip: util::local_ip(),
         hostname: util::hostname(),
@@ -184,7 +184,7 @@ pub async fn start_host(
     allow_input: bool,
 ) -> Result<HostStatus, String> {
     if service.connected() {
-        service.wait_ready(Duration::from_millis(500)).await;
+        service.wait_ready(Duration::from_millis(8000)).await;
         if let Some(status) = service.status() {
             return Ok(service_client::service_host_status(&status));
         }
@@ -351,7 +351,7 @@ pub async fn get_host_status(
     state: State<'_, AppState>,
     service: State<'_, Arc<ServiceClient>>,
 ) -> Result<HostStatus, String> {
-    service.wait_ready(Duration::from_millis(500)).await;
+    service.wait_ready(Duration::from_millis(8000)).await;
     if let Some(status) = service.status() {
         return Ok(service_client::service_host_status(&status));
     }
