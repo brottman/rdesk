@@ -82,6 +82,14 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   the service drops the pending decision, and the UI removes the modal.
   Verified with a synthetic approval request: the prompt appeared and then
   disappeared on close.
+- Host settings are editable while the service is running. The app sends the
+  full config; the service validates and persists it, and returns
+  `restart_required` for port/relay/ID changes. Settings prompts before
+  restarting; the service's detached helper stops and starts `rDeskHost`.
+  Verified by moving the host port 47100 -> 47110 (prompt, restart, listener
+  and firewall rule moved) and back; an allow-input change saved with
+  `restart required: false` and no prompt. The device ID button remains
+  service-managed for now.
 - M4b remaining: Authenticode signing for app/service/agent/installer and
   signature verification before running a downloaded update; UAC secure-desktop
   and `SendSAS` validation.
@@ -300,9 +308,14 @@ Two named pipes, both owned by the service.
 - Server: service. Client: the interactive `rDesk.exe`.
 - DACL: SYSTEM, Administrators, and `NT AUTHORITY\INTERACTIVE`; the service still
   checks that the client is in the console session and records its user SID.
-- JSON lines both ways. Requests: `status`, `get_config`, `set_password`,
-  `respond_approval`. Events: `status`, `config`, `password_set`,
-  `request_error`, `approval_request`, `approval_closed`, `error`.
+- JSON lines both ways. Requests: `status`, `get_config`, `set_config`,
+  `set_password`, `restart_service`, `respond_approval`. Events: `status`,
+  `config`, `config_saved`, `restarting`, `password_set`, `request_error`,
+  `approval_request`, `approval_closed`, `error`.
+- `set_config` validates and persists the full host config with machine DPAPI.
+  Port, ID, or relay changes return `restart_required`; the app prompts, then
+  `restart_service` spawns a detached helper that stops and starts `rDeskHost`.
+  Password, display, and input changes apply to new sessions without a restart.
 - `set_password` validates the length, re-encrypts the value with machine DPAPI,
   writes `ProgramData\rDesk\config.json`, updates the shared config, and
   acknowledges with `password_set`. New agent sessions read the password from
