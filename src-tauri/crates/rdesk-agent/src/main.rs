@@ -7,22 +7,25 @@
 //! `SessionStart` line and proxies the viewer's bytes over the same pipe; the
 //! agent runs the normal `rdesk_core::host::session` on it.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::io::AsyncWriteExt;
-use tokio::net::windows::named_pipe::ClientOptions;
-use tokio::sync::oneshot;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use rdesk_core::capture::{enable_dpi_awareness, list_monitors, Monitor};
 use rdesk_core::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
 use rdesk_core::host::{session, SessionConfig};
-use rdesk_core::ipc::{read_line, AgentHello, SessionStart, HOST_PIPE};
+use rdesk_core::ipc::{
+    read_line, AgentControl, AgentHello, ServiceControl, SessionStart, CONTROL_PIPE, HOST_PIPE,
+};
 
 #[tokio::main]
 async fn main() {
@@ -79,6 +82,7 @@ async fn run_once(log_path: &PathBuf) -> Result<(), String> {
         ),
     );
 
+    let control = connect_control(log_path).await;
     let monitor = pick_monitor(start.monitor)?;
     let config = SessionConfig {
         id: start.id,
@@ -89,10 +93,28 @@ async fn run_once(log_path: &PathBuf) -> Result<(), String> {
     };
     let events = Arc::new(AgentEvents {
         log_path: log_path.clone(),
+        control,
     });
     let cancel = CancellationToken::new();
     session(events, config, Box::new(client), start.peer, cancel).await?;
     Ok(())
+}
+
+async fn connect_control(log_path: &Path) -> Option<mpsc::UnboundedSender<ControlCommand>> {
+    for _ in 0..3 {
+        match ClientOptions::new().open(CONTROL_PIPE) {
+            Ok(client) => return Some(spawn_control(client, log_path.to_path_buf())),
+            Err(err) => {
+                log(
+                    log_path,
+                    format!("control pipe not ready: {err}"),
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    }
+    log(log_path, "continuing without a control pipe; approvals will be denied");
+    None
 }
 
 fn pick_monitor(index: usize) -> Result<Monitor, String> {
@@ -106,6 +128,81 @@ fn pick_monitor(index: usize) -> Result<Monitor, String> {
 
 struct AgentEvents {
     log_path: PathBuf,
+    control: Option<mpsc::UnboundedSender<ControlCommand>>,
+}
+
+enum ControlCommand {
+    Approval {
+        request: ApprovalRequest,
+        decision: oneshot::Sender<bool>,
+    },
+}
+
+fn spawn_control(
+    client: NamedPipeClient,
+    log_path: PathBuf,
+) -> mpsc::UnboundedSender<ControlCommand> {
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let (read, mut write) = tokio::io::split(client);
+        let hello = AgentControl::Hello {
+            pid: std::process::id(),
+        };
+        if write_agent_control(&mut write, &hello).await.is_err() {
+            return;
+        }
+        let mut lines = BufReader::new(read).lines();
+        let mut pending: HashMap<String, oneshot::Sender<bool>> = HashMap::new();
+        loop {
+            tokio::select! {
+                Some(command) = receiver.recv() => {
+                    match command {
+                        ControlCommand::Approval { request, decision } => {
+                            pending.insert(request.request_id.clone(), decision);
+                            let message = AgentControl::ApprovalRequest {
+                                request_id: request.request_id,
+                                peer: request.peer,
+                                name: request.name,
+                                code: request.code,
+                            };
+                            if write_agent_control(&mut write, &message).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                line = lines.next_line() => {
+                    match line {
+                        Ok(Some(line)) => {
+                            if let Ok(ServiceControl::ApprovalDecision { request_id, accepted }) =
+                                serde_json::from_str::<ServiceControl>(&line)
+                            {
+                                if let Some(decision) = pending.remove(&request_id) {
+                                    let _ = decision.send(accepted);
+                                }
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+        log(&log_path, "control pipe closed");
+    });
+    sender
+}
+
+async fn write_agent_control<W: tokio::io::AsyncWrite + Unpin>(
+    write: &mut W,
+    message: &AgentControl,
+) -> Result<(), String> {
+    let mut line = serde_json::to_vec(message)
+        .map_err(|err| format!("could not encode the control message: {err}"))?;
+    line.push(b'\n');
+    write
+        .write_all(&line)
+        .await
+        .map_err(|err| format!("could not write the control message: {err}"))
 }
 
 impl HostEvents for AgentEvents {
@@ -125,16 +222,31 @@ impl HostEvents for AgentEvents {
         &self,
         request: ApprovalRequest,
     ) -> Result<oneshot::Receiver<bool>, String> {
-        // M2 is password-only. The UI-prompt bridge is M3.
-        log(
-            &self.log_path,
-            format!(
-                "denying approval request from {} ({}); password-only in service mode",
-                request.peer, request.name
-            ),
-        );
+        let Some(control) = &self.control else {
+            log(
+                &self.log_path,
+                format!(
+                    "denying approval from {} ({}): no control pipe",
+                    request.peer, request.name
+                ),
+            );
+            let (sender, receiver) = oneshot::channel();
+            let _ = sender.send(false);
+            return Ok(receiver);
+        };
         let (sender, receiver) = oneshot::channel();
-        let _ = sender.send(false);
+        if control
+            .send(ControlCommand::Approval {
+                request,
+                decision: sender,
+            })
+            .is_err()
+        {
+            log(&self.log_path, "control pipe is gone; denying approval");
+            let (sender, receiver) = oneshot::channel();
+            let _ = sender.send(false);
+            return Ok(receiver);
+        }
         Ok(receiver)
     }
 
@@ -157,7 +269,7 @@ fn parse_log_path() -> PathBuf {
         })
 }
 
-fn log(path: &PathBuf, message: impl AsRef<str>) {
+fn log(path: &std::path::Path, message: impl AsRef<str>) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }

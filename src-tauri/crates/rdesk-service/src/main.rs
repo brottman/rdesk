@@ -1,7 +1,9 @@
 mod agent;
 mod config;
+mod control;
 mod log;
 mod pipe;
+mod ui;
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,7 @@ use windows_sys::Win32::System::Services::{
     SERVICE_WIN32_OWN_PROCESS,
 };
 
+use rdesk_core::ipc::ServiceStatus;
 use rdesk_core::{discovery, util};
 
 const SERVICE_NAME: &str = "rDeskHost";
@@ -50,14 +53,14 @@ fn main() {
     } else if args.iter().any(|arg| arg == "--service") {
         run_service(data_dir);
     } else if args.iter().any(|arg| arg == "--console") {
-        run_console(data_dir);
+        run_console(data_dir, !args.iter().any(|arg| arg == "--no-agent"));
     } else {
         println!(
             "rDesk host service\n\n\
              Usage:\n  \
              rdesk-service --install [--data-dir DIR]\n  \
              rdesk-service --uninstall\n  \
-             rdesk-service --console [--data-dir DIR]\n  \
+             rdesk-service --console [--no-agent] [--data-dir DIR]\n  \
              rdesk-service --service [--data-dir DIR]   (used by the SCM)\n\n\
              Default data directory: {}",
             default_data_dir().display()
@@ -119,7 +122,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
     };
 
     report(handle, SERVICE_RUNNING, SERVICE_ACCEPT_STOP, 0);
-    runtime.block_on(run(data_dir, cancel));
+    runtime.block_on(run(data_dir, cancel, true));
     report(handle, SERVICE_STOPPED, 0, 0);
 }
 
@@ -154,7 +157,7 @@ unsafe fn report(handle: SERVICE_STATUS_HANDLE, state: u32, accepted: u32, wait_
 // Console mode
 // ---------------------------------------------------------------------------
 
-fn run_console(data_dir: PathBuf) {
+fn run_console(data_dir: PathBuf, launch_agents: bool) {
     log::init(&data_dir);
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -174,7 +177,7 @@ fn run_console(data_dir: PathBuf) {
             let _ = tokio::signal::ctrl_c().await;
             signal.cancel();
         });
-        run(data_dir, cancel).await;
+        run(data_dir, cancel, launch_agents).await;
     });
 }
 
@@ -182,7 +185,7 @@ fn run_console(data_dir: PathBuf) {
 // Host loop
 // ---------------------------------------------------------------------------
 
-async fn run(data_dir: PathBuf, cancel: CancellationToken) {
+async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) {
     let config = match config::load_or_create(&data_dir) {
         Ok(config) => Arc::new(config),
         Err(err) => {
@@ -212,15 +215,44 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken) {
         log::write(format!("pipe ACL fallback: {err}"));
         "D:(A;;GA;;;SY)(A;;GA;;;BA)".to_string()
     });
-    let (viewer_tx, viewer_rx) = mpsc::channel(1);
-    tokio::spawn(agent::supervise(
-        config.clone(),
-        data_dir.clone(),
-        viewer_rx,
+    let status = ServiceStatus {
+        id: config.id.clone(),
+        version: rdesk_core::APP_VERSION.to_string(),
+        port: config.host_port,
+        agent_connected: false,
+        session_active: false,
+        peer: None,
+        monitor: config.monitor_index,
+        allow_input: config.allow_input,
+        relay: !config.relay_url.is_empty(),
+    };
+    let hub = ui::UiHub::new(status);
+    tokio::spawn(ui::serve(
+        pipe::UI_PIPE,
         sddl.clone(),
+        hub.clone(),
         cancel.clone(),
     ));
-    tokio::spawn(pipe::serve("ui", pipe::UI_PIPE, sddl, cancel.clone()));
+    tokio::spawn(control::serve(
+        pipe::CONTROL_PIPE,
+        sddl.clone(),
+        hub.clone(),
+        cancel.clone(),
+    ));
+    let (viewer_tx, viewer_rx) = mpsc::channel(1);
+    if launch_agents {
+        tokio::spawn(agent::supervise(
+            config.clone(),
+            data_dir.clone(),
+            viewer_rx,
+            sddl,
+            cancel.clone(),
+            hub,
+        ));
+    } else {
+        log::write("agent supervisor disabled (--no-agent)");
+        drop(viewer_rx);
+    }
 
     let discovery_cancel = cancel.child_token();
     let discovery_cfg = discovery::AnnouncementConfig {

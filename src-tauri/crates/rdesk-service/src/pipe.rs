@@ -4,7 +4,6 @@ use std::os::windows::io::RawHandle;
 use std::ptr::null_mut;
 use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
 use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio_util::sync::CancellationToken;
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
@@ -22,7 +21,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 use crate::log;
 
-pub use rdesk_core::ipc::{HOST_PIPE, UI_PIPE};
+pub use rdesk_core::ipc::{HOST_PIPE, UI_PIPE, CONTROL_PIPE};
 
 /// DACL for the service pipes: SYSTEM, Administrators, and the account running
 /// this process. In service mode that last SID is SYSTEM, so the pipes are
@@ -122,58 +121,6 @@ pub async fn accept(
             }
         }
     }
-}
-
-/// Serves one pipe. Each accepted connection is logged and closed for now; the
-/// agent protocol is wired in M2.
-pub async fn serve(
-    label: &'static str,
-    pipe_name: &'static str,
-    sddl: String,
-    cancel: CancellationToken,
-) {
-    loop {
-        if cancel.is_cancelled() {
-            break;
-        }
-
-        let mut server = match unsafe { create(pipe_name, &sddl) } {
-            Ok(server) => server,
-            Err(err) => {
-                log::write(format!("{label} pipe create failed: {err}"));
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                continue;
-            }
-        };
-
-        tokio::select! {
-            _ = cancel.cancelled() => break,
-            result = server.connect() => {
-                match result {
-                    Ok(()) => {
-                        let mut buffer = [0u8; 256];
-                        match tokio::time::timeout(
-                            Duration::from_secs(3),
-                            server.read(&mut buffer),
-                        )
-                        .await
-                        {
-                            Ok(Ok(0)) => log::write(format!("{label} connected and closed")),
-                            Ok(Ok(count)) => log::write(format!(
-                                "{label} connected: {}",
-                                String::from_utf8_lossy(&buffer[..count]).trim()
-                            )),
-                            Ok(Err(err)) => log::write(format!("{label} read failed: {err}")),
-                            Err(_) => log::write(format!("{label} connected without a hello")),
-                        }
-                    }
-                    Err(err) => log::write(format!("{label} connect failed: {err}")),
-                }
-            }
-        }
-    }
-
-    log::write(format!("{label} pipe stopped"));
 }
 
 unsafe fn create(pipe_name: &str, sddl: &str) -> Result<NamedPipeServer, String> {

@@ -28,9 +28,15 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   denied with a log entry until the UI bridge lands in M3.
   Verified end-to-end from `--console` with a fake viewer: it received the
   58-byte `RTMNDESK` intro through the service → agent → host-session path.
-- M3 (UI bridge + secure desktops) next: forward approval prompts to the UI,
-  add start/stop/status over `rdesk-ui`, and validate lock/UAC capture and the
-  dedicated input thread.
+- M3a (UI/approval bridge) done: `rdesk-ui` reports `ServiceStatus`, accepts
+  `status` and `respond_approval`, and streams approval events; `rdesk-control`
+  carries approval requests from the agent and returns the decision. With no UI
+  attached, approvals are denied immediately. Verified with a fake UI/control
+  client and with the real agent (UI saw `agentConnected` → `sessionActive` with
+  peer → disconnected).
+- M3b next: make the Tauri app a `rdesk-ui` client (status/start/stop/settings
+  and the approval dialog), add secure-desktop capture plus the dedicated input
+  thread, and validate lock/UAC.
 
 
 ## Service development
@@ -39,7 +45,8 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
 cargo build -p rdesk-service
 
 # Run the loop without elevation. Uses a temp data directory so it does not
-# disturb the installed configuration.
+# disturb the installed configuration. --no-agent leaves the UI/control pipes
+# running without launching a session agent (useful for bridge testing).
 .\src-tauri\target\debug\rdesk-service.exe --console --data-dir "$env:TEMP\rdesk-service-test"
 
 # Install/remove the real service (elevated).

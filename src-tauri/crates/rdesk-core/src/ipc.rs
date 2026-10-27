@@ -9,6 +9,63 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub const HOST_PIPE: &str = r"\\.\pipe\rdesk-host";
 pub const UI_PIPE: &str = r"\\.\pipe\rdesk-ui";
+pub const CONTROL_PIPE: &str = r"\\.\pipe\rdesk-control";
+
+/// State reported to the UI over the UI pipe.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceStatus {
+    pub id: String,
+    pub version: String,
+    pub port: u16,
+    pub agent_connected: bool,
+    pub session_active: bool,
+    pub peer: Option<String>,
+    pub monitor: usize,
+    pub allow_input: bool,
+    pub relay: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum UiRequest {
+    Status,
+    RespondApproval { request_id: String, accepted: bool },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum UiEvent {
+    Status { status: ServiceStatus },
+    ApprovalRequest {
+        request_id: String,
+        peer: String,
+        name: String,
+        code: String,
+    },
+    ApprovalClosed { request_id: String },
+    Error { message: String },
+}
+
+/// Messages from the session agent to the service over the control pipe.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum AgentControl {
+    Hello { pid: u32 },
+    ApprovalRequest {
+        request_id: String,
+        peer: String,
+        name: String,
+        code: String,
+    },
+}
+
+/// Messages from the service back to the agent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum ServiceControl {
+    ApprovalDecision { request_id: String, accepted: bool },
+}
 
 /// Reads a newline-terminated JSON line from a pipe. Only used for the short
 /// handshake before the raw protocol stream takes over.

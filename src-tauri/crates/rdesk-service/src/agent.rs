@@ -29,6 +29,7 @@ use rdesk_core::util;
 use crate::config::ServiceConfig;
 use crate::log;
 use crate::pipe;
+use crate::ui::UiHub;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -41,6 +42,7 @@ pub async fn supervise(
     mut viewers: mpsc::Receiver<(TcpStream, SocketAddr)>,
     sddl: String,
     cancel: CancellationToken,
+    hub: Arc<UiHub>,
 ) {
     loop {
         if cancel.is_cancelled() {
@@ -68,17 +70,22 @@ pub async fn supervise(
             if cancel.is_cancelled() {
                 break;
             }
+            hub.update(|status| status.agent_connected = false);
             log::write("agent did not connect in time; relaunching");
             continue;
         };
 
+        hub.update(|status| status.agent_connected = true);
+
         match tokio::time::timeout(Duration::from_secs(10), read_line(&mut server)).await {
             Ok(Ok(hello)) => log::write(format!("agent hello: {hello}")),
             Ok(Err(err)) => {
+                hub.update(|status| status.agent_connected = false);
                 log::write(format!("agent hello failed: {err}"));
                 continue;
             }
             Err(_) => {
+                hub.update(|status| status.agent_connected = false);
                 log::write("agent did not send a hello");
                 continue;
             }
@@ -91,6 +98,10 @@ pub async fn supervise(
         let Some((stream, addr)) = viewer else {
             break;
         };
+        hub.update(|status| {
+            status.session_active = true;
+            status.peer = Some(addr.to_string());
+        });
 
         let start = SessionStart {
             id: config.id.clone(),
@@ -109,6 +120,11 @@ pub async fn supervise(
         };
         line.push(b'\n');
         if let Err(err) = server.write_all(&line).await {
+            hub.update(|status| {
+                status.agent_connected = false;
+                status.session_active = false;
+                status.peer = None;
+            });
             log::write(format!("could not start the agent session: {err}"));
             continue;
         }
@@ -126,6 +142,11 @@ pub async fn supervise(
         }
 
         log::write("agent session ended");
+        hub.update(|status| {
+            status.agent_connected = false;
+            status.session_active = false;
+            status.peer = None;
+        });
         tokio::time::sleep(Duration::from_millis(400)).await;
     }
 
