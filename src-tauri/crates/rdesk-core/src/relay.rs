@@ -1,0 +1,487 @@
+//! Optional relay transport for internet sessions.
+//!
+//! The relay never terminates the rDesk protocol: it forwards an already
+//! encrypted byte stream between a host and a viewer. The host keeps an
+//! outbound control connection to the relay, so no inbound port or NAT
+//! traversal is required.
+//!
+//! Wire protocol (all control frames are JSON text, all session bytes are
+//! binary WebSocket messages):
+//!
+//! ```text
+//! host     --- GET /host?id=<9 digits> -----------> ready
+//! viewer   --- GET /presence?id=<9 digits> -------> presence { online }
+//! viewer   --- GET /connect?id=<9 digits> --------> (waits)
+//! relay    --- { "t": "session", "token": .. } ---> host control
+//! host     --- GET /data?token=<token> -----------> attached  (spliced)
+//! viewer   --------------------------------------> attached  (spliced)
+//! ```
+//!
+//! A session token is single use and short lived. Both ends still exchange the
+//! normal rDesk intro and handshake inside the tunnel, so the relay only
+//! ever sees ciphertext.
+//!
+//! This module lives in the core so both the portable host and the Windows
+//! service register with the relay.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Error as WsError;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tokio_util::sync::CancellationToken;
+
+use crate::io::BoxedIo;
+
+const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
+const RELAY_BUFFER: usize = 64 * 1024;
+const RECONNECT_MAX: u64 = 30;
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// A relayed byte stream. It behaves like a TCP connection for the protocol
+/// layer; the underlying transport is a WebSocket to the relay server.
+pub type RelayStream = DuplexStream;
+
+/// Status and diagnostics sink for the host side of the relay connection.
+pub trait RelayHostEvents: Send + Sync {
+    /// Whether this device is currently registered with the relay.
+    fn online(&self, online: bool);
+    /// A human-readable event for the local log.
+    fn log(&self, message: String);
+    /// A failure worth surfacing to the user (once per outage).
+    fn error(&self, message: String);
+}
+
+#[derive(Debug, Clone)]
+pub struct RelayConfig {
+    /// Normalized base URL, for example `wss://relay.example.com`.
+    pub url: String,
+    pub secret: String,
+}
+
+impl RelayConfig {
+    /// Build a relay config from user settings. Returns `None` when relay use is
+    /// disabled or the URL is not valid.
+    pub fn from_settings(url: &str, secret: &str) -> Option<Self> {
+        let url = normalize_base(url).ok()?;
+        Some(Self {
+            url,
+            secret: secret.trim().to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayCheck {
+    /// Whether the supplied device ID is currently registered with the relay.
+    pub online: bool,
+    /// Round-trip time for the WebSocket handshake and the presence reply.
+    pub latency_ms: u64,
+}
+
+/// Accept `https://`, `http://`, `wss://`, `ws://`, or a bare host and return a
+/// canonical WebSocket base URL without a trailing slash.
+pub fn normalize_base(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a relay server address".to_string());
+    }
+
+    let (scheme, rest) = match trimmed.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
+        None => ("wss".to_string(), trimmed),
+    };
+    let scheme = match scheme.as_str() {
+        "wss" => "wss",
+        "ws" => "ws",
+        "https" => "wss",
+        "http" => "ws",
+        other => {
+            return Err(format!(
+                "The relay server must use ws:// or wss://, not {other}://"
+            ))
+        }
+    };
+
+    let rest = rest.trim_end_matches('/');
+    if rest.is_empty() {
+        return Err("Enter a relay server address".to_string());
+    }
+    if rest.contains('?') || rest.contains('#') {
+        return Err("The relay server address cannot contain a query or fragment".to_string());
+    }
+    if rest.chars().any(char::is_whitespace) {
+        return Err("The relay server address cannot contain spaces".to_string());
+    }
+
+    Ok(format!("{scheme}://{rest}"))
+}
+
+fn endpoint(base: &str, path: &str, param: &str, value: &str) -> String {
+    format!("{base}{path}?{param}={value}")
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum Control {
+    Ready,
+    Attached,
+    Session { token: String },
+    Presence { online: bool },
+    Error { #[serde(default)] message: String },
+    #[serde(other)]
+    Unknown,
+}
+
+fn parse_control(text: &str) -> Control {
+    serde_json::from_str(text).unwrap_or(Control::Unknown)
+}
+
+/// Ask the relay whether a device is currently registered.
+pub async fn probe(cfg: &RelayConfig, id: &str) -> Result<(), String> {
+    let mut ws = dial(cfg, "/presence", "id", id).await?;
+    match wait_control(&mut ws, CONTROL_TIMEOUT).await? {
+        Control::Presence { online: true } => Ok(()),
+        Control::Presence { online: false } => Err(
+            "The device is not connected to the relay. Check that rDesk is running and hosting there."
+                .to_string(),
+        ),
+        Control::Error { message } => Err(if message.is_empty() {
+            "The relay rejected the request".to_string()
+        } else {
+            message
+        }),
+        _ => Err("The relay server sent an unexpected response".to_string()),
+    }
+}
+
+/// Verify that the relay answers and accepts our secret. Unlike [`probe`], this
+/// succeeds even when the device ID is offline, so Settings can confirm the
+/// server before hosting starts.
+pub async fn check(cfg: &RelayConfig, id: &str) -> Result<RelayCheck, String> {
+    let started = std::time::Instant::now();
+    let mut ws = dial(cfg, "/presence", "id", id).await?;
+    let control = wait_control(&mut ws, CONTROL_TIMEOUT).await?;
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match control {
+        Control::Presence { online } => Ok(RelayCheck { online, latency_ms }),
+        Control::Error { message } => Err(if message.is_empty() {
+            "The relay rejected the check".to_string()
+        } else {
+            message
+        }),
+        _ => Err("The relay server sent an unexpected response".to_string()),
+    }
+}
+
+/// Open an encrypted-tunnel byte stream to a host through the relay.
+pub async fn connect(cfg: &RelayConfig, id: &str) -> Result<RelayStream, String> {
+    let mut ws = dial(cfg, "/connect", "id", id).await?;
+    match wait_control(&mut ws, PAIR_TIMEOUT).await? {
+        Control::Attached => Ok(spawn_bridge(ws)),
+        Control::Error { message } => Err(if message.is_empty() {
+            "The relay could not reach that device".to_string()
+        } else {
+            message
+        }),
+        _ => Err("The relay server sent an unexpected response".to_string()),
+    }
+}
+
+/// Maintain the host's outbound control connection and push one byte stream per
+/// attached viewer into `sessions` as `(stream, "relay")`.
+pub async fn host_loop(
+    cfg: RelayConfig,
+    id: String,
+    sessions: mpsc::Sender<(BoxedIo, String)>,
+    cancel: CancellationToken,
+    events: Arc<dyn RelayHostEvents>,
+) {
+    let mut backoff = 1u64;
+    let mut reported = false;
+
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+
+        let result = host_connection(&cfg, &id, &sessions, &cancel, &mut backoff, &events).await;
+        events.online(false);
+
+        if cancel.is_cancelled() {
+            break;
+        }
+
+        if let Err(err) = result {
+            if !reported {
+                reported = true;
+                events.error(format!("Relay: {err}"));
+            }
+        }
+
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}
+        }
+        backoff = (backoff * 2).min(RECONNECT_MAX);
+    }
+
+    events.online(false);
+}
+
+async fn host_connection(
+    cfg: &RelayConfig,
+    id: &str,
+    sessions: &mpsc::Sender<(BoxedIo, String)>,
+    cancel: &CancellationToken,
+    backoff: &mut u64,
+    events: &Arc<dyn RelayHostEvents>,
+) -> Result<(), String> {
+    let mut ws = dial(cfg, "/host", "id", id).await?;
+    match wait_control(&mut ws, CONTROL_TIMEOUT).await? {
+        Control::Ready => {}
+        Control::Error { message } => {
+            return Err(if message.is_empty() {
+                "The relay refused the registration".to_string()
+            } else {
+                message
+            })
+        }
+        _ => return Err("The relay server sent an unexpected response".to_string()),
+    }
+
+    *backoff = 1;
+    events.log(format!("relay registered: {} id={id}", cfg.url));
+    events.online(true);
+
+    let (mut sink, mut stream) = ws.split();
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                let _ = sink.close().await;
+                return Ok(());
+            }
+            message = stream.next() => {
+                match message {
+                    Some(Ok(Message::Text(text))) => match parse_control(&text) {
+                        Control::Session { token } => {
+                            match open_data(cfg, &token).await {
+                                Ok(io) => {
+                                    if sessions.send((Box::new(io), "relay".to_string())).await.is_err() {
+                                        return Ok(());
+                                    }
+                                }
+                                Err(err) => {
+                                    events.error(format!("Relay: could not open the session: {err}"));
+                                }
+                            }
+                        }
+                        Control::Error { message } => {
+                            return Err(if message.is_empty() {
+                                "The relay closed the registration".to_string()
+                            } else {
+                                message
+                            })
+                        }
+                        _ => {}
+                    },
+                    Some(Ok(Message::Ping(payload))) => {
+                        if sink.send(Message::Pong(payload)).await.is_err() {
+                            return Ok(());
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => return Ok(()),
+                    Some(Err(err)) => return Err(format!("relay connection failed: {err}")),
+                    Some(Ok(_)) => {}
+                }
+            }
+        }
+    }
+}
+
+async fn open_data(cfg: &RelayConfig, token: &str) -> Result<RelayStream, String> {
+    let mut ws = dial(cfg, "/data", "token", token).await?;
+    match wait_control(&mut ws, DIAL_TIMEOUT).await? {
+        Control::Attached => Ok(spawn_bridge(ws)),
+        Control::Error { message } => Err(if message.is_empty() {
+            "The relay rejected the session".to_string()
+        } else {
+            message
+        }),
+        _ => Err("The relay server sent an unexpected response".to_string()),
+    }
+}
+
+async fn dial(cfg: &RelayConfig, path: &str, param: &str, value: &str) -> Result<Ws, String> {
+    let url = endpoint(&cfg.url, path, param, value);
+    let mut request = url
+        .clone()
+        .into_client_request()
+        .map_err(|e| format!("Invalid relay address {url}: {e}"))?;
+
+    if !cfg.secret.is_empty() {
+        let header = HeaderValue::from_str(&format!("Bearer {}", cfg.secret))
+            .map_err(|_| "The relay secret contains invalid characters".to_string())?;
+        request.headers_mut().insert(AUTHORIZATION, header);
+    }
+
+    let result = tokio::time::timeout(DIAL_TIMEOUT, connect_async(request))
+        .await
+        .map_err(|_| format!("The relay server did not answer within {} seconds", DIAL_TIMEOUT.as_secs()))?
+        .map_err(|err| match err {
+            WsError::Http(response) if matches!(response.status().as_u16(), 401 | 403) => {
+                "The relay rejected the connection. Check the relay secret.".to_string()
+            }
+            other => format!("Could not connect to the relay server: {other}"),
+        })?;
+
+    Ok(result.0)
+}
+
+async fn wait_control(ws: &mut Ws, limit: Duration) -> Result<Control, String> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        match tokio::time::timeout_at(deadline, ws.next()).await {
+            Err(_) => return Err("The relay server did not answer in time".to_string()),
+            Ok(None) => return Err("The relay server closed the connection".to_string()),
+            Ok(Some(Err(err))) => return Err(format!("The relay connection failed: {err}")),
+            Ok(Some(Ok(Message::Text(text)))) => return Ok(parse_control(&text)),
+            Ok(Some(Ok(Message::Close(_)))) => {
+                return Err("The relay server closed the connection".to_string())
+            }
+            Ok(Some(Ok(Message::Ping(payload)))) => {
+                ws.send(Message::Pong(payload))
+                    .await
+                    .map_err(|e| format!("The relay connection failed: {e}"))?;
+            }
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+/// Bridge one WebSocket data channel to a local byte stream.
+fn spawn_bridge(ws: Ws) -> RelayStream {
+    let (mut sink, mut stream) = ws.split();
+    let (app_side, relay_side) = tokio::io::duplex(RELAY_BUFFER);
+    let (mut relay_read, mut relay_write) = tokio::io::split(relay_side);
+
+    tokio::spawn(async move {
+        let mut buffer = vec![0u8; RELAY_BUFFER];
+
+        loop {
+            tokio::select! {
+                message = stream.next() => {
+                    match message {
+                        Some(Ok(Message::Binary(data))) => {
+                            if relay_write.write_all(&data).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Ok(Message::Text(text))) => {
+                            if let Control::Error { .. } = parse_control(&text) {
+                                break;
+                            }
+                        }
+                        Some(Ok(Message::Ping(payload))) => {
+                            if sink.send(Message::Pong(payload)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Ok(Message::Close(_))) | None => break,
+                        Some(Err(_)) => break,
+                        Some(Ok(_)) => {}
+                    }
+                }
+                read = relay_read.read(&mut buffer) => {
+                    match read {
+                        Ok(0) => break,
+                        Ok(count) => {
+                            let payload = buffer[..count].to_vec();
+                            if sink.send(Message::Binary(payload.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+
+        let _ = sink.close().await;
+    });
+
+    app_side
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_urls_are_normalized() {
+        assert_eq!(
+            normalize_base("https://relay.example.com/").unwrap(),
+            "wss://relay.example.com"
+        );
+        assert_eq!(
+            normalize_base("relay.example.com").unwrap(),
+            "wss://relay.example.com"
+        );
+        assert_eq!(
+            normalize_base("http://127.0.0.1:8790").unwrap(),
+            "ws://127.0.0.1:8790"
+        );
+        assert_eq!(
+            normalize_base("wss://example.com/relay/").unwrap(),
+            "wss://example.com/relay"
+        );
+    }
+
+    #[test]
+    fn relay_urls_are_rejected() {
+        assert!(normalize_base("").is_err());
+        assert!(normalize_base("ftp://example.com").is_err());
+        assert!(normalize_base("wss://example.com?x=1").is_err());
+        assert!(normalize_base("wss://").is_err());
+    }
+
+    #[test]
+    fn endpoints_carry_the_lookup_value() {
+        assert_eq!(
+            endpoint("wss://relay.example.com", "/host", "id", "123456789"),
+            "wss://relay.example.com/host?id=123456789"
+        );
+    }
+
+    #[test]
+    fn control_messages_parse() {
+        assert!(matches!(parse_control(r#"{"t":"ready"}"#), Control::Ready));
+        assert!(matches!(
+            parse_control(r#"{"t":"session","token":"abc"}"#),
+            Control::Session { .. }
+        ));
+        assert!(matches!(
+            parse_control(r#"{"t":"presence","online":true}"#),
+            Control::Presence { online: true }
+        ));
+        assert!(matches!(
+            parse_control(r#"{"t":"nope"}"#),
+            Control::Unknown
+        ));
+    }
+}

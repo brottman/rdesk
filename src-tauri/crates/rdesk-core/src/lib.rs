@@ -20,4 +20,5 @@ pub mod input;
 pub mod io;
 pub mod ipc;
 pub mod protocol;
+pub mod relay;
 pub mod util;

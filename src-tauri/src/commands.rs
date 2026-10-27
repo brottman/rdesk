@@ -97,6 +97,7 @@ pub async fn get_local_info(service: State<'_, Arc<ServiceClient>>) -> Result<Lo
 #[tauri::command]
 pub async fn test_relay(
     state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
     url: String,
     secret: String,
 ) -> Result<relay::RelayCheck, String> {
@@ -105,7 +106,9 @@ pub async fn test_relay(
     }
     let cfg = RelayConfig::from_settings(&url, &secret)
         .ok_or_else(|| "The relay server address is not valid.".to_string())?;
-    relay::check(&cfg, &state.config().id).await
+    service.wait_ready(Duration::from_millis(8000)).await;
+    let config = merged_config(&state, &service);
+    relay::check(&cfg, &config.id).await
 }
 
 #[tauri::command]
@@ -466,18 +469,22 @@ pub async fn regenerate_id(
 #[tauri::command]
 pub async fn discover_peers(
     state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
     timeout_ms: u64,
 ) -> Result<Vec<discovery::Peer>, String> {
-    let config = state.config();
+    service.wait_ready(Duration::from_millis(8000)).await;
+    let config = merged_config(&state, &service);
     discovery::discover(timeout_ms, config.discovery_port, Some(&config.id)).await
 }
 
 #[tauri::command]
 pub async fn contact_peer(
     state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
     target: String,
 ) -> Result<client::ContactInfo, String> {
-    let config = state.config();
+    service.wait_ready(Duration::from_millis(8000)).await;
+    let config = merged_config(&state, &service);
     let relay_cfg = relay_config(&config)?;
     client::contact(
         &target,
@@ -527,7 +534,9 @@ async fn connect_peer_inner(
     preset: String,
 ) -> Result<ConnectInfo, String> {
     let auth_mode = mode.parse::<client::AuthMode>()?;
-    let mut config = state.config();
+    let service = app.state::<Arc<ServiceClient>>();
+    service.wait_ready(Duration::from_millis(8000)).await;
+    let mut config = merged_config(&state, &service);
     let relay_cfg = relay_config(&config)?;
     let settings = CaptureSettings::preset(&preset);
     let connect_target = if address.trim().is_empty() {

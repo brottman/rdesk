@@ -100,6 +100,21 @@ fn main() {
         let target = arg_value(&args, "--target")
             .unwrap_or_else(|| "127.0.0.1:47100".to_string());
         let password = arg_value(&args, "--password").unwrap_or_default();
+        let relay = match (
+            arg_value(&args, "--relay-url"),
+            arg_value(&args, "--relay-secret"),
+        ) {
+            (Some(url), Some(secret)) => {
+                match rdesk_core::relay::RelayConfig::from_settings(&url, &secret) {
+                    Some(cfg) => Some(cfg),
+                    None => {
+                        eprintln!("invalid --relay-url");
+                        return;
+                    }
+                }
+            }
+            _ => None,
+        };
         let runtime = match tokio::runtime::Runtime::new() {
             Ok(runtime) => runtime,
             Err(err) => {
@@ -107,27 +122,45 @@ fn main() {
                 return;
             }
         };
-        runtime.block_on(run_viewer(&target, &password, &out));
+        runtime.block_on(run_viewer(&target, &password, &out, relay));
         return;
     }
 
     println!("rdesk-probe: use --probe, --viewer, or install as a service with --service");
 }
 
-async fn run_viewer(target: &str, password: &str, out: &Path) {
+async fn run_viewer(
+    target: &str,
+    password: &str,
+    out: &Path,
+    relay: Option<rdesk_core::relay::RelayConfig>,
+) {
     use rdesk_core::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON};
+    use rdesk_core::io::BoxedIo;
     use rdesk_core::protocol::{ClientMsg, ServerMsg};
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpStream;
 
-    log(out, format!("viewer connecting to {target}"));
-    let mut stream = match TcpStream::connect(target).await {
-        Ok(stream) => stream,
-        Err(err) => {
-            log(out, format!("viewer connect failed: {err}"));
-            return;
-        }
-    };
+    let mut stream: BoxedIo =
+        if let (Some(id), Some(cfg)) = (rdesk_core::util::normalize_id(target), relay.as_ref()) {
+            log(out, format!("viewer connecting through relay to {id}"));
+            match rdesk_core::relay::connect(cfg, &id).await {
+                Ok(stream) => Box::new(stream),
+                Err(err) => {
+                    log(out, format!("viewer relay connect failed: {err}"));
+                    return;
+                }
+            }
+        } else {
+            log(out, format!("viewer connecting to {target}"));
+            match TcpStream::connect(target).await {
+                Ok(stream) => Box::new(stream),
+                Err(err) => {
+                    log(out, format!("viewer connect failed: {err}"));
+                    return;
+                }
+            }
+        };
     let intro = match crypto::read_intro(&mut stream).await {
         Ok(intro) => intro,
         Err(err) => {

@@ -52,7 +52,7 @@ pub async fn run(
         }
     });
 
-    let (relay_tx, mut relay_rx) = mpsc::channel::<BoxedIo>(4);
+    let (relay_tx, mut relay_rx) = mpsc::channel::<(BoxedIo, String)>(4);
     if let Some(relay_cfg) = cfg.relay.clone() {
         let relay_app = app.clone();
         let relay_id = cfg.id.clone();
@@ -86,16 +86,17 @@ pub async fn run(
                     active.clone(),
                 );
             }
-            Some(io) = relay_rx.recv() => {
+            Some((io, peer)) = relay_rx.recv() => {
+                let label = peer.clone();
                 if let Err(io) = spawn_session(
                     events.clone(),
                     cfg.clone(),
                     io,
-                    "relay".to_string(),
+                    peer,
                     cancel.clone(),
                     active.clone(),
                 ) {
-                    queue_relay_session(events.clone(), cfg.clone(), io, cancel.clone(), active.clone());
+                    queue_relay_session(events.clone(), cfg.clone(), io, label, cancel.clone(), active.clone());
                 }
             }
         }
@@ -168,6 +169,7 @@ fn queue_relay_session(
     events: Arc<dyn HostEvents>,
     cfg: HostConfig,
     io: BoxedIo,
+    peer: String,
     cancel: CancellationToken,
     active: Arc<Mutex<Option<CancellationToken>>>,
 ) {
@@ -185,7 +187,7 @@ fn queue_relay_session(
                 events.clone(),
                 cfg.clone(),
                 stream,
-                "relay".to_string(),
+                peer.clone(),
                 cancel.clone(),
                 active.clone(),
             ) {

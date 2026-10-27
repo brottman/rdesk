@@ -566,8 +566,9 @@ export function SettingsPage({
 
           <p className="settings-hint">
             <Info size={14} />
-            Windows Firewall may ask for access the first time you start hosting. Allow
-            private networks only.
+            The rDesk installer adds a firewall rule for the host port on all network
+            profiles, so remote viewers can reach this machine. The password and approval
+            prompts still gate every session.
           </p>
         </section>
         </div>

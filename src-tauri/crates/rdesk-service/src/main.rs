@@ -22,13 +22,38 @@ use windows_sys::Win32::System::Services::{
     SERVICE_WIN32_OWN_PROCESS,
 };
 
+use rdesk_core::io::BoxedIo;
 use rdesk_core::ipc::{ServiceStatus, UiConfig};
+use rdesk_core::relay::{RelayConfig, RelayHostEvents};
 use rdesk_core::{discovery, util};
 
 const SERVICE_NAME: &str = "rDeskHost";
 
 static CANCEL: OnceLock<CancellationToken> = OnceLock::new();
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Feeds relay status and errors into the UI hub and the service log.
+struct ServiceRelayEvents {
+    hub: Arc<ui::UiHub>,
+}
+
+impl RelayHostEvents for ServiceRelayEvents {
+    fn online(&self, online: bool) {
+        self.hub.update(|status| status.relay = online);
+        log::write(format!(
+            "relay {}",
+            if online { "connected" } else { "disconnected" }
+        ));
+    }
+
+    fn log(&self, message: String) {
+        log::write(message);
+    }
+
+    fn error(&self, message: String) {
+        log::write(message);
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -231,7 +256,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         peer: None,
         monitor: config.monitor_index,
         allow_input: config.allow_input,
-        relay: !config.relay_url.is_empty(),
+        relay: false,
         fps: 0.0,
         kbps: 0.0,
         width: 0,
@@ -260,7 +285,23 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         hub.clone(),
         cancel.clone(),
     ));
-    let (viewer_tx, viewer_rx) = mpsc::channel(1);
+    let (viewer_tx, viewer_rx) = mpsc::channel::<(BoxedIo, String)>(1);
+    if let Some(relay_cfg) = RelayConfig::from_settings(&config.relay_url, &config.relay_secret) {
+        let relay_tx = viewer_tx.clone();
+        let relay_id = config.id.clone();
+        let relay_cancel = cancel.child_token();
+        let relay_events = Arc::new(ServiceRelayEvents { hub: hub.clone() });
+        tokio::spawn(async move {
+            rdesk_core::relay::host_loop(
+                relay_cfg,
+                relay_id,
+                relay_tx,
+                relay_cancel,
+                relay_events,
+            )
+            .await;
+        });
+    }
     if launch_agents {
         tokio::spawn(agent::supervise(
             data_dir.clone(),
@@ -305,7 +346,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, addr)) => {
-                        match viewer_tx.try_send((stream, addr)) {
+                        match viewer_tx.try_send((Box::new(stream), addr.to_string())) {
                             Ok(()) => log::write(format!("viewer queued from {addr}")),
                             Err(_) => log::write(format!(
                                 "viewer from {addr} rejected: a session is already active"

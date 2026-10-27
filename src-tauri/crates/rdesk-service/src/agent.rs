@@ -1,6 +1,5 @@
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
-use std::net::SocketAddr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -8,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID};
@@ -23,6 +21,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_INFORMATION, STARTUPINFOW,
 };
 
+use rdesk_core::io::BoxedIo;
 use rdesk_core::ipc::{read_line, SessionStart};
 use rdesk_core::util;
 
@@ -37,7 +36,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// timeout, it tries again.
 pub async fn supervise(
     data_dir: PathBuf,
-    mut viewers: mpsc::Receiver<(TcpStream, SocketAddr)>,
+    mut viewers: mpsc::Receiver<(BoxedIo, String)>,
     sddl: String,
     cancel: CancellationToken,
     hub: Arc<UiHub>,
@@ -93,12 +92,12 @@ pub async fn supervise(
             _ = cancel.cancelled() => break,
             viewer = viewers.recv() => viewer,
         };
-        let Some((stream, addr)) = viewer else {
+        let Some((stream, peer)) = viewer else {
             break;
         };
         hub.update(|status| {
             status.session_active = true;
-            status.peer = Some(addr.to_string());
+            status.peer = Some(peer.clone());
         });
 
         let current = hub.config();
@@ -108,7 +107,7 @@ pub async fn supervise(
             hostname: util::hostname(),
             monitor: current.monitor_index,
             allow_input: current.allow_input,
-            peer: addr.to_string(),
+            peer: peer.clone(),
         };
         let mut line = match serde_json::to_vec(&start) {
             Ok(line) => line,
@@ -128,9 +127,9 @@ pub async fn supervise(
             continue;
         }
 
-        log::write(format!("proxying viewer {addr} to the agent"));
+        log::write(format!("proxying viewer {peer} to the agent"));
         let (mut agent_read, mut agent_write) = tokio::io::split(server);
-        let (mut viewer_read, mut viewer_write) = stream.into_split();
+        let (mut viewer_read, mut viewer_write) = tokio::io::split(stream);
         let agent_to_viewer = tokio::io::copy(&mut agent_read, &mut viewer_write);
         let viewer_to_agent = tokio::io::copy(&mut viewer_read, &mut agent_write);
 

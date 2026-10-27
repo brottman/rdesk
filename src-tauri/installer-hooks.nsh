@@ -41,8 +41,8 @@
     DetailPrint "Adding rDesk firewall rules"
     nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="rDesk Host (TCP)"'
     nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="rDesk Host (UDP)"'
-    nsExec::ExecToLog 'netsh advfirewall firewall add rule name="rDesk Host (TCP)" dir=in action=allow protocol=TCP localport=47100 profile=private,domain'
-    nsExec::ExecToLog 'netsh advfirewall firewall add rule name="rDesk Host (UDP)" dir=in action=allow protocol=UDP localport=47101 profile=private,domain'
+    nsExec::ExecToLog 'netsh advfirewall firewall add rule name="rDesk Host (TCP)" dir=in action=allow protocol=TCP localport=47100 profile=any'
+    nsExec::ExecToLog 'netsh advfirewall firewall add rule name="rDesk Host (UDP)" dir=in action=allow protocol=UDP localport=47101 profile=any'
   done:
 !macroend
 

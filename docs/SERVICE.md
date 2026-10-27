@@ -53,8 +53,8 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   service (`ui connected`).
 - M4b (installer) done: NSIS is `perMachine`; `beforeBuildCommand` stages
   `rdesk-service.exe`/`rdesk-agent.exe` as Tauri sidecars, and
-  `installer-hooks.nsh` registers the service, adds Private/Domain firewall
-  rules, and on uninstall kills the agent, stops/deletes the service, and
+  `installer-hooks.nsh` registers the service, adds firewall rules for all
+  profiles, and on uninstall kills the agent, stops/deletes the service, and
   removes the rules. A first per-machine install removes a legacy per-user
   install (HKCU location + `%LOCALAPPDATA%\rDesk`) while keeping its AppData
   config, which the service imports. Silent install, install-over-install,
@@ -254,10 +254,13 @@ should re-enumerate monitors after each desktop change instead of caching them.
 ## Networking
 
 - The service owns `host_port` (default 47100), `discovery_port` (47101), and the
-  relay registration. It reuses the existing `engine::discovery` and
-  `engine::relay` modules.
+  relay registration. It reuses the existing `rdesk_core::discovery` and
+  `rdesk_core::relay` modules.
 - The relay's host registration must exist before logon, so it belongs to the
-  service, not the agent.
+  service, not the agent. The relay client moved into `rdesk-core`; the service
+  registers at startup, feeds relay tunnels into the same viewer queue as TCP
+  connections, and reports the live `relay` flag. Verified by connecting with
+  the 9-digit ID through the relay (20 frames).
 - The service routes every accepted stream to the console agent. If no agent can
   be started, it closes the connection with a host error event and a log line.
 - The existing single-session limit is enforced by the service. One viewer, one
@@ -375,8 +378,9 @@ Implemented:
     `$PROFILE\AppData\Local\rDesk`). Its AppData config is kept so the service
     imports the existing host identity, password, and relay settings.
   - `NSIS_HOOK_POSTINSTALL`: `rdesk-service.exe --install` creates/starts
-    `rDeskHost`, and firewall rules allow TCP 47100 / UDP 47101 on Private and
-    Domain.
+    `rDeskHost`, and firewall rules allow TCP 47100 / UDP 47101 on all profiles
+    (Domain, Private, and Public). The host is password/approval protected, but
+    this means the port is reachable on whichever network the machine uses.
   - `NSIS_HOOK_PREUNINSTALL`: kills the agent, stops/deletes the service, and
     removes the firewall rules.
 - Uninstall keeps `C:\ProgramData\rDesk` (host config and saved secrets) by
