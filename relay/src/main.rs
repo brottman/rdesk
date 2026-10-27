@@ -364,30 +364,30 @@ async fn run_host(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
     let (mut sink, mut stream) = ws.split();
     let (control, mut commands) = mpsc::channel(CONTROL_QUEUE);
 
-    let generation = {
+    // A service restart can leave the previous host control connection
+    // half-open. Let the newest registration take over the ID instead of
+    // refusing it; dropping the old sender closes that connection, and its
+    // cleanup checks the generation so it cannot remove the new slot.
+    let (generation, replaced) = {
         let mut registry = shared.registry.lock().expect("registry lock poisoned");
-        let existing = registry.hosts.contains_key(&id);
-        if !existing {
-            let generation = registry.sequence;
-            registry.sequence += 1;
-            registry.hosts.insert(
+        let generation = registry.sequence;
+        registry.sequence += 1;
+        let replaced = registry
+            .hosts
+            .insert(
                 id.clone(),
                 HostSlot {
                     generation,
                     control,
                     busy: false,
                 },
-            );
-            Some(generation)
-        } else {
-            None
-        }
+            )
+            .is_some();
+        (generation, replaced)
     };
-
-    let Some(generation) = generation else {
-        refuse(sink, "This device ID is already connected to the relay.").await;
-        return;
-    };
+    if replaced {
+        log(&format!("{addr}: host {id} replaced an existing registration"));
+    }
 
     if sink.send(Message::text(r#"{"t":"ready"}"#)).await.is_err() {
         remove_host(&shared, &id, generation);
