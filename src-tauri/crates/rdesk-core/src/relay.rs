@@ -96,13 +96,29 @@ impl RelayConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayCheck {
     /// Whether the supplied device ID is currently registered with the relay.
     pub online: bool,
     /// Round-trip time for the WebSocket handshake and the presence reply.
     pub latency_ms: u64,
+}
+
+/// One host currently registered with the relay, as reported by `/devices`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayDevice {
+    pub id: String,
+    /// Friendly machine name reported at registration. Empty for hosts that
+    /// registered before metadata was added.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    /// The relay is holding a viewer pairing for this host.
+    #[serde(default)]
+    pub busy: bool,
 }
 
 /// Accept `https://`, `http://`, `wss://`, `ws://`, or a bare host and return a
@@ -143,8 +159,30 @@ pub fn normalize_base(raw: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{rest}"))
 }
 
-fn endpoint(base: &str, path: &str, param: &str, value: &str) -> String {
-    format!("{base}{path}?{param}={value}")
+fn endpoint(base: &str, path: &str, params: &[(&str, &str)]) -> String {
+    let mut url = format!("{base}{path}");
+    for (index, (key, value)) in params.iter().enumerate() {
+        url.push(if index == 0 { '?' } else { '&' });
+        url.push_str(key);
+        url.push('=');
+        url.push_str(&encode_query(value));
+    }
+    url
+}
+
+/// Percent-encode a query value. Host names can contain spaces and other
+/// characters that are not valid in a URL.
+fn encode_query(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
 }
 
 #[derive(Debug, Deserialize)]
@@ -154,6 +192,7 @@ enum Control {
     Attached,
     Session { token: String },
     Presence { online: bool },
+    Devices { devices: Vec<RelayDevice> },
     Error { #[serde(default)] message: String },
     #[serde(other)]
     Unknown,
@@ -165,7 +204,7 @@ fn parse_control(text: &str) -> Control {
 
 /// Ask the relay whether a device is currently registered.
 pub async fn probe(cfg: &RelayConfig, id: &str) -> Result<(), String> {
-    let mut ws = dial(cfg, "/presence", "id", id).await?;
+    let mut ws = dial(cfg, "/presence", &[("id", id)]).await?;
     match wait_control(&mut ws, CONTROL_TIMEOUT).await? {
         Control::Presence { online: true } => Ok(()),
         Control::Presence { online: false } => Err(
@@ -181,12 +220,28 @@ pub async fn probe(cfg: &RelayConfig, id: &str) -> Result<(), String> {
     }
 }
 
+/// List the hosts currently registered with the relay. Requires the same
+/// secret as the other endpoints; the relay has no accounts, so every device
+/// holding the secret can see the list.
+pub async fn list_devices(cfg: &RelayConfig) -> Result<Vec<RelayDevice>, String> {
+    let mut ws = dial(cfg, "/devices", &[]).await?;
+    match wait_control(&mut ws, CONTROL_TIMEOUT).await? {
+        Control::Devices { devices } => Ok(devices),
+        Control::Error { message } => Err(if message.is_empty() {
+            "The relay rejected the request".to_string()
+        } else {
+            message
+        }),
+        _ => Err("The relay server sent an unexpected response".to_string()),
+    }
+}
+
 /// Verify that the relay answers and accepts our secret. Unlike [`probe`], this
 /// succeeds even when the device ID is offline, so Settings can confirm the
 /// server before hosting starts.
 pub async fn check(cfg: &RelayConfig, id: &str) -> Result<RelayCheck, String> {
     let started = std::time::Instant::now();
-    let mut ws = dial(cfg, "/presence", "id", id).await?;
+    let mut ws = dial(cfg, "/presence", &[("id", id)]).await?;
     let control = wait_control(&mut ws, CONTROL_TIMEOUT).await?;
     let latency_ms = started.elapsed().as_millis() as u64;
 
@@ -203,7 +258,7 @@ pub async fn check(cfg: &RelayConfig, id: &str) -> Result<RelayCheck, String> {
 
 /// Open an encrypted-tunnel byte stream to a host through the relay.
 pub async fn connect(cfg: &RelayConfig, id: &str) -> Result<RelayStream, String> {
-    let mut ws = dial(cfg, "/connect", "id", id).await?;
+    let mut ws = dial(cfg, "/connect", &[("id", id)]).await?;
     match wait_control(&mut ws, PAIR_TIMEOUT).await? {
         Control::Attached => Ok(spawn_bridge(ws)),
         Control::Error { message } => Err(if message.is_empty() {
@@ -217,9 +272,14 @@ pub async fn connect(cfg: &RelayConfig, id: &str) -> Result<RelayStream, String>
 
 /// Maintain the host's outbound control connection and push one byte stream per
 /// attached viewer into `sessions` as `(stream, "relay")`.
+///
+/// `name` and `version` are stored by the relay and shown in the viewer's
+/// relay device list.
 pub async fn host_loop(
     cfg: RelayConfig,
     id: String,
+    name: String,
+    version: String,
     sessions: mpsc::Sender<(BoxedIo, String)>,
     cancel: CancellationToken,
     events: Arc<dyn RelayHostEvents>,
@@ -232,7 +292,17 @@ pub async fn host_loop(
             break;
         }
 
-        let result = host_connection(&cfg, &id, &sessions, &cancel, &mut backoff, &events).await;
+        let result = host_connection(
+            &cfg,
+            &id,
+            &name,
+            &version,
+            &sessions,
+            &cancel,
+            &mut backoff,
+            &events,
+        )
+        .await;
         events.online(false);
 
         if cancel.is_cancelled() {
@@ -259,12 +329,19 @@ pub async fn host_loop(
 async fn host_connection(
     cfg: &RelayConfig,
     id: &str,
+    name: &str,
+    version: &str,
     sessions: &mpsc::Sender<(BoxedIo, String)>,
     cancel: &CancellationToken,
     backoff: &mut u64,
     events: &Arc<dyn RelayHostEvents>,
 ) -> Result<(), String> {
-    let mut ws = dial(cfg, "/host", "id", id).await?;
+    let mut ws = dial(
+        cfg,
+        "/host",
+        &[("id", id), ("name", name), ("version", version)],
+    )
+    .await?;
     match wait_control(&mut ws, CONTROL_TIMEOUT).await? {
         Control::Ready => {}
         Control::Error { message } => {
@@ -349,7 +426,7 @@ async fn host_connection(
 }
 
 async fn open_data(cfg: &RelayConfig, token: &str) -> Result<RelayStream, String> {
-    let mut ws = dial(cfg, "/data", "token", token).await?;
+    let mut ws = dial(cfg, "/data", &[("token", token)]).await?;
     match wait_control(&mut ws, DIAL_TIMEOUT).await? {
         Control::Attached => Ok(spawn_bridge(ws)),
         Control::Error { message } => Err(if message.is_empty() {
@@ -361,8 +438,8 @@ async fn open_data(cfg: &RelayConfig, token: &str) -> Result<RelayStream, String
     }
 }
 
-async fn dial(cfg: &RelayConfig, path: &str, param: &str, value: &str) -> Result<Ws, String> {
-    let url = endpoint(&cfg.url, path, param, value);
+async fn dial(cfg: &RelayConfig, path: &str, params: &[(&str, &str)]) -> Result<Ws, String> {
+    let url = endpoint(&cfg.url, path, params);
     let mut request = url
         .clone()
         .into_client_request()
@@ -516,6 +593,8 @@ mod tests {
         let handle = tokio::spawn(host_loop(
             cfg,
             "123456789".to_string(),
+            "Test PC".to_string(),
+            "0.0.0".to_string(),
             sessions,
             cancel.clone(),
             events.clone(),
@@ -565,8 +644,16 @@ mod tests {
     #[test]
     fn endpoints_carry_the_lookup_value() {
         assert_eq!(
-            endpoint("wss://relay.example.com", "/host", "id", "123456789"),
+            endpoint("wss://relay.example.com", "/host", &[("id", "123456789")]),
             "wss://relay.example.com/host?id=123456789"
+        );
+        assert_eq!(
+            endpoint(
+                "wss://relay.example.com",
+                "/host",
+                &[("id", "123456789"), ("name", "DESK TOP"), ("version", "0.1.20")]
+            ),
+            "wss://relay.example.com/host?id=123456789&name=DESK%20TOP&version=0.1.20"
         );
     }
 
@@ -581,6 +668,16 @@ mod tests {
             parse_control(r#"{"t":"presence","online":true}"#),
             Control::Presence { online: true }
         ));
+        match parse_control(
+            r#"{"t":"devices","devices":[{"id":"123456789","name":"FALCON","version":"0.1.20","busy":true}]}"#,
+        ) {
+            Control::Devices { devices } => {
+                assert_eq!(devices.len(), 1);
+                assert_eq!(devices[0].name, "FALCON");
+                assert!(devices[0].busy);
+            }
+            _ => panic!("devices did not parse"),
+        }
         assert!(matches!(
             parse_control(r#"{"t":"nope"}"#),
             Control::Unknown

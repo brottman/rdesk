@@ -133,6 +133,19 @@ pub async fn test_relay(
 }
 
 #[tauri::command]
+pub async fn list_relay_devices(
+    state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
+) -> Result<Vec<relay::RelayDevice>, String> {
+    service.wait_ready(Duration::from_millis(8000)).await;
+    let config = merged_config(&state, &service);
+    let cfg = relay_config(&config)?.ok_or_else(|| {
+        "No relay server is configured. Add one in Settings → Network.".to_string()
+    })?;
+    relay::list_devices(&cfg).await
+}
+
+#[tauri::command]
 pub fn list_monitors() -> Result<Vec<capture::Monitor>, String> {
     capture::list_monitors()
 }

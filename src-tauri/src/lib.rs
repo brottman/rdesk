@@ -37,6 +37,7 @@ pub fn run() {
             commands::restart_service,
             commands::get_local_info,
             commands::test_relay,
+            commands::list_relay_devices,
             commands::list_monitors,
             commands::start_host,
             commands::stop_host,

@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Eye,
   EyeOff,
+  Globe,
   Hash,
   History,
   KeyRound,
@@ -37,6 +38,7 @@ import {
   type ContactInfo,
   type Peer,
   type PresetId,
+  type RelayDevice,
   type SavedDevice,
 } from "../lib/types";
 import type { ToastKind } from "../components/Toast";
@@ -119,17 +121,21 @@ export function HomePage({
     null,
   );
   const [formError, setFormError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"recent" | "nearby">("recent");
+  const [tab, setTab] = useState<"recent" | "nearby" | "relay">("recent");
   const [recent, setRecent] = useState<RecentSession[]>([]);
   const [peers, setPeers] = useState<Peer[]>([]);
   const [scanning, setScanning] = useState(false);
   const [scanned, setScanned] = useState(false);
+  const [relayDevices, setRelayDevices] = useState<RelayDevice[]>([]);
+  const [relayDevicesLoading, setRelayDevicesLoading] = useState(false);
+  const [relayDevicesError, setRelayDevicesError] = useState<string | null>(null);
   const [testingRelay, setTestingRelay] = useState(false);
   const [relayCheck, setRelayCheck] = useState<{ ok: boolean; text: string } | null>(
     null,
   );
   const passwordRef = useRef<HTMLInputElement>(null);
   const scanningRef = useRef(false);
+  const relayDevicesRef = useRef(false);
   const connectPromise = useRef<Promise<ConnectInfo | null> | null>(null);
   const loadedFromSaved = useRef(false);
   const rememberRef = useRef(rememberPassword);
@@ -144,6 +150,14 @@ export function HomePage({
   useEffect(() => {
     setPreset(presetId(config.viewerPreset));
   }, [config.viewerPreset]);
+
+  // The relay list is a live snapshot, so refresh it while the tab is open.
+  useEffect(() => {
+    if (tab !== "relay") return;
+    void loadRelayDevices();
+    const timer = window.setInterval(() => void loadRelayDevices(), 10000);
+    return () => window.clearInterval(timer);
+  }, [tab, config.relayUrl, config.relaySecret]);
 
   useEffect(() => {
     const url = config.relayUrl.trim();
@@ -219,6 +233,22 @@ export function HomePage({
     } finally {
       scanningRef.current = false;
       setScanning(false);
+    }
+  }
+
+  async function loadRelayDevices() {
+    if (relayDevicesRef.current) return;
+    relayDevicesRef.current = true;
+    setRelayDevicesLoading(true);
+    setRelayDevicesError(null);
+    try {
+      setRelayDevices(await api.listRelayDevices());
+    } catch (error) {
+      setRelayDevices([]);
+      setRelayDevicesError(errorText(error));
+    } finally {
+      relayDevicesRef.current = false;
+      setRelayDevicesLoading(false);
     }
   }
 
@@ -333,6 +363,13 @@ export function HomePage({
   function chooseRecent(item: RecentSession) {
     setTarget(item.target);
     void startContact(item.target, item.hostId);
+  }
+
+  function chooseRelayDevice(device: RelayDevice) {
+    if (device.busy) return;
+    const next = `relay:${device.id}`;
+    setTarget(next);
+    void startContact(next, device.id);
   }
 
   async function submitFlow(event: React.FormEvent) {
@@ -931,11 +968,34 @@ export function HomePage({
               >
                 <Radar size={15} /> Nearby
               </button>
+              <button
+                role="tab"
+                aria-selected={tab === "relay"}
+                className={tab === "relay" ? "active" : ""}
+                onClick={() => setTab("relay")}
+              >
+                <Globe size={15} /> Relay
+              </button>
             </div>
-            <button className="text-button" onClick={() => void scan()} disabled={scanning}>
-              {scanning ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-              {scanning ? "Scanning" : "Scan LAN"}
-            </button>
+            {tab === "relay" ? (
+              <button
+                className="text-button"
+                onClick={() => void loadRelayDevices()}
+                disabled={relayDevicesLoading}
+              >
+                {relayDevicesLoading ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+                {relayDevicesLoading ? "Refreshing" : "Refresh"}
+              </button>
+            ) : (
+              <button className="text-button" onClick={() => void scan()} disabled={scanning}>
+                {scanning ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                {scanning ? "Scanning" : "Scan LAN"}
+              </button>
+            )}
           </div>
 
           <div className="peer-list" role="tabpanel">
@@ -968,6 +1028,57 @@ export function HomePage({
                       </span>
                     )}
                     <span className="peer-action">Use</span>
+                  </button>
+                ))
+              )
+            ) : tab === "relay" ? (
+              relayDevicesError ? (
+                <div className="empty-state">
+                  <Globe size={24} />
+                  <strong>Relay list unavailable</strong>
+                  <span>{relayDevicesError}</span>
+                </div>
+              ) : relayDevices.length === 0 ? (
+                <div className="empty-state">
+                  <Globe size={24} />
+                  <strong>
+                    {relayDevicesLoading ? "Checking the relay…" : "No devices online"}
+                  </strong>
+                  <span>
+                    {config.relayUrl.trim()
+                      ? "Start remote control on another device that uses this relay."
+                      : "No relay server configured. Add one in Settings › Network."}
+                  </span>
+                </div>
+              ) : (
+                relayDevices.map((device) => (
+                  <button
+                    key={device.id}
+                    className="peer-row"
+                    disabled={device.busy}
+                    onClick={() => chooseRelayDevice(device)}
+                  >
+                    <span className={`peer-avatar${device.busy ? "" : " online"}`}>
+                      <Monitor size={18} />
+                    </span>
+                    <span className="peer-info">
+                      <strong>{device.name || "Unnamed device"}</strong>
+                      <span>
+                        {formatId(device.id)}
+                        {device.version ? ` · v${device.version}` : ""}
+                        {device.busy ? " · in session" : ""}
+                      </span>
+                    </span>
+                    {device.busy ? (
+                      <span className="saved-pill">In session</span>
+                    ) : (
+                      savedByHost.has(device.id) && (
+                        <span className="saved-pill">
+                          <KeyRound size={11} /> Saved
+                        </span>
+                      )
+                    )}
+                    <span className="peer-action">{device.busy ? "Busy" : "Use"}</span>
                   </button>
                 ))
               )

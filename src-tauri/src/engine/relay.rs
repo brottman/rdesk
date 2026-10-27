@@ -12,7 +12,7 @@ use rdesk_core::io::BoxedIo;
 use rdesk_core::relay::RelayHostEvents;
 
 pub use rdesk_core::relay::{
-    check, connect, normalize_base, probe, RelayCheck, RelayConfig,
+    check, connect, list_devices, normalize_base, probe, RelayCheck, RelayConfig, RelayDevice,
 };
 
 struct TauriRelayEvents {
@@ -41,5 +41,14 @@ pub async fn host_loop(
     cancel: CancellationToken,
 ) {
     let events = Arc::new(TauriRelayEvents { app });
-    rdesk_core::relay::host_loop(cfg, id, sessions, cancel, events).await;
+    rdesk_core::relay::host_loop(
+        cfg,
+        id,
+        rdesk_core::util::hostname(),
+        rdesk_core::APP_VERSION.to_string(),
+        sessions,
+        cancel,
+        events,
+    )
+    .await;
 }

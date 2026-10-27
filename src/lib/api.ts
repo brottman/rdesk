@@ -10,6 +10,7 @@ import type {
   Peer,
   PresetId,
   RelayCheck,
+  RelayDevice,
   SavedDevice,
   SaveConfigResult,
   UpdateCheck,
@@ -24,6 +25,7 @@ export const api = {
   getHostStatus: () => invoke<HostStatus>("get_host_status"),
   testRelay: (url: string, secret: string) =>
     invoke<RelayCheck>("test_relay", { url, secret }),
+  listRelayDevices: () => invoke<RelayDevice[]>("list_relay_devices"),
   startHost: (monitorIndex: number, allowInput: boolean) =>
     invoke<HostStatus>("start_host", { monitorIndex, allowInput }),
   stopHost: () => invoke<void>("stop_host"),

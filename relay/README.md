@@ -12,6 +12,7 @@ sees source addresses, device IDs, session timing, and ciphertext sizes.
 host    --outbound wss-->  /host      register ID, receive session tokens
 host    --outbound wss-->  /data      one data tunnel per viewer
 viewer  --outbound wss-->  /presence  online check
+viewer  --outbound wss-->  /devices   list every host currently online
 viewer  --outbound wss-->  /connect   pairing request (held until the host attaches)
 viewer  --outbound wss-->  /connect   same socket becomes the data tunnel
 ```
@@ -138,6 +139,9 @@ Run it on an internal network and let your TLS proxy reach `rdesk-relay:8790`.
 2. Viewer: same relay URL and secret. Enter the host's 9-digit ID and continue.
    The viewer tries LAN discovery first and falls back to the relay when the ID is
    not on the local network.
+3. The **Relay** tab lists every host currently registered with the relay (name,
+   version, available/in session). It refreshes every 10 seconds. The list is
+   visible to anyone who has the relay secret.
 3. A host that is not registered gets "device is not connected to the relay" instead
    of a timeout.
 
@@ -152,8 +156,9 @@ expires after 90 seconds.
 
 | Endpoint | Auth | Behavior |
 | --- | --- | --- |
-| `GET /host?id=<9 digits>` | Bearer | Registers the ID. Replies `{"t":"ready"}`, then one `{"t":"session","token":"…"}` per viewer. Closes on duplicate registration. |
+| `GET /host?id=<9 digits>&name=<label>&version=<app version>` | Bearer | Registers the ID. Replies `{"t":"ready"}`, then one `{"t":"session","token":"…"}` per viewer. Closes on duplicate registration. `name` and `version` are optional. |
 | `GET /presence?id=<9 digits>` | Bearer | Replies `{"t":"presence","online":bool}` and closes. |
+| `GET /devices` | Bearer | Replies `{"t":"devices","devices":[{"id","name","version","busy"}]}` and closes. Lists every registered host, sorted by name. `busy` means a viewer is pairing or in session. |
 | `GET /connect?id=<9 digits>` | Bearer | Pairs with the registered host. Replies `{"t":"error","message":"…"}` if the device is offline/busy, otherwise waits. |
 | `GET /data?token=<48 hex>` | Bearer | Host side of a paired session. |
 

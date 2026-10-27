@@ -310,6 +310,8 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
             rdesk_core::relay::host_loop(
                 relay_cfg,
                 relay_id,
+                util::hostname(),
+                rdesk_core::APP_VERSION.to_string(),
                 relay_tx,
                 relay_cancel,
                 relay_events,

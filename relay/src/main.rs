@@ -11,6 +11,7 @@
 //! host  --(outbound wss)-->  /data      one data tunnel per viewer
 //! viewer --(outbound wss)--> /connect   pairing request
 //! viewer --(outbound wss)--> /presence  online check
+//! viewer --(outbound wss)--> /devices   list every registered host
 //! viewer ------------------> /connect   held open, becomes the other half
 //! ```
 //!
@@ -62,17 +63,22 @@ enum Role {
     Connect,
     Data,
     Presence,
+    Devices,
 }
 
 struct RequestInfo {
     role: Role,
     value: String,
+    name: String,
+    version: String,
 }
 
 struct HostSlot {
     generation: u64,
     control: mpsc::Sender<ControlMsg>,
     busy: bool,
+    name: String,
+    version: String,
 }
 
 enum ControlMsg {
@@ -293,12 +299,13 @@ async fn serve(stream: TcpStream, addr: SocketAddr, shared: Arc<Shared>) {
     match info.role {
         Role::Host => {
             log(&format!("{addr}: host registered for {}", info.value));
-            run_host(ws, info.value, addr, shared).await;
+            run_host(ws, info.value, info.name, info.version, addr, shared).await;
             log(&format!("{addr}: host registration closed"));
         }
         Role::Connect => run_viewer(ws, info.value, addr, shared).await,
         Role::Data => run_data(ws, info.value, addr, shared).await,
         Role::Presence => run_presence(ws, info.value, addr, shared).await,
+        Role::Devices => run_devices(ws, shared).await,
     }
 }
 
@@ -324,6 +331,14 @@ fn validate_request(request: &Request, secret: &str) -> Result<RequestInfo, (Sta
             if !valid_id(&id) {
                 return Err((StatusCode::BAD_REQUEST, "Invalid device ID"));
             }
+            let (name, version) = if path == "/host" {
+                (
+                    sanitize_meta(&query_param(query, "name").unwrap_or_default(), 64),
+                    sanitize_meta(&query_param(query, "version").unwrap_or_default(), 32),
+                )
+            } else {
+                (String::new(), String::new())
+            };
             Ok(RequestInfo {
                 role: match path {
                     "/host" => Role::Host,
@@ -331,8 +346,16 @@ fn validate_request(request: &Request, secret: &str) -> Result<RequestInfo, (Sta
                     _ => Role::Presence,
                 },
                 value: id,
+                name,
+                version,
             })
         }
+        "/devices" => Ok(RequestInfo {
+            role: Role::Devices,
+            value: String::new(),
+            name: String::new(),
+            version: String::new(),
+        }),
         "/data" => {
             let token = query_param(query, "token").unwrap_or_default();
             if token.len() != 48 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -341,6 +364,8 @@ fn validate_request(request: &Request, secret: &str) -> Result<RequestInfo, (Sta
             Ok(RequestInfo {
                 role: Role::Data,
                 value: token,
+                name: String::new(),
+                version: String::new(),
             })
         }
         _ => Err((StatusCode::NOT_FOUND, "Unknown relay endpoint")),
@@ -356,11 +381,59 @@ fn valid_id(id: &str) -> bool {
 fn query_param(query: Option<&str>, key: &str) -> Option<String> {
     query?.split('&').find_map(|part| {
         let (name, value) = part.split_once('=')?;
-        (name == key && !value.is_empty()).then(|| value.to_string())
+        (name == key && !value.is_empty()).then(|| decode_query(value))
     })
 }
 
-async fn run_host(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
+/// Percent-decode a query value. Device names may contain spaces and other
+/// characters that the client has to escape.
+fn decode_query(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
+                decoded.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Device names and versions come from the client, so keep them bounded and
+/// free of control characters before they are shown to other viewers.
+fn sanitize_meta(value: &str, max_chars: usize) -> String {
+    value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+async fn run_host(
+    ws: Ws,
+    id: String,
+    name: String,
+    version: String,
+    addr: SocketAddr,
+    shared: Arc<Shared>,
+) {
     let (mut sink, mut stream) = ws.split();
     let (control, mut commands) = mpsc::channel(CONTROL_QUEUE);
 
@@ -380,6 +453,8 @@ async fn run_host(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
                     generation,
                     control,
                     busy: false,
+                    name,
+                    version,
                 },
             )
             .is_some();
@@ -439,6 +514,43 @@ async fn run_presence(ws: Ws, id: String, _addr: SocketAddr, shared: Arc<Shared>
     let _ = sink.send(Message::text(payload)).await;
     let _ = sink.close().await;
     // Drain until the peer closes so the socket shuts down cleanly.
+    let _ = timeout(Duration::from_secs(5), async {
+        while let Some(Ok(_)) = stream.next().await {}
+    })
+    .await;
+}
+
+/// Snapshot of every host currently registered with the relay, sorted by name.
+/// Like the other endpoints it is behind the shared secret; the relay has no
+/// per-device identity, so every client with the secret sees the same list.
+async fn run_devices(ws: Ws, shared: Arc<Shared>) {
+    let devices = {
+        let registry = shared.registry.lock().expect("registry lock poisoned");
+        let mut devices: Vec<_> = registry
+            .hosts
+            .iter()
+            .map(|(id, host)| {
+                json!({
+                    "id": id,
+                    "name": host.name,
+                    "version": host.version,
+                    "busy": host.busy,
+                })
+            })
+            .collect();
+        devices.sort_by_key(|device| {
+            (
+                device["name"].as_str().unwrap_or_default().to_lowercase(),
+                device["id"].as_str().unwrap_or_default().to_string(),
+            )
+        });
+        devices
+    };
+
+    let (mut sink, mut stream) = ws.split();
+    let payload = json!({"t": "devices", "devices": devices}).to_string();
+    let _ = sink.send(Message::text(payload)).await;
+    let _ = sink.close().await;
     let _ = timeout(Duration::from_secs(5), async {
         while let Some(Ok(_)) = stream.next().await {}
     })
@@ -723,6 +835,17 @@ mod tests {
         assert_eq!(query_param(Some("id="), "id"), None);
         assert_eq!(query_param(Some("token=abc&id=1"), "id").as_deref(), Some("1"));
         assert_eq!(query_param(None, "id"), None);
+        assert_eq!(
+            query_param(Some("name=DESK%20TOP&version=0.1.20"), "name").as_deref(),
+            Some("DESK TOP")
+        );
+    }
+
+    #[test]
+    fn device_metadata_is_bounded() {
+        assert_eq!(sanitize_meta("  FALCON  ", 64), "FALCON");
+        assert_eq!(sanitize_meta("A\u{7}B", 64), "AB");
+        assert_eq!(sanitize_meta(&"x".repeat(80), 64).chars().count(), 64);
     }
 
     #[test]
@@ -866,5 +989,36 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let mut probe = client(address, &format!("/presence?id={id}")).await;
         assert_eq!(next_json(&mut probe).await["online"], true);
+    }
+
+    #[tokio::test]
+    async fn devices_lists_registered_hosts_with_metadata() {
+        let address = start_test_relay().await;
+
+        let mut empty = client(address, "/devices").await;
+        let listing = next_json(&mut empty).await;
+        assert_eq!(listing["t"], "devices");
+        assert_eq!(listing["devices"].as_array().unwrap().len(), 0);
+
+        let mut host = client(
+            address,
+            "/host?id=123456789&name=DESK%20TOP&version=0.1.20",
+        )
+        .await;
+        assert_eq!(next_json(&mut host).await["t"], "ready");
+
+        let mut listing_ws = client(address, "/devices").await;
+        let listing = next_json(&mut listing_ws).await;
+        assert_eq!(listing["devices"][0]["id"], "123456789");
+        assert_eq!(listing["devices"][0]["name"], "DESK TOP");
+        assert_eq!(listing["devices"][0]["version"], "0.1.20");
+        assert_eq!(listing["devices"][0]["busy"], false);
+
+        // A registering viewer marks the host busy until the session finishes.
+        let viewer = client(address, "/connect?id=123456789").await;
+        assert_eq!(next_json(&mut host).await["t"], "session");
+        let mut busy = client(address, "/devices").await;
+        assert_eq!(next_json(&mut busy).await["devices"][0]["busy"], true);
+        drop(viewer);
     }
 }

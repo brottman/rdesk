@@ -74,6 +74,14 @@ export interface SaveConfigResult {
   restartRequired: boolean;
 }
 
+/** A host currently registered with the relay server. */
+export interface RelayDevice {
+  id: string;
+  name: string;
+  version: string;
+  busy: boolean;
+}
+
 export interface ConnectInfo {
   viewerId: number;
   wsUrl: string;
