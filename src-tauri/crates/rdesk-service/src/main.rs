@@ -1,6 +1,7 @@
 mod agent;
 mod config;
 mod control;
+mod firewall;
 mod log;
 mod pipe;
 mod ui;
@@ -232,6 +233,10 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
             "configured"
         }
     ));
+
+    // The installer only knows the default ports; follow the imported or
+    // customized config so direct connections reach the real listener.
+    firewall::ensure(config.host_port, config.discovery_port);
     if !config.auto_start {
         log::write("auto-start is disabled in the config; the service still listens");
     }

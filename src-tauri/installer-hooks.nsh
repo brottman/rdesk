@@ -36,13 +36,11 @@
 
 !macro NSIS_HOOK_POSTINSTALL
   IfFileExists "$INSTDIR\rdesk-service.exe" 0 done
-    DetailPrint "Installing the rDesk Windows service"
-    ExecWait '"$INSTDIR\rdesk-service.exe" --install'
-    DetailPrint "Adding rDesk firewall rules"
+    DetailPrint "Clearing old rDesk firewall rules"
     nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="rDesk Host (TCP)"'
     nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="rDesk Host (UDP)"'
-    nsExec::ExecToLog 'netsh advfirewall firewall add rule name="rDesk Host (TCP)" dir=in action=allow protocol=TCP localport=47100 profile=any'
-    nsExec::ExecToLog 'netsh advfirewall firewall add rule name="rDesk Host (UDP)" dir=in action=allow protocol=UDP localport=47101 profile=any'
+    DetailPrint "Installing the rDesk Windows service"
+    ExecWait '"$INSTDIR\rdesk-service.exe" --install'
   done:
 !macroend
 

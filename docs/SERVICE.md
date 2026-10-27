@@ -53,11 +53,14 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   service (`ui connected`).
 - M4b (installer) done: NSIS is `perMachine`; `beforeBuildCommand` stages
   `rdesk-service.exe`/`rdesk-agent.exe` as Tauri sidecars, and
-  `installer-hooks.nsh` registers the service, adds firewall rules for all
-  profiles, and on uninstall kills the agent, stops/deletes the service, and
-  removes the rules. A first per-machine install removes a legacy per-user
-  install (HKCU location + `%LOCALAPPDATA%\rDesk`) while keeping its AppData
-  config, which the service imports. Silent install, install-over-install,
+  `installer-hooks.nsh` registers the service, clears old firewall rules, and
+  on uninstall kills the agent, stops/deletes the service, and removes the
+  rules. The service recreates the TCP/UDP rules for its configured ports at
+  every start, so custom ports (for example using 8790 as the host port) are
+  allowed too.
+  A first per-machine install removes a legacy per-user install (HKCU location
+  + `%LOCALAPPDATA%\rDesk`) while keeping its AppData config, which the service
+  imports. Silent install, install-over-install,
   per-user → per-machine migration, and silent uninstall were verified: no
   leftover agent, service, rules, or install files.
 - Updates with the per-machine installer: the app still downloads over HTTP
@@ -377,10 +380,12 @@ Implemented:
     (`HKCU\Software\rDesk\rDesk` location, falling back to
     `$PROFILE\AppData\Local\rDesk`). Its AppData config is kept so the service
     imports the existing host identity, password, and relay settings.
-  - `NSIS_HOOK_POSTINSTALL`: `rdesk-service.exe --install` creates/starts
-    `rDeskHost`, and firewall rules allow TCP 47100 / UDP 47101 on all profiles
-    (Domain, Private, and Public). The host is password/approval protected, but
-    this means the port is reachable on whichever network the machine uses.
+  - `NSIS_HOOK_POSTINSTALL`: clears old `rDesk Host` rules, then starts
+    `rDeskHost`. The service creates the TCP/UDP rules for its **configured**
+    host and discovery ports on all profiles (Domain, Private, and Public), so
+    a custom port is not left blocked. The host is password/approval
+    protected, but this means the port is reachable on whichever network the
+    machine uses.
   - `NSIS_HOOK_PREUNINSTALL`: kills the agent, stops/deletes the service, and
     removes the firewall rules.
 - Uninstall keeps `C:\ProgramData\rDesk` (host config and saved secrets) by
