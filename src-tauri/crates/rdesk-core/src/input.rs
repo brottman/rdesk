@@ -176,6 +176,152 @@ impl InputState {
     }
 }
 
+#[cfg(windows)]
+mod worker {
+    use std::ptr::null_mut;
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    use crate::capture::list_monitors;
+    use crate::desktop;
+
+    use super::{ClientMsg, InputState, Monitor};
+
+    enum InputCommand {
+        Apply(ClientMsg),
+        ReleaseAll,
+        SetMonitor(Monitor),
+        Stop,
+    }
+
+    /// Dedicated input thread. It attaches to the current input desktop, which
+    /// is what lets `SendInput` work on the Winlogon/UAC desktops. Input must
+    /// not be injected from a thread that has done other desktop work.
+    pub struct InputWorker {
+        tx: Sender<InputCommand>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl InputWorker {
+        pub fn start(monitor: Monitor) -> Self {
+            let (tx, rx) = mpsc::channel();
+            let thread = std::thread::Builder::new()
+                .name("rdesk-input".to_string())
+                .spawn(move || worker_loop(monitor, rx))
+                .ok();
+            Self { tx, thread }
+        }
+
+        pub fn apply(&self, message: ClientMsg) {
+            let _ = self.tx.send(InputCommand::Apply(message));
+        }
+
+        pub fn release_all(&self) {
+            let _ = self.tx.send(InputCommand::ReleaseAll);
+        }
+
+        pub fn set_monitor(&self, monitor: Monitor) {
+            let _ = self.tx.send(InputCommand::SetMonitor(monitor));
+        }
+
+        pub fn stop(&mut self) {
+            let _ = self.tx.send(InputCommand::Stop);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    impl Drop for InputWorker {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    fn worker_loop(monitor: Monitor, rx: Receiver<InputCommand>) {
+        let mut state = InputState::new(monitor.clone());
+        let mut configured = monitor;
+        let mut current_name: Option<String> = None;
+        let mut current_desktop: desktop::HDESK = null_mut();
+        let mut last_probe = Instant::now() - Duration::from_secs(1);
+
+        loop {
+            if last_probe.elapsed() >= Duration::from_millis(250) {
+                last_probe = Instant::now();
+                if let Some((name, handle)) = desktop::open_input_desktop() {
+                    if current_name.as_deref() != Some(name.as_str()) {
+                        // Do not leave buttons or keys held on the desktop we
+                        // are leaving.
+                        state.release_all();
+                        if desktop::set_thread_desktop(handle) {
+                            if !current_desktop.is_null() {
+                                desktop::close_desktop(current_desktop);
+                            }
+                            current_desktop = handle;
+                            current_name = Some(name.clone());
+                            configured = select_monitor(configured.index, &configured);
+                            state.set_monitor(configured.clone());
+                            eprintln!("input desktop: {name}");
+                        } else {
+                            desktop::close_desktop(handle);
+                        }
+                    } else {
+                        desktop::close_desktop(handle);
+                    }
+                }
+            }
+
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(InputCommand::Apply(message)) => {
+                    if let Err(err) = state.apply(&message) {
+                        eprintln!("input injection warning: {err}");
+                    }
+                }
+                Ok(InputCommand::ReleaseAll) => state.release_all(),
+                Ok(InputCommand::SetMonitor(monitor)) => {
+                    configured = monitor;
+                    state.set_monitor(configured.clone());
+                }
+                Ok(InputCommand::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+
+        state.release_all();
+        desktop::close_desktop(current_desktop);
+    }
+
+    fn select_monitor(index: usize, fallback: &Monitor) -> Monitor {
+        list_monitors()
+            .ok()
+            .and_then(|monitors| {
+                monitors
+                    .get(index)
+                    .cloned()
+                    .or_else(|| monitors.first().cloned())
+            })
+            .unwrap_or_else(|| fallback.clone())
+    }
+}
+
+#[cfg(windows)]
+pub use worker::InputWorker;
+
+#[cfg(not(windows))]
+pub struct InputWorker;
+
+#[cfg(not(windows))]
+impl InputWorker {
+    pub fn start(_monitor: Monitor) -> Self {
+        Self
+    }
+    pub fn apply(&self, _message: ClientMsg) {}
+    pub fn release_all(&self) {}
+    pub fn set_monitor(&self, _monitor: Monitor) {}
+    pub fn stop(&mut self) {}
+}
+
 fn choose_key_action(code: &str, key: &str, mods: Mods) -> Option<KeyAction> {
     if let Some(vk) = vk_for_code(code) {
         // Modifier and control keys always use virtual keys. Printable text without

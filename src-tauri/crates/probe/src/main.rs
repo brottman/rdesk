@@ -96,7 +96,163 @@ fn main() {
         return;
     }
 
-    println!("rdesk-probe: use --probe, or install as a service with --service");
+    if args.iter().any(|arg| arg == "--viewer") {
+        let target = arg_value(&args, "--target")
+            .unwrap_or_else(|| "127.0.0.1:47100".to_string());
+        let password = arg_value(&args, "--password").unwrap_or_default();
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(runtime) => runtime,
+            Err(err) => {
+                eprintln!("could not create the runtime: {err}");
+                return;
+            }
+        };
+        runtime.block_on(run_viewer(&target, &password, &out));
+        return;
+    }
+
+    println!("rdesk-probe: use --probe, --viewer, or install as a service with --service");
+}
+
+async fn run_viewer(target: &str, password: &str, out: &Path) {
+    use rdesk_core::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON};
+    use rdesk_core::protocol::{ClientMsg, ServerMsg};
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpStream;
+
+    log(out, format!("viewer connecting to {target}"));
+    let mut stream = match TcpStream::connect(target).await {
+        Ok(stream) => stream,
+        Err(err) => {
+            log(out, format!("viewer connect failed: {err}"));
+            return;
+        }
+    };
+    let intro = match crypto::read_intro(&mut stream).await {
+        Ok(intro) => intro,
+        Err(err) => {
+            log(out, format!("viewer intro failed: {err}"));
+            return;
+        }
+    };
+    let key = match crypto::password_viewer_finish(&mut stream, password, &intro).await {
+        Ok(key) => key,
+        Err(err) => {
+            log(out, format!("viewer auth failed: {err}"));
+            return;
+        }
+    };
+    let channel = ChannelCrypto::new(&key);
+
+    let (kind, data) = match crypto::read_record(&mut stream, &channel).await {
+        Ok(record) => record,
+        Err(err) => {
+            log(out, format!("viewer hello failed: {err}"));
+            return;
+        }
+    };
+    if kind != KIND_JSON {
+        log(out, "viewer expected a JSON hello");
+        return;
+    }
+    if let Ok(ServerMsg::Hello {
+        hostname, width, height, ..
+    }) = serde_json::from_slice(&data)
+    {
+        log(
+            out,
+            format!("viewer hello: {hostname} {width}x{height}"),
+        );
+    }
+
+    let start = ClientMsg::Start {
+        fps: 15,
+        quality: 70,
+        max_width: 1600,
+        name: "probe-viewer".to_string(),
+    };
+    let json = match serde_json::to_vec(&start) {
+        Ok(json) => json,
+        Err(err) => {
+            log(out, format!("viewer start encode failed: {err}"));
+            return;
+        }
+    };
+    if let Err(err) = crypto::write_record(&mut stream, &channel, KIND_JSON, &json).await {
+        log(out, format!("viewer start failed: {err}"));
+        return;
+    }
+
+    let mut frames = 0u32;
+    let mut saved = 0u32;
+    let mut last_save = Instant::now() - Duration::from_secs(1);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        let record = tokio::time::timeout(
+            Duration::from_secs(8),
+            crypto::read_record(&mut stream, &channel),
+        )
+        .await;
+        match record {
+            Ok(Ok((KIND_JSON, data))) => {
+                if let Ok(ServerMsg::Stats {
+                    fps,
+                    kbps,
+                    width,
+                    height,
+                    ..
+                }) = serde_json::from_slice(&data)
+                {
+                    log(
+                        out,
+                        format!("viewer stats: {fps} fps {kbps} kbps {width}x{height}"),
+                    );
+                }
+            }
+            Ok(Ok((KIND_FRAME, data))) => {
+                frames += 1;
+                if last_save.elapsed() >= Duration::from_secs(1) {
+                    saved += 1;
+                    last_save = Instant::now();
+                    let path = out.join(format!("viewer-{saved}.jpg"));
+                    let _ = fs::write(&path, &data);
+                    log(out, format!("viewer frame {saved}: {} bytes", data.len()));
+                }
+            }
+            _ => break,
+        }
+    }
+
+    // Exercise the SYSTEM agent's dedicated input thread.
+    let mut before: POINT = POINT { x: 0, y: 0 };
+    unsafe {
+        GetCursorPos(&mut before);
+    }
+    let pointer = ClientMsg::Pointer { x: 0.5, y: 0.5 };
+    if let Ok(json) = serde_json::to_vec(&pointer) {
+        let _ = crypto::write_record(&mut stream, &channel, KIND_JSON, &json).await;
+        std::thread::sleep(Duration::from_millis(500));
+        let mut after: POINT = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut after);
+        }
+        log(
+            out,
+            format!(
+                "viewer pointer: cursor {}x{} -> {}x{}",
+                before.x, before.y, after.x, after.y
+            ),
+        );
+        unsafe {
+            SetCursorPos(before.x, before.y);
+        }
+    }
+
+    if let Ok(json) = serde_json::to_vec(&ClientMsg::Bye) {
+        let _ = crypto::write_record(&mut stream, &channel, KIND_JSON, &json).await;
+    }
+    let _ = stream.shutdown().await;
+    log(out, format!("viewer done with {frames} frames"));
 }
 
 fn arg_value(args: &[String], name: &str) -> Option<String> {

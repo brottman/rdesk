@@ -315,10 +315,14 @@ fn install(data_dir: &Path) -> Result<(), String> {
     // Seed ProgramData from the elevated user's AppData before the service
     // starts, then lock the directory down to SYSTEM/Administrators. The
     // password is machine-scope DPAPI, so a Users-readable directory would let
-    // any local user decrypt it.
+    // any local user decrypt it. Set the directory ACL first so the config file
+    // is created with the restricted inheritance.
+    std::fs::create_dir_all(data_dir)
+        .map_err(|err| format!("could not create {}: {err}", data_dir.display()))?;
+    restrict_data_dir(data_dir)?;
     config::load_or_create(data_dir)
         .map_err(|err| format!("could not prepare the host config: {err}"))?;
-    restrict_data_dir(data_dir)?;
+    restrict_file(&data_dir.join("config.json"))?;
 
     let bin = format!(
         "\"{}\" --service --data-dir \"{}\"",
@@ -351,8 +355,9 @@ fn install(data_dir: &Path) -> Result<(), String> {
     sc(&["start", SERVICE_NAME])
 }
 
-/// Restricts `data_dir` (and its files) to SYSTEM and Administrators. SIDs are
-/// used instead of localized account names.
+/// Restricts `data_dir` to SYSTEM and Administrators. SIDs are used instead of
+/// localized account names. The inheritable ACEs apply to files created later;
+/// `restrict_file` fixes the config that may already exist.
 fn restrict_data_dir(data_dir: &Path) -> Result<(), String> {
     let output = std::process::Command::new("icacls.exe")
         .arg(data_dir)
@@ -361,13 +366,39 @@ fn restrict_data_dir(data_dir: &Path) -> Result<(), String> {
             "/grant:r",
             "*S-1-5-18:(OI)(CI)F",
             "*S-1-5-32-544:(OI)(CI)F",
-            "/T",
         ])
         .output()
         .map_err(|err| format!("could not run icacls.exe: {err}"))?;
     if !output.status.success() {
         return Err(format!(
             "icacls.exe failed: {} {}",
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Applies an explicit DACL to one file. `/T` with inheritable ACEs on a file
+/// can leave it with an empty DACL, so files are granted explicitly.
+fn restrict_file(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let output = std::process::Command::new("icacls.exe")
+        .arg(path)
+        .args([
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-18:F",
+            "*S-1-5-32-544:F",
+        ])
+        .output()
+        .map_err(|err| format!("could not run icacls.exe: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "icacls.exe failed for {}: {} {}",
+            path.display(),
             String::from_utf8_lossy(&output.stdout).trim(),
             String::from_utf8_lossy(&output.stderr).trim()
         ));

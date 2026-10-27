@@ -90,6 +90,7 @@ async fn run_once(log_path: &PathBuf) -> Result<(), String> {
         hostname: start.hostname,
         monitor,
         allow_input: Arc::new(AtomicBool::new(start.allow_input)),
+        desktop_following: true,
     };
     let events = Arc::new(AgentEvents {
         log_path: log_path.clone(),

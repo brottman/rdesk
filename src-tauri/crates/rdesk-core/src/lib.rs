@@ -11,6 +11,7 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod capture;
 pub mod crypto;
+pub mod desktop;
 pub mod discovery;
 pub mod display;
 pub mod events;

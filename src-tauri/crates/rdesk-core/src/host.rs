@@ -17,7 +17,7 @@ use crate::capture::{self, Monitor};
 use crate::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON};
 use crate::display;
 use crate::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
-use crate::input::InputState;
+use crate::input::{InputState, InputWorker};
 use crate::io::BoxedIo;
 use crate::protocol::{CaptureSettings, ClientMsg, Frame, ServerMsg};
 use crate::util;
@@ -32,6 +32,9 @@ pub struct SessionConfig {
     pub hostname: String,
     pub monitor: Monitor,
     pub allow_input: Arc<AtomicBool>,
+    /// Use the desktop-following GDI backend and the dedicated input thread.
+    /// The service agent sets this; the portable app keeps the WGC path.
+    pub desktop_following: bool,
 }
 
 pub fn monitor_label(monitor: &Monitor) -> String {
@@ -327,7 +330,11 @@ pub async fn session(
     let frame_width = Arc::new(AtomicU32::new(0));
     let frame_height = Arc::new(AtomicU32::new(0));
 
-    let mut capture_session = match capture::CaptureSession::start(&cfg.monitor, live.clone()) {
+    let mut capture_session = match if cfg.desktop_following {
+        capture::CaptureSession::start_desktop(&cfg.monitor, live.clone())
+    } else {
+        capture::CaptureSession::start(&cfg.monitor, live.clone())
+    } {
         Ok(session) => {
             if let Some(note) = session.startup_note() {
                 events.log(format!("host capture fallback: {note}"));
@@ -420,7 +427,16 @@ pub async fn session(
         writer_cancel.cancel();
     });
 
-    let mut input_state = InputState::new(cfg.monitor.clone());
+    let mut input_state = if cfg.desktop_following {
+        None
+    } else {
+        Some(InputState::new(cfg.monitor.clone()))
+    };
+    let mut input_worker = if cfg.desktop_following {
+        Some(InputWorker::start(cfg.monitor.clone()))
+    } else {
+        None
+    };
     // The viewer can ask for a display mode that fits its window. Applying it
     // blocks for a moment, so it runs on the blocking pool while the stream
     // keeps flowing.
@@ -467,7 +483,11 @@ pub async fn session(
                 let allowed = cfg.allow_input.load(Ordering::Relaxed);
                 if allowed != last_allowed {
                     if !allowed {
-                        input_state.release_all();
+                        if let Some(worker) = &input_worker {
+                            worker.release_all();
+                        } else if let Some(state) = input_state.as_mut() {
+                            state.release_all();
+                        }
                     }
                     last_allowed = allowed;
                     let _ = ctrl_tx.send(ServerMsg::InputState { enabled: allowed });
@@ -495,7 +515,11 @@ pub async fn session(
                         // The monitor rect (and its origin) move with the mode,
                         // so pointer mapping needs the fresh geometry.
                         if let Some(monitor) = capture::monitor_by_name(&cfg.monitor.name) {
-                            input_state.set_monitor(monitor);
+                            if let Some(worker) = &input_worker {
+                                worker.set_monitor(monitor);
+                            } else if let Some(state) = input_state.as_mut() {
+                                state.set_monitor(monitor);
+                            }
                         }
                         events.log(format!(
                             "viewer set the shared display to {}x{}",
@@ -532,8 +556,12 @@ pub async fn session(
                     Some(ViewerInput::Message(ClientMsg::RequestAccess { .. })) => {}
                     Some(ViewerInput::Message(message @ (ClientMsg::Pointer { .. } | ClientMsg::Button { .. } | ClientMsg::Wheel { .. } | ClientMsg::Key { .. }))) => {
                         if cfg.allow_input.load(Ordering::Relaxed) {
-                            if let Err(err) = input_state.apply(&message) {
-                                eprintln!("input injection warning: {err}");
+                            if let Some(worker) = &input_worker {
+                                worker.apply(message);
+                            } else if let Some(state) = input_state.as_mut() {
+                                if let Err(err) = state.apply(&message) {
+                                    eprintln!("input injection warning: {err}");
+                                }
                             }
                         }
                     }
@@ -552,7 +580,12 @@ pub async fn session(
         Ok(mut control) => control.close(),
         Err(poisoned) => poisoned.into_inner().close(),
     }
-    input_state.release_all();
+    if let Some(worker) = input_worker.as_mut() {
+        worker.stop();
+    }
+    if let Some(state) = input_state.as_mut() {
+        state.release_all();
+    }
     let _ = ctrl_tx.send(ServerMsg::Bye {
         reason: "The remote session ended".to_string(),
     });

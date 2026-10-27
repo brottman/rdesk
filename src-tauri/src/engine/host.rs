@@ -131,6 +131,7 @@ fn spawn_session(
         hostname: cfg.hostname.clone(),
         monitor: cfg.monitor.clone(),
         allow_input: cfg.allow_input.clone(),
+        desktop_following: false,
     };
     let session_allow_input = session_cfg.allow_input.clone();
     let active_ref = active.clone();

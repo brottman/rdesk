@@ -34,9 +34,19 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   attached, approvals are denied immediately. Verified with a fake UI/control
   client and with the real agent (UI saw `agentConnected` → `sessionActive` with
   peer → disconnected).
-- M3b next: make the Tauri app a `rdesk-ui` client (status/start/stop/settings
-  and the approval dialog), move the validated secure-desktop input thread and
-  GDI capture into the production agent, and validate UAC/SAS.
+- M3b (production secure path, service side) done:
+  - the agent uses `CaptureSession::start_desktop` — a GDI capture thread that
+    follows the active input desktop (`Default`, `Winlogon`, UAC) and
+    `InputWorker` — a dedicated thread that opens the input desktop with
+    `DESKTOP_ALL_ACCESS` and injects from there.
+  - installed-service test: a viewer authenticated with the host password,
+    received 1600x900 frames at ~14 fps, and the input worker moved the cursor
+    from `480x648` to `960x540`. The service was then uninstalled cleanly.
+  - the secure primitives (GDI + input on Winlogon) were validated with the
+    probe; UAC and `SendSAS` remain to be exercised.
+- M4 next: make the Tauri app a `rdesk-ui` client (status/start/stop/settings
+  and the approval dialog), bundle the service/agent in the installer
+  (`perMachine`, hooks, firewall), and finish UAC/SAS validation.
 
 
 ## Service development
@@ -83,13 +93,17 @@ Design consequences:
 - Input injection must run on a **dedicated input thread** attached to the
   current input desktop with `DESKTOP_ALL_ACCESS`. Do not inject from a thread
   that has already done other desktop work (capture, etc.).
-- Keep WGC for the `Default` desktop and GDI for `Winlogon`/secure desktops.
+- Keep WGC for the portable app; the service agent currently uses the
+  desktop-following GDI backend for every desktop because GDI can cross the
+  Winlogon/UAC boundary. A future optimization can use WGC on `Default` and
+  switch to GDI for secure desktops.
 - **Secure-desktop probe passed**: the service launched a probe directly on
   `winsta0\winlogon`; after locking the workstation, GDI captured the full
   1920x1080 desktop and the dedicated input thread injected with `sent=1`. The
   desktop returned to `Default` on unlock.
-- Still to verify: UAC (same secure-desktop family) and `SendSAS`, plus monitor
-  geometry changes across desktops.
+- **Production path passed on Default**: the installed service, SYSTEM agent,
+  desktop-following capture, password auth, and input worker worked end to end.
+- Still to verify: UAC and `SendSAS`; monitor geometry changes across desktops.
 
 
 ## Non-goals for the first service release
@@ -404,12 +418,14 @@ audit logging are the mitigations.
 
 ### M3 - secure desktop, logon screen, UAC, SAS
 
-- Active-desktop watcher and GDI secure-desktop backend.
+- Active-desktop watcher and GDI secure-desktop backend: **done** in the agent
+  (`CaptureSession::start_desktop`).
 - Dedicated input thread attached to the active input desktop with
-  `DESKTOP_ALL_ACCESS` (see the spike results).
+  `DESKTOP_ALL_ACCESS`: **done** (`InputWorker`).
 - Agent restart/follow across logon/lock/logoff and fast user switching.
 - `SendSAS`, `SoftwareSASGeneration` policy, settings and audit logs.
 - Approval forwarding to the UI when open, deny-with-timeout otherwise.
+- UAC and SAS validation remain.
 - Manual test matrix (below).
 
 ### M4 - updates, hardening, release

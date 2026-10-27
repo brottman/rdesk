@@ -156,6 +156,8 @@ mod stream_impl {
         MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
     };
 
+    use crate::desktop;
+
     type CaptureError = Box<dyn Error + Send + Sync>;
 
     pub struct CaptureSession {
@@ -168,6 +170,7 @@ mod stream_impl {
     enum Backend {
         Wgc(Option<CaptureControl<WgcHandler, CaptureError>>),
         Gdi(GdiCapture),
+        Desktop(GdiCapture),
     }
 
     struct GdiCapture {
@@ -213,6 +216,28 @@ mod stream_impl {
             self.frames.take()
         }
 
+        /// Capture the active desktop, following Winlogon/UAC switches. GDI is
+        /// used everywhere here; the portable app keeps the WGC path above.
+        pub fn start_desktop(
+            monitor: &Monitor,
+            settings: Arc<LiveSettings>,
+        ) -> Result<Self, String> {
+            let (frame_tx, frame_rx) = sync_channel(3);
+            let error = Arc::new(Mutex::new(None));
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread =
+                start_desktop_gdi(monitor, settings, frame_tx, error.clone(), stop.clone())?;
+            Ok(Self {
+                backend: Backend::Desktop(GdiCapture {
+                    stop,
+                    thread: Some(thread),
+                }),
+                frames: Some(frame_rx),
+                error,
+                startup_note: Some("GDI desktop-following capture".to_string()),
+            })
+        }
+
         pub fn error_handle(&self) -> Arc<Mutex<Option<String>>> {
             self.error.clone()
         }
@@ -221,6 +246,7 @@ mod stream_impl {
             match &self.backend {
                 Backend::Wgc(_) => "Windows Graphics Capture",
                 Backend::Gdi(_) => "GDI BitBlt fallback",
+                Backend::Desktop(_) => "GDI desktop-following capture",
             }
         }
 
@@ -235,7 +261,7 @@ mod stream_impl {
                         let _ = control.stop();
                     }
                 }
-                Backend::Gdi(gdi) => {
+                Backend::Gdi(gdi) | Backend::Desktop(gdi) => {
                     gdi.stop.store(true, Ordering::Relaxed);
                     if let Some(thread) = gdi.thread.take() {
                         let _ = thread.join();
@@ -474,6 +500,104 @@ mod stream_impl {
             .map_err(|e| format!("Could not start the GDI capture thread: {e}"))
     }
 
+    /// Captures the active input desktop, switching between Default and the
+    /// Winlogon/UAC desktops. Runs entirely on its own thread; GDI is used for
+    /// every desktop because WGC cannot capture the secure desktop.
+    fn start_desktop_gdi(
+        monitor: &Monitor,
+        settings: Arc<LiveSettings>,
+        frame_tx: SyncSender<crate::protocol::Frame>,
+        error: Arc<Mutex<Option<String>>>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<JoinHandle<()>, String> {
+        let configured = monitor.clone();
+        std::thread::Builder::new()
+            .name("rdesk-desktop-capture".to_string())
+            .spawn(move || {
+                let mut attached: Option<String> = None;
+                let mut desktop_handle: desktop::HDESK = std::ptr::null_mut();
+                let mut current_monitor = configured.clone();
+                let mut last_probe = Instant::now() - Duration::from_secs(1);
+                let mut last_frame = Instant::now() - Duration::from_secs(1);
+
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+
+                    if last_probe.elapsed() >= Duration::from_millis(250) {
+                        last_probe = Instant::now();
+                        if let Some((name, handle)) = desktop::open_input_desktop() {
+                            if attached.as_deref() != Some(name.as_str()) {
+                                if desktop::set_thread_desktop(handle) {
+                                    desktop::close_desktop(desktop_handle);
+                                    desktop_handle = handle;
+                                    attached = Some(name.clone());
+                                    current_monitor =
+                                        select_monitor(configured.index, &configured);
+                                    eprintln!("capture desktop: {name}");
+                                } else {
+                                    desktop::close_desktop(handle);
+                                }
+                            } else {
+                                desktop::close_desktop(handle);
+                            }
+                        }
+                    }
+
+                    let settings = settings.get();
+                    let interval =
+                        Duration::from_millis(1000 / settings.fps.max(5) as u64);
+                    if last_frame.elapsed() < interval {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    last_frame = Instant::now();
+
+                    // Follow display-mode changes on the current desktop.
+                    let frame_monitor = monitor_by_name(&current_monitor.name)
+                        .unwrap_or_else(|| current_monitor.clone());
+                    current_monitor = frame_monitor.clone();
+                    let data = match capture_gdi_frame(&frame_monitor) {
+                        Ok(data) => data,
+                        Err(_) => {
+                            // BitBlt can fail transiently while a desktop is
+                            // switching; keep the thread alive and retry.
+                            std::thread::sleep(Duration::from_millis(200));
+                            continue;
+                        }
+                    };
+                    if let Err(err) = encode_bgra(
+                        &data,
+                        frame_monitor.width,
+                        frame_monitor.height,
+                        settings,
+                        &frame_tx,
+                    ) {
+                        if let Ok(mut slot) = error.lock() {
+                            *slot = Some(err);
+                        }
+                        break;
+                    }
+                }
+
+                desktop::close_desktop(desktop_handle);
+            })
+            .map_err(|err| format!("Could not start the desktop capture thread: {err}"))
+    }
+
+    fn select_monitor(index: usize, fallback: &Monitor) -> Monitor {
+        list_monitors()
+            .ok()
+            .and_then(|monitors| {
+                monitors
+                    .get(index)
+                    .cloned()
+                    .or_else(|| monitors.first().cloned())
+            })
+            .unwrap_or_else(|| fallback.clone())
+    }
+
     fn capture_gdi_frame(monitor: &Monitor) -> Result<Vec<u8>, String> {
         use std::mem::{size_of, zeroed};
         use windows_sys::Win32::Graphics::Gdi::{
@@ -627,6 +751,13 @@ impl CaptureSession {
         Err("rDesk screen capture currently supports Windows only".to_string())
     }
 
+    pub fn start_desktop(
+        _monitor: &Monitor,
+        _settings: Arc<LiveSettings>,
+    ) -> Result<Self, String> {
+        Err("rDesk screen capture currently supports Windows only".to_string())
+    }
+
     pub fn take_frames(
         &mut self,
     ) -> Option<std::sync::mpsc::Receiver<crate::protocol::Frame>> {
@@ -664,6 +795,22 @@ mod tests {
     use crate::protocol::CaptureSettings;
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn desktop_capture_smoke_frame() {
+        let monitors = list_monitors().expect("monitors");
+        let live = Arc::new(LiveSettings::new(CaptureSettings::clamped(5, 72, 1600)));
+        let mut session =
+            CaptureSession::start_desktop(&monitors[0], live).expect("desktop capture session");
+        let frames = session.take_frames().expect("frame receiver");
+        let frame = frames
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a captured desktop frame");
+        assert!(frame.width > 0 && frame.height > 0);
+        assert!(frame.jpeg.len() > 1000);
+        session.stop();
+    }
 
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
