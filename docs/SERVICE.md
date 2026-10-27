@@ -376,6 +376,13 @@ Implemented:
   so Windows shows the elevation prompt; `CreateProcess` would fail with
   error 740. It runs `/S /UPDATE /R`, updates in place, and relaunches the app
   through `RunAsUser` (not elevated).
+- Upgrading from 0.1.9 or earlier is a one-time manual step: those builds
+  launched the installer with `CreateProcess`, which Windows refuses for the
+  per-machine setup (error 740). Run the downloaded
+  `%LOCALAPPDATA%\com.rdesk.desktop\updates\rdesk-0.1.10.exe` (or the published
+  installer) by hand and approve the elevation prompt. The installer removes
+  the legacy per-user copy and keeps its AppData config. Later updates need no
+  manual step.
 
 Still required before shipping:
 
