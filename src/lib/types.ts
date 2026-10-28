@@ -157,7 +157,7 @@ export const PRESETS: Record<
     label: "Speed",
     short: "Speed",
     fps: 30,
-    quality: 45,
+    quality: 40,
     maxWidth: 1280,
     hint: "Lower bandwidth · 30 fps",
   },

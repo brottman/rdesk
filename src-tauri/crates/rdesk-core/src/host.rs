@@ -476,6 +476,7 @@ pub async fn session(
     );
     cursor_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_cursor_shape = String::new();
+    let mut last_perf_log = TokioInstant::now();
 
     let result: Result<(), String> = loop {
         // Start the next display change once the previous one has finished.
@@ -530,6 +531,13 @@ pub async fn session(
                     encode_ms,
                 };
                 let _ = ctrl_tx.send(stats);
+                if last_perf_log.elapsed() >= Duration::from_secs(15) {
+                    last_perf_log = TokioInstant::now();
+                    let (capture_ms, encode_ms) = live.timings();
+                    events.log(format!(
+                        "capture {capture_ms:.1} ms, encode {encode_ms:.1} ms, {frames} fps"
+                    ));
+                }
                 events.status(HostStatusUpdate::Stats {
                     fps: frames as f32,
                     kbps: (bytes.saturating_mul(8) / 1000) as f32,

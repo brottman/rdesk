@@ -169,7 +169,7 @@ impl CaptureSettings {
         // bulky frame. Speed wins bandwidth/CPU back through resolution and
         // JPEG quality, not by sending fewer frames.
         match name {
-            "speed" => Self::clamped(30, 45, 1280),
+            "speed" => Self::clamped(30, 40, 1280),
             "quality" => Self::clamped(30, 80, 1920),
             _ => Self::clamped(30, 62, 1600),
         }
