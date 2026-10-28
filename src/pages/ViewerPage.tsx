@@ -15,6 +15,8 @@ interface ViewerStats {
   inputEnabled: boolean;
   fps: number;
   kbps: number;
+  captureMs: number;
+  encodeMs: number;
 }
 
 /** "Adaptive" adapts between the fixed presets; the rest map straight to PRESETS. */
@@ -60,6 +62,8 @@ export function ViewerPage({
     inputEnabled: session.inputEnabled,
     fps: 0,
     kbps: 0,
+    captureMs: 0,
+    encodeMs: 0,
   });
   const [latency, setLatency] = useState<number | null>(null);
   const [cursorOverlay, setCursorOverlay] = useState(false);
@@ -89,6 +93,10 @@ export function ViewerPage({
   const pressedButtonsRef = useRef(new Set<string>());
   const inputAllowedRef = useRef(false);
   const autoPresetRef = useRef<PresetId>(presetId(session.preset));
+  // Highest rung Adaptive may climb back to after it has had to step down for
+  // host-side speed. Prevents a step-up/step-down oscillation every 15 s.
+  const autoCeilingRef = useRef(PRESET_ORDER.length - 1);
+  const hostFpsRef = useRef(0);
   const autoStatsRef = useRef<AutoStats>({
     received: 0,
     dropped: 0,
@@ -287,6 +295,8 @@ export function ViewerPage({
           fitDisplay?: boolean;
           fps?: number;
           kbps?: number;
+          captureMs?: number;
+          encodeMs?: number;
           shape?: string;
           ms?: number;
           message?: string;
@@ -304,6 +314,7 @@ export function ViewerPage({
             }));
             break;
           case "stats":
+            if (typeof message.fps === "number") hostFpsRef.current = message.fps;
             setStats((current) => ({
               ...current,
               width: message.width ?? current.width,
@@ -311,6 +322,8 @@ export function ViewerPage({
               inputEnabled: message.inputEnabled ?? current.inputEnabled,
               fps: message.fps ?? current.fps,
               kbps: message.kbps ?? current.kbps,
+              captureMs: message.captureMs ?? current.captureMs,
+              encodeMs: message.encodeMs ?? current.encodeMs,
             }));
             break;
           case "latency":
@@ -421,10 +434,11 @@ export function ViewerPage({
     if (!stats.inputEnabled) releaseRemoteInput();
   }, [stats.inputEnabled, releaseRemoteInput]);
 
-  // "Adaptive" nurses the stream between the fixed presets: it steps down when
-  // frames are being dropped or take too long to decode, and steps back up
-  // after a quiet stretch. Idle screens send too few frames to judge, so those
-  // intervals are skipped and the preset is left alone.
+  // "Adaptive" nurses the stream between the fixed presets. It steps down when
+  // frames are dropped, decode is slow, or the host cannot sustain the frame
+  // rate it was asked for; it steps back up only after a quiet stretch and
+  // never past a rung that already failed to keep up. Idle screens send too
+  // few frames to judge, so those intervals are skipped.
   useEffect(() => {
     if (phase !== "live" || quality !== "auto") return;
     const auto = autoStatsRef.current;
@@ -440,6 +454,9 @@ export function ViewerPage({
 
       const now = performance.now();
       const index = PRESET_ORDER.indexOf(autoPresetRef.current);
+      const hostFps = hostFpsRef.current;
+      const hostSlow =
+        hostFps > 0 && hostFps < PRESETS[autoPresetRef.current].fps * 0.9;
       const change = (next: PresetId) => {
         autoPresetRef.current = next;
         setAutoPreset(next);
@@ -447,17 +464,19 @@ export function ViewerPage({
         applyPreset(next);
       };
 
-      if (dropped / received > 0.15 || decodeMs > 26) {
+      if (dropped / received > 0.15 || decodeMs > 26 || hostSlow) {
         if (index > 0 && now - auto.lastChange > 3000) {
+          if (hostSlow) autoCeilingRef.current = index - 1;
           change(PRESET_ORDER[index - 1]);
         }
         return;
       }
 
       if (
-        dropped === 0 &&
+        dropped / received < 0.04 &&
         decodeMs < 14 &&
         index < PRESET_ORDER.length - 1 &&
+        index < autoCeilingRef.current &&
         now - auto.lastChange > 15000
       ) {
         change(PRESET_ORDER[index + 1]);
@@ -629,6 +648,9 @@ export function ViewerPage({
     auto.dropped = 0;
     auto.decodeMs = 0;
     auto.lastChange = performance.now();
+    // An explicit choice resets the adaptive ceiling so the next Adaptive run
+    // can probe the ladder again.
+    autoCeilingRef.current = PRESET_ORDER.length - 1;
     setQuality(next);
     if (next === "auto") return;
     autoPresetRef.current = next;
@@ -742,7 +764,11 @@ export function ViewerPage({
             {quality === "auto" ? `Adaptive · ${qualityMeta.label}` : qualityMeta.label} stream
           </span>
           <span className="dot-sep">·</span>
-          <span>{Math.round(stats.fps)} fps</span>
+          <span
+            title={`Host capture ${Math.round(stats.captureMs)} ms · encode ${Math.round(stats.encodeMs)} ms`}
+          >
+            {Math.round(stats.fps)} fps
+          </span>
           <span className="dot-sep">·</span>
           <span>{formatRate(stats.kbps)}</span>
         </div>

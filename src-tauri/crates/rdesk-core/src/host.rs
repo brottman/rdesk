@@ -519,12 +519,15 @@ pub async fn session(
                     live.set_draw_cursor(!overlay_cursor || !allowed);
                     let _ = ctrl_tx.send(ServerMsg::InputState { enabled: allowed });
                 }
+                let (capture_ms, encode_ms) = live.timings();
                 let stats = ServerMsg::Stats {
                     fps: frames as f32,
                     kbps: (bytes.saturating_mul(8) / 1000) as f32,
                     width,
                     height,
                     input_enabled: allowed,
+                    capture_ms,
+                    encode_ms,
                 };
                 let _ = ctrl_tx.send(stats);
                 events.status(HostStatusUpdate::Stats {

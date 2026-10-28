@@ -7,12 +7,17 @@
 
 !macro NSIS_HOOK_PREINSTALL
   ; An upgrade replaces a running rdesk-service.exe, which Windows locks.
-  ; Stop the agent, remove the old service, and give the files a moment to
-  ; unlock. A fresh install has no service binary yet.
+  ; Stop the UI too: the in-app updater can leave it running for a moment,
+  ; and Restart Manager sometimes cannot close it from the installer context.
+  nsExec::ExecToLog 'taskkill /F /IM rdesk.exe'
   nsExec::ExecToLog 'taskkill /F /IM rdesk-agent.exe'
-  IfFileExists "$INSTDIR\rdesk-service.exe" 0 +2
+  IfFileExists "$INSTDIR\rdesk-service.exe" 0 preinstall_service_done
     ExecWait '"$INSTDIR\rdesk-service.exe" --uninstall'
-  Sleep 1200
+  preinstall_service_done:
+  ; sc stop is asynchronous. If the process is still alive it holds the exe
+  ; and the File copy below fails, which used to abort the whole install.
+  nsExec::ExecToLog 'taskkill /F /IM rdesk-service.exe'
+  Sleep 900
 
   ; Builds before the per-machine installer lived in %LOCALAPPDATA%\rDesk and
   ; registered under HKCU. Remove that copy so an upgrade leaves one install,
@@ -45,10 +50,13 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  nsExec::ExecToLog 'taskkill /F /IM rdesk.exe'
   nsExec::ExecToLog 'taskkill /F /IM rdesk-agent.exe'
-  IfFileExists "$INSTDIR\rdesk-service.exe" 0 +2
+  IfFileExists "$INSTDIR\rdesk-service.exe" 0 preuninstall_service_done
     ExecWait '"$INSTDIR\rdesk-service.exe" --uninstall'
-  Sleep 1200
+  preuninstall_service_done:
+  nsExec::ExecToLog 'taskkill /F /IM rdesk-service.exe'
+  Sleep 900
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="rDesk Host (TCP)"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="rDesk Host (UDP)"'
 !macroend

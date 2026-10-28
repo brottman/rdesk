@@ -661,7 +661,7 @@ pub async fn run(
                     }
                     Some(Ok((KIND_JSON, data))) => {
                         match serde_json::from_slice::<ServerMsg>(&data) {
-                            Ok(ServerMsg::Stats { fps, kbps, width, height, input_enabled }) => {
+                            Ok(ServerMsg::Stats { fps, kbps, width, height, input_enabled, capture_ms, encode_ms }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "stats",
                                     "fps": fps,
@@ -669,6 +669,8 @@ pub async fn run(
                                     "width": width,
                                     "height": height,
                                     "inputEnabled": input_enabled,
+                                    "captureMs": capture_ms,
+                                    "encodeMs": encode_ms,
                                 }).to_string()));
                             }
                             Ok(ServerMsg::InputState { enabled }) => {

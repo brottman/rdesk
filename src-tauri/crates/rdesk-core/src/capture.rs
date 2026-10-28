@@ -97,7 +97,7 @@ mod windows_impl {
 #[cfg(windows)]
 pub use windows_impl::{enable_dpi_awareness, list_monitors, monitor_by_name};
 
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Settings shared with the capture callback. They can change while a session
@@ -110,6 +110,8 @@ pub struct LiveSettings {
     /// publishes its shape for the viewer's local cursor instead.
     draw_cursor: AtomicBool,
     cursor_shape: Mutex<&'static str>,
+    capture_ms: AtomicU32,
+    encode_ms: AtomicU32,
 }
 
 impl LiveSettings {
@@ -120,6 +122,8 @@ impl LiveSettings {
             max_width: AtomicU16::new(settings.max_width),
             draw_cursor: AtomicBool::new(true),
             cursor_shape: Mutex::new("default"),
+            capture_ms: AtomicU32::new(0),
+            encode_ms: AtomicU32::new(0),
         }
     }
 
@@ -157,6 +161,19 @@ impl LiveSettings {
             .map(|shape| *shape)
             .unwrap_or("default")
     }
+
+    pub fn set_timings(&self, capture_ms: f32, encode_ms: f32) {
+        self.capture_ms
+            .store(capture_ms.to_bits(), Ordering::Relaxed);
+        self.encode_ms.store(encode_ms.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn timings(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.capture_ms.load(Ordering::Relaxed)),
+            f32::from_bits(self.encode_ms.load(Ordering::Relaxed)),
+        )
+    }
 }
 
 #[cfg(windows)]
@@ -170,7 +187,7 @@ mod stream_impl {
     use std::time::{Duration, Instant};
 
     use fast_image_resize::images::Image as FirImage;
-    use fast_image_resize::{PixelType, Resizer};
+    use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
     use jpeg_encoder::{ColorType, Encoder};
     use windows_capture::capture::{
         CaptureControl, Context, GraphicsCaptureApiHandler,
@@ -439,8 +456,16 @@ mod stream_impl {
                 FirImage::from_vec_u8(width, height, data.to_vec(), PixelType::U8x4)
                     .map_err(|e| format!("Could not prepare frame for resizing: {e}"))?;
             let mut destination = FirImage::new(target_width, target_height, PixelType::U8x4);
+            // Bilinear is close to the previous Lanczos3 result at screen
+            // sizes and noticeably cheaper. Alpha is opaque for a desktop
+            // capture, so skip the alpha weighting as well.
+            let options = ResizeOptions {
+                algorithm: ResizeAlg::Convolution(FilterType::Bilinear),
+                mul_div_alpha: false,
+                ..ResizeOptions::default()
+            };
             Resizer::new()
-                .resize(&source, &mut destination, None)
+                .resize(&source, &mut destination, Some(&options))
                 .map_err(|e| format!("Could not resize the captured frame: {e}"))?;
             let encoder = Encoder::new(&mut jpeg, settings.quality);
             encoder
@@ -482,6 +507,8 @@ mod stream_impl {
             .spawn(move || {
                 let mut next = Some(first);
                 let mut last = Instant::now() - Duration::from_secs(1);
+                let mut cached_monitor = monitor.clone();
+                let mut geometry_at = Instant::now() - Duration::from_secs(2);
                 loop {
                     if stop.load(Ordering::Relaxed) {
                         break;
@@ -494,18 +521,21 @@ mod stream_impl {
                         continue;
                     }
                     last = Instant::now();
+                    let capture_started = Instant::now();
                     let (data, frame_monitor) = match next.take() {
                         Some(frame) => frame,
                         None => {
-                            // A viewer can change this display's mode mid-session,
-                            // so pick up the new geometry instead of using the
-                            // size the capture started with.
-                            let current_monitor = monitor_by_name(&monitor.name)
-                                .unwrap_or_else(|| monitor.clone());
-                            match capture_gdi_frame(&current_monitor, settings.draw_cursor()) {
+                            // Display modes change rarely; enumerating the
+                            // monitors on every frame adds jitter.
+                            if geometry_at.elapsed() >= Duration::from_millis(500) {
+                                geometry_at = Instant::now();
+                                cached_monitor = monitor_by_name(&monitor.name)
+                                    .unwrap_or_else(|| monitor.clone());
+                            }
+                            match capture_gdi_frame(&cached_monitor, settings.draw_cursor()) {
                                 Ok((data, shape)) => {
                                     settings.set_cursor_shape(shape);
-                                    (data, current_monitor)
+                                    (data, cached_monitor.clone())
                                 }
                                 Err(err) => {
                                     if let Ok(mut slot) = error.lock() {
@@ -516,6 +546,8 @@ mod stream_impl {
                             }
                         }
                     };
+                    let capture_ms = capture_started.elapsed().as_secs_f32() * 1000.0;
+                    let encode_started = Instant::now();
                     if let Err(err) = encode_bgra(
                         &data,
                         frame_monitor.width,
@@ -528,6 +560,10 @@ mod stream_impl {
                         }
                         break;
                     }
+                    settings.set_timings(
+                        capture_ms,
+                        encode_started.elapsed().as_secs_f32() * 1000.0,
+                    );
                 }
             })
             .map_err(|e| format!("Could not start the GDI capture thread: {e}"))
@@ -552,6 +588,7 @@ mod stream_impl {
                 let mut current_monitor = configured.clone();
                 let mut last_probe = Instant::now() - Duration::from_secs(1);
                 let mut last_frame = Instant::now() - Duration::from_secs(1);
+                let mut geometry_at = Instant::now() - Duration::from_secs(2);
 
                 loop {
                     if stop.load(Ordering::Relaxed) {
@@ -587,10 +624,15 @@ mod stream_impl {
                     }
                     last_frame = Instant::now();
 
-                    // Follow display-mode changes on the current desktop.
-                    let frame_monitor = monitor_by_name(&current_monitor.name)
-                        .unwrap_or_else(|| current_monitor.clone());
-                    current_monitor = frame_monitor.clone();
+                    // Follow display-mode changes on the current desktop, but
+                    // do not enumerate the monitors on every single frame.
+                    if geometry_at.elapsed() >= Duration::from_millis(500) {
+                        geometry_at = Instant::now();
+                        current_monitor = monitor_by_name(&current_monitor.name)
+                            .unwrap_or_else(|| current_monitor.clone());
+                    }
+                    let frame_monitor = current_monitor.clone();
+                    let capture_started = Instant::now();
                     let data = match capture_gdi_frame(&frame_monitor, settings.draw_cursor()) {
                         Ok((data, shape)) => {
                             settings.set_cursor_shape(shape);
@@ -603,6 +645,8 @@ mod stream_impl {
                             continue;
                         }
                     };
+                    let capture_ms = capture_started.elapsed().as_secs_f32() * 1000.0;
+                    let encode_started = Instant::now();
                     if let Err(err) = encode_bgra(
                         &data,
                         frame_monitor.width,
@@ -615,6 +659,10 @@ mod stream_impl {
                         }
                         break;
                     }
+                    settings.set_timings(
+                        capture_ms,
+                        encode_started.elapsed().as_secs_f32() * 1000.0,
+                    );
                 }
 
                 desktop::close_desktop(desktop_handle);

@@ -110,6 +110,11 @@ pub enum ServerMsg {
         width: u32,
         height: u32,
         input_enabled: bool,
+        /// Host-side capture and JPEG encode time, for diagnostics.
+        #[serde(default)]
+        capture_ms: f32,
+        #[serde(default)]
+        encode_ms: f32,
     },
     InputState {
         enabled: bool,
