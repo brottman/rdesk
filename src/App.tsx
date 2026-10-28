@@ -363,11 +363,15 @@ export default function App() {
           password,
           preset,
         );
-        addRecent(target, info.hostname || target, info.hostId);
-        void api
-          .touchAddressEntry(target, info.hostname || target, info.hostId)
-          .then(setAddressBook)
-          .catch(() => undefined);
+        // Connecting to this same machine (a loopback test) stays out of the
+        // pickers and the address book.
+        if (!config || info.hostId !== config.id) {
+          addRecent(target, info.hostname || target, info.hostId);
+          void api
+            .touchAddressEntry(target, info.hostname || target, info.hostId)
+            .then(setAddressBook)
+            .catch(() => undefined);
+        }
         setApprovalWaiting(null);
         const reconnect: ReconnectTarget = {
           target,
@@ -391,7 +395,7 @@ export default function App() {
         return null;
       }
     },
-    [notify],
+    [notify, config?.id],
   );
 
   const respondToRequest = useCallback(
@@ -663,7 +667,7 @@ export default function App() {
         peer={status.peer}
         relay={status.relay}
         relayConfigured={!!config.relayUrl}
-        version={local?.version || "0.1.24"}
+        version={local?.version || "0.1.25"}
         onNavigate={(next) => {
           setActiveViewerId(null);
           setPage(next);

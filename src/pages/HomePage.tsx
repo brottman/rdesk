@@ -219,6 +219,12 @@ export function HomePage({
     [relayDevices, config.id],
   );
 
+  // A self-connection is useful for testing but never belongs in the picker.
+  const ownRecent = useMemo(
+    () => recent.filter((item) => !config.id || item.hostId !== config.id),
+    [recent, config.id],
+  );
+
   const displayName = useMemo(() => {
     const monitor = monitors.find((item) => item.index === config.monitorIndex);
     if (!monitor) return "Primary display";
@@ -1020,14 +1026,14 @@ export function HomePage({
 
           <div className="peer-list" role="tabpanel">
             {tab === "recent" ? (
-              recent.length === 0 ? (
+              ownRecent.length === 0 ? (
                 <div className="empty-state">
                   <History size={24} />
                   <strong>No recent sessions</strong>
                   <span>Devices you connect to will appear here.</span>
                 </div>
               ) : (
-                recent.map((item) => (
+                ownRecent.map((item) => (
                   <button
                     key={`${item.target}-${item.at}`}
                     className="peer-row"
