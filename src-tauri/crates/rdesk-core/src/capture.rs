@@ -112,7 +112,7 @@ pub struct LiveSettings {
     cursor_shape: Mutex<&'static str>,
     capture_ms: AtomicU32,
     encode_ms: AtomicU32,
-    note: Mutex<Option<String>>,
+    notes: Mutex<Vec<String>>,
 }
 
 impl LiveSettings {
@@ -125,7 +125,7 @@ impl LiveSettings {
             cursor_shape: Mutex::new("default"),
             capture_ms: AtomicU32::new(0),
             encode_ms: AtomicU32::new(0),
-            note: Mutex::new(None),
+            notes: Mutex::new(Vec::new()),
         }
     }
 
@@ -180,13 +180,18 @@ impl LiveSettings {
     /// One-shot diagnostics from the capture supervisor, surfaced in the
     /// host log by the session loop.
     pub fn note(&self, message: impl Into<String>) {
-        if let Ok(mut slot) = self.note.lock() {
-            *slot = Some(message.into());
+        if let Ok(mut notes) = self.notes.lock() {
+            if notes.len() < 8 {
+                notes.push(message.into());
+            }
         }
     }
 
-    pub fn take_note(&self) -> Option<String> {
-        self.note.lock().ok().and_then(|mut slot| slot.take())
+    pub fn take_notes(&self) -> Vec<String> {
+        self.notes
+            .lock()
+            .map(|mut notes| notes.drain(..).collect())
+            .unwrap_or_default()
     }
 }
 
