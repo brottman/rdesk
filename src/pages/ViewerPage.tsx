@@ -14,12 +14,12 @@ interface ViewerStats {
   inputEnabled: boolean;
 }
 
-/** "Auto" adapts between the fixed presets; the rest map straight to PRESETS. */
+/** "Adaptive" adapts between the fixed presets; the rest map straight to PRESETS. */
 type QualityChoice = PresetId | "auto";
 
 const PRESET_ORDER: PresetId[] = ["speed", "balanced", "quality"];
 
-/** Frame pipeline health the Auto preset reacts to. */
+/** Frame pipeline health the Adaptive preset reacts to. */
 interface AutoStats {
   /** Frames that arrived since the last check. */
   received: number;
@@ -397,7 +397,7 @@ export function ViewerPage({
     if (!stats.inputEnabled) releaseRemoteInput();
   }, [stats.inputEnabled, releaseRemoteInput]);
 
-  // "Auto" nurses the stream between the fixed presets: it steps down when
+  // "Adaptive" nurses the stream between the fixed presets: it steps down when
   // frames are being dropped or take too long to decode, and steps back up
   // after a quiet stretch. Idle screens send too few frames to judge, so those
   // intervals are skipped and the preset is left alone.
@@ -656,11 +656,11 @@ export function ViewerPage({
             onChange={(event) => chooseQuality(event.target.value as QualityChoice)}
             title={
               quality === "auto"
-                ? `Auto is using ${qualityMeta.label.toLowerCase()} right now`
+                ? `Adaptive is using ${qualityMeta.label.toLowerCase()} right now`
                 : qualityMeta.hint
             }
           >
-            <option value="auto">Auto</option>
+            <option value="auto">Adaptive — {PRESETS[autoPreset].label}</option>
             {Object.entries(PRESETS).map(([id, item]) => (
               <option key={id} value={id}>
                 {item.label} · {item.fps} fps
@@ -708,7 +708,7 @@ export function ViewerPage({
           <span>{formatResolution(stats.width, stats.height)}</span>
           <span className="dot-sep">·</span>
           <span>
-            {quality === "auto" ? `Auto · ${qualityMeta.label}` : qualityMeta.label} stream
+            {quality === "auto" ? `Adaptive · ${qualityMeta.label}` : qualityMeta.label} stream
           </span>
           <span className="dot-sep">·</span>
           <span>JPEG over AES-256-GCM</span>

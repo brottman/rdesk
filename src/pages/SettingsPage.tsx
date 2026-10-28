@@ -635,8 +635,8 @@ export function SettingsPage({
 
           <div className="settings-row">
             <div className="settings-label">
-              <strong>Default viewer quality</strong>
-              <span>Applied when you start a new outgoing connection.</span>
+              <strong>Starting quality for Adaptive</strong>
+              <span>Adaptive begins here and steps between presets as the connection changes.</span>
             </div>
             <select
               className="select-input"

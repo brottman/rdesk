@@ -37,9 +37,9 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
   viewer's window (and back to the previous mode when the session ends).
 - **Mouse and keyboard control** through Win32 `SendInput`.
 - **Host-controlled view-only mode** — turn remote input off without ending the session.
-- **Auto / Speed / Balanced / Quality presets** — Auto starts from your default preset and
-  steps between them as frames are dropped or decode slowly; the fixed presets update the
-  live stream immediately.
+- **Adaptive / Speed / Balanced / Quality presets** — Adaptive starts from your default
+  preset and steps between them as frames are dropped or decode slowly; the fixed presets
+  update the live stream immediately.
 - **Encrypted channel** using ephemeral X25519 + HKDF for approval (or PBKDF2 for the
   password fallback) and AES-256-GCM records, with a fresh salt/key per connection.
 - **Session statistics** — FPS, bitrate, latency, remote resolution.
@@ -348,7 +348,7 @@ against the sidecar when it exists.
   several Mbps to ~20 Mbps depending on motion and content.
 - **Single viewer per host** in this MVP.
 - The viewer quality menu changes the live capture path; the next session starts from the
-  saved default quality, and Auto adapts from there.
+  saved starting quality, and Adaptive adapts from there.
 
 ## License and attribution
 
