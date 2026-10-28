@@ -211,6 +211,25 @@ mod stream_impl {
     use windows_capture::capture::{
         CaptureControl, Context, GraphicsCaptureApiHandler,
     };
+    use windows::core::Interface;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::{
+        D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0,
+    };
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource,
+        ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+        D3D11_USAGE_STAGING,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+    };
+    use windows::Win32::Graphics::Dxgi::{
+        IDXGIDevice, IDXGIOutput, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+        DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    };
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
     use windows_capture::frame::Frame as WgcFrame;
     use windows_capture::graphics_capture_api::InternalCaptureControl;
     use windows_capture::monitor::Monitor as WgcMonitor;
@@ -298,7 +317,7 @@ mod stream_impl {
                 }),
                 frames: Some(frame_rx),
                 error,
-                startup_note: Some("WGC on the normal desktop, GDI for secure desktops".to_string()),
+                startup_note: Some("DXGI on the normal desktop, GDI for secure desktops".to_string()),
             })
         }
 
@@ -310,7 +329,7 @@ mod stream_impl {
             match &self.backend {
                 Backend::Wgc(_) => "Windows Graphics Capture",
                 Backend::Gdi(_) => "GDI BitBlt fallback",
-                Backend::Desktop(_) => "WGC + GDI desktop capture",
+                Backend::Desktop(_) => "DXGI + GDI desktop capture",
             }
         }
 
@@ -614,7 +633,284 @@ mod stream_impl {
             .map_err(|e| format!("Could not start the GDI capture thread: {e}"))
     }
 
-    /// Runs WGC while the normal desktop is active and falls back to the GDI
+    /// DXGI Desktop Duplication backend for the service. It works from a
+    /// SYSTEM session (unlike WGC) and gives GPU-composited frames without a
+    /// GDI readback.
+    fn start_dxgi(
+        monitor: &Monitor,
+        settings: Arc<LiveSettings>,
+        frame_tx: SyncSender<crate::protocol::Frame>,
+        _error: Arc<Mutex<Option<String>>>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<(JoinHandle<()>, Arc<AtomicBool>), String> {
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+        let monitor = monitor.clone();
+        let alive = Arc::new(AtomicBool::new(true));
+        let alive_thread = alive.clone();
+        let thread = std::thread::Builder::new()
+            .name("rdesk-dxgi-capture".to_string())
+            .spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                let session = match dxgi_open(&monitor) {
+                    Ok(session) => session,
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                        alive_thread.store(false, Ordering::Relaxed);
+                        return;
+                    }
+                };
+                settings.note("capture backend: DXGI");
+                let _ = ready_tx.send(Ok(()));
+                dxgi_loop(session, settings, frame_tx, stop);
+                alive_thread.store(false, Ordering::Relaxed);
+            })
+            .map_err(|err| format!("Could not start the DXGI capture thread: {err}"))?;
+
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok((thread, alive)),
+            Ok(Err(err)) => {
+                let _ = thread.join();
+                Err(err)
+            }
+            Err(_) => Err("DXGI capture did not initialize in time".to_string()),
+        }
+    }
+
+    struct DxgiSession {
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        duplication: IDXGIOutputDuplication,
+        staging: Option<ID3D11Texture2D>,
+        staging_size: (u32, u32),
+        scratch: Vec<u8>,
+    }
+
+    fn dxgi_open(monitor: &Monitor) -> Result<DxgiSession, String> {
+        let mut device: Option<ID3D11Device> = None;
+        let mut context: Option<ID3D11DeviceContext> = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .map_err(|err| format!("D3D11CreateDevice failed: {err}"))?;
+        }
+        let device = device.ok_or_else(|| "D3D11 device was not created".to_string())?;
+        let context = context.ok_or_else(|| "D3D11 context was not created".to_string())?;
+
+        let dxgi_device: IDXGIDevice = device
+            .cast()
+            .map_err(|err| format!("Could not get the DXGI device: {err}"))?;
+        let adapter = unsafe { dxgi_device.GetAdapter() }
+            .map_err(|err| format!("Could not get the DXGI adapter: {err}"))?;
+
+        let mut chosen: Option<IDXGIOutput> = None;
+        let mut index = 0u32;
+        loop {
+            let output = match unsafe { adapter.EnumOutputs(index) } {
+                Ok(output) => output,
+                Err(_) => break,
+            };
+            let desc = unsafe { output.GetDesc() }
+                .map_err(|err| format!("Could not read a DXGI output: {err}"))?;
+            let name = String::from_utf16_lossy(
+                &desc
+                    .DeviceName
+                    .iter()
+                    .take_while(|ch| **ch != 0)
+                    .copied()
+                    .collect::<Vec<_>>(),
+            );
+            if name == monitor.name {
+                chosen = Some(output);
+                break;
+            }
+            if index as usize == monitor.index {
+                chosen = Some(output);
+            }
+            index += 1;
+        }
+        let output = chosen.ok_or_else(|| "No DXGI output matches the selected display".to_string())?;
+        let output1: IDXGIOutput1 = output
+            .cast()
+            .map_err(|err| format!("Could not get IDXGIOutput1: {err}"))?;
+        let duplication = unsafe { output1.DuplicateOutput(&device) }
+            .map_err(|err| format!("DuplicateOutput failed: {err}"))?;
+
+        Ok(DxgiSession {
+            device,
+            context,
+            duplication,
+            staging: None,
+            staging_size: (0, 0),
+            scratch: Vec::new(),
+        })
+    }
+
+    fn dxgi_loop(
+        mut session: DxgiSession,
+        settings: Arc<LiveSettings>,
+        frame_tx: SyncSender<crate::protocol::Frame>,
+        stop: Arc<AtomicBool>,
+    ) {
+        let mut last = Instant::now() - Duration::from_secs(1);
+        while !stop.load(Ordering::Relaxed) {
+            let current = settings.get();
+            let interval = Duration::from_millis(1000 / current.fps.max(5) as u64);
+            if last.elapsed() < interval {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource: Option<IDXGIResource> = None;
+            match unsafe {
+                session
+                    .duplication
+                    .AcquireNextFrame(50, &mut info, &mut resource)
+            } {
+                Ok(()) => {}
+                Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
+                Err(err) if err.code() == DXGI_ERROR_ACCESS_LOST => {
+                    settings.note("capture backend: DXGI access lost (desktop switched)");
+                    break;
+                }
+                Err(err) => {
+                    settings.note(format!("capture backend: DXGI failed ({err})"));
+                    break;
+                }
+            }
+
+            let Some(resource) = resource else {
+                let _ = unsafe { session.duplication.ReleaseFrame() };
+                continue;
+            };
+            let texture: ID3D11Texture2D = match resource.cast() {
+                Ok(texture) => texture,
+                Err(err) => {
+                    settings.note(format!("capture backend: DXGI texture failed ({err})"));
+                    let _ = unsafe { session.duplication.ReleaseFrame() };
+                    break;
+                }
+            };
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { texture.GetDesc(&mut desc) };
+            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+                settings.note("capture backend: DXGI unsupported pixel format");
+                let _ = unsafe { session.duplication.ReleaseFrame() };
+                break;
+            }
+
+            if session.staging.is_none() || session.staging_size != (desc.Width, desc.Height) {
+                let staging_desc = D3D11_TEXTURE2D_DESC {
+                    Width: desc.Width,
+                    Height: desc.Height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: desc.Format,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                };
+                let mut staging: Option<ID3D11Texture2D> = None;
+                if let Err(err) = unsafe {
+                    session
+                        .device
+                        .CreateTexture2D(&staging_desc, None, Some(&mut staging))
+                } {
+                    settings.note(format!("capture backend: DXGI staging failed ({err})"));
+                    let _ = unsafe { session.duplication.ReleaseFrame() };
+                    break;
+                }
+                session.staging = staging;
+                session.staging_size = (desc.Width, desc.Height);
+            }
+            let Some(staging) = session.staging.clone() else {
+                let _ = unsafe { session.duplication.ReleaseFrame() };
+                continue;
+            };
+
+            let capture_started = Instant::now();
+            let staging_resource: ID3D11Resource = match staging.cast() {
+                Ok(resource) => resource,
+                Err(err) => {
+                    settings.note(format!("capture backend: DXGI staging cast failed ({err})"));
+                    let _ = unsafe { session.duplication.ReleaseFrame() };
+                    break;
+                }
+            };
+            let texture_resource: ID3D11Resource = match texture.cast() {
+                Ok(resource) => resource,
+                Err(err) => {
+                    settings.note(format!("capture backend: DXGI texture cast failed ({err})"));
+                    let _ = unsafe { session.duplication.ReleaseFrame() };
+                    break;
+                }
+            };
+            unsafe { session.context.CopyResource(&staging_resource, &texture_resource) };
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            if let Err(err) = unsafe {
+                session
+                    .context
+                    .Map(&staging_resource, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            } {
+                settings.note(format!("capture backend: DXGI map failed ({err})"));
+                let _ = unsafe { session.duplication.ReleaseFrame() };
+                break;
+            }
+
+            let row_pitch = mapped.RowPitch as usize;
+            let width_bytes = desc.Width as usize * 4;
+            let height = desc.Height as usize;
+            session.scratch.resize(width_bytes * height, 0);
+            unsafe {
+                for row in 0..height {
+                    let source = (mapped.pData as *const u8).add(row * row_pitch);
+                    let target = session.scratch.as_mut_ptr().add(row * width_bytes);
+                    std::ptr::copy_nonoverlapping(source, target, width_bytes);
+                }
+                session.context.Unmap(&staging_resource, 0);
+            }
+            let _ = unsafe { session.duplication.ReleaseFrame() };
+
+            let capture_ms = capture_started.elapsed().as_secs_f32() * 1000.0;
+            if !settings.draw_cursor() {
+                settings.set_cursor_shape(current_cursor_shape());
+            }
+            let encode_started = Instant::now();
+            if let Err(err) = encode_bgra(
+                &mut session.scratch,
+                desc.Width,
+                desc.Height,
+                current,
+                &frame_tx,
+            ) {
+                settings.note(format!("capture backend: DXGI encode failed ({err})"));
+                break;
+            }
+            settings.set_timings(
+                capture_ms,
+                encode_started.elapsed().as_secs_f32() * 1000.0,
+            );
+            last = Instant::now();
+        }
+    }
+
+    /// Runs DXGI while the normal desktop is active and falls back to the GDI
     /// desktop follower for Winlogon/UAC or when the pointer must be embedded.
     fn start_desktop_hybrid(
         monitor: &Monitor,
@@ -627,78 +923,69 @@ mod stream_impl {
         std::thread::Builder::new()
             .name("rdesk-desktop-capture".to_string())
             .spawn(move || {
-                let mut wgc: Option<CaptureControl<WgcHandler, CaptureError>> = None;
+                let mut dxgi: Option<(Arc<AtomicBool>, JoinHandle<()>, Arc<AtomicBool>)> = None;
                 let mut gdi: Option<(Arc<AtomicBool>, JoinHandle<()>)> = None;
-                let mut wgc_available = true;
-                let wgc_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+                let mut dxgi_available = true;
                 let mut mode = "none";
 
                 while !stop.load(Ordering::Relaxed) {
                     let desktop = desktop::input_desktop_name();
 
-                    // WGC stops by itself on a desktop switch or a capture
-                    // error. A switch is expected; an error on the normal
-                    // desktop means this build cannot use WGC.
-                    if let Some(control) = &wgc {
-                        if control.is_finished() {
-                            wgc = None;
+                    // DXGI ends on a desktop switch or a real error. A switch
+                    // is expected; an error on the normal desktop means this
+                    // machine cannot use duplication.
+                    if let Some((_, _, alive)) = &dxgi {
+                        if !alive.load(Ordering::Relaxed) {
+                            if let Some((dxgi_stop, handle, _)) = dxgi.take() {
+                                dxgi_stop.store(true, Ordering::Relaxed);
+                                let _ = handle.join();
+                            }
                             if desktop == "Default" {
-                                wgc_available = false;
-                                let reason = wgc_error
-                                    .lock()
-                                    .ok()
-                                    .and_then(|slot| slot.clone())
-                                    .unwrap_or_else(|| "capture ended".to_string());
-                                eprintln!("WGC stopped ({reason}); using GDI");
-                                settings.note(format!(
-                                    "capture backend: WGC stopped ({reason})"
-                                ));
+                                dxgi_available = false;
+                                settings.note("capture backend: DXGI stopped; using GDI");
                             }
                             mode = "none";
                         }
                     }
 
-                    let want_wgc = wgc_available
+                    let want_dxgi = dxgi_available
                         && desktop == "Default"
                         && !settings.draw_cursor();
 
-                    if want_wgc && mode != "wgc" {
+                    if want_dxgi && mode != "dxgi" {
                         if let Some((gdi_stop, handle)) = gdi.take() {
                             gdi_stop.store(true, Ordering::Relaxed);
                             let _ = handle.join();
                         }
-                        match start_wgc(
+                        let dxgi_stop = Arc::new(AtomicBool::new(false));
+                        match start_dxgi(
                             &monitor,
                             settings.clone(),
                             frame_tx.clone(),
-                            wgc_error.clone(),
-                            false,
+                            error.clone(),
+                            dxgi_stop.clone(),
                         ) {
-                            Ok(control) => {
-                                wgc = Some(control);
-                                mode = "wgc";
-                                settings.note("capture backend: WGC");
+                            Ok((handle, alive)) => {
+                                dxgi = Some((dxgi_stop, handle, alive));
+                                mode = "dxgi";
                             }
                             Err(err) => {
-                                eprintln!("WGC unavailable ({err}); using GDI");
                                 settings.note(format!(
-                                    "capture backend: WGC failed ({err}); using GDI"
+                                    "capture backend: DXGI failed ({err}); using GDI"
                                 ));
-                                wgc_available = false;
+                                dxgi_available = false;
                                 mode = "none";
                             }
                         }
                     }
 
-                    let want_gdi = !wgc_available
+                    let want_gdi = !dxgi_available
                         || desktop != "Default"
                         || settings.draw_cursor();
                     if want_gdi && mode != "gdi" {
-                        if let Some(control) = wgc.take() {
-                            let _ = control.stop();
-                            // Let the WGC thread detach from the desktop before
-                            // the GDI thread switches it.
-                            std::thread::sleep(Duration::from_millis(150));
+                        if let Some((dxgi_stop, handle, _)) = dxgi.take() {
+                            dxgi_stop.store(true, Ordering::Relaxed);
+                            let _ = handle.join();
                         }
                         let gdi_stop = Arc::new(AtomicBool::new(false));
                         match start_desktop_gdi(
@@ -725,8 +1012,9 @@ mod stream_impl {
                     std::thread::sleep(Duration::from_millis(200));
                 }
 
-                if let Some(control) = wgc.take() {
-                    let _ = control.stop();
+                if let Some((dxgi_stop, handle, _)) = dxgi.take() {
+                    dxgi_stop.store(true, Ordering::Relaxed);
+                    let _ = handle.join();
                 }
                 if let Some((gdi_stop, handle)) = gdi.take() {
                     gdi_stop.store(true, Ordering::Relaxed);
