@@ -266,6 +266,9 @@ async fn serve(stream: TcpStream, addr: SocketAddr, shared: Arc<Shared>) {
     let info_slot: Arc<Mutex<Option<RequestInfo>>> = Arc::new(Mutex::new(None));
     let callback_slot = info_slot.clone();
     let secret = shared.secret.clone();
+    // Pointer and key messages are small; Nagle would hold them behind the
+    // delayed ACK and add tens of milliseconds to input.
+    let _ = stream.set_nodelay(true);
 
     let accepted = accept_hdr_async(stream, move |request: &Request, response: Response| {
         match validate_request(request, &secret) {

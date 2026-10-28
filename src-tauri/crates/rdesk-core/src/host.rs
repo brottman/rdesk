@@ -290,7 +290,12 @@ pub async fn session(
             quality,
             max_width,
             name,
-        }))) => (CaptureSettings::clamped(fps, quality, max_width), name),
+            cursor,
+        }))) => (
+            CaptureSettings::clamped(fps, quality, max_width),
+            name,
+            cursor,
+        ),
         Ok(Some(ViewerInput::Message(_))) => {
             return Err("Viewer sent an unexpected first message".to_string())
         }
@@ -307,6 +312,15 @@ pub async fn session(
     ));
 
     let settings = start.0;
+    // The desktop (GDI) backend can leave the pointer out of the bitmap and
+    // report its shape instead, which removes the pointer from the frame
+    // latency path. The WGC fallback keeps drawing it.
+    let overlay_cursor = start.2 && cfg.desktop_following;
+    if overlay_cursor {
+        events.log("pointer overlay enabled (viewer draws the cursor locally)".to_string());
+    } else if start.2 {
+        events.log("pointer stays in frames (capture backend has no overlay)".to_string());
+    }
     let viewer_name = util::sanitize_label(&start.1, 64);
     let peer_label = if viewer_name == "Unknown" || viewer_name.is_empty() {
         peer.clone()
@@ -322,8 +336,14 @@ pub async fn session(
     });
 
     let live = Arc::new(capture::LiveSettings::new(settings));
-    let (frame_tx, frame_rx) = mpsc::channel::<Frame>(4);
+    live.set_draw_cursor(!overlay_cursor || !cfg.allow_input.load(Ordering::Relaxed));
+    let (frame_tx, frame_rx) = mpsc::channel::<Frame>(1);
     let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<ServerMsg>();
+    if start.2 {
+        let _ = ctrl_tx.send(ServerMsg::CursorMode {
+            enabled: overlay_cursor,
+        });
+    }
     let (capture_error_tx, mut capture_error_rx) = mpsc::unbounded_channel::<String>();
     let frames_sent = Arc::new(AtomicU64::new(0));
     let bytes_sent = Arc::new(AtomicU64::new(0));
@@ -450,6 +470,12 @@ pub async fn session(
         Duration::from_secs(1),
     );
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut cursor_timer = interval_at(
+        TokioInstant::now() + Duration::from_millis(50),
+        Duration::from_millis(50),
+    );
+    cursor_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut last_cursor_shape = String::new();
 
     let result: Result<(), String> = loop {
         // Start the next display change once the previous one has finished.
@@ -490,6 +516,7 @@ pub async fn session(
                         }
                     }
                     last_allowed = allowed;
+                    live.set_draw_cursor(!overlay_cursor || !allowed);
                     let _ = ctrl_tx.send(ServerMsg::InputState { enabled: allowed });
                 }
                 let stats = ServerMsg::Stats {
@@ -507,6 +534,15 @@ pub async fn session(
                     height,
                     allow_input: allowed,
                 });
+            }
+            _ = cursor_timer.tick(), if overlay_cursor => {
+                let shape = live.cursor_shape();
+                if shape != last_cursor_shape {
+                    last_cursor_shape = shape.to_string();
+                    let _ = ctrl_tx.send(ServerMsg::Cursor {
+                        shape: last_cursor_shape.clone(),
+                    });
+                }
             }
             display = display_rx.recv() => {
                 display_busy = false;
@@ -538,8 +574,9 @@ pub async fn session(
                         pending_fit = Some(display::DisplaySize { width, height });
                     }
                     Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
-                    Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name })) => {
+                    Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name, .. })) => {
                         live.set(CaptureSettings::clamped(fps, quality, max_width));
+                        live.set_draw_cursor(!overlay_cursor || !last_allowed);
                         if !name.trim().is_empty() {
                             events.status(HostStatusUpdate::Peer {
                                 label: format!(

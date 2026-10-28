@@ -156,18 +156,18 @@ export const PRESETS: Record<
   speed: {
     label: "Speed",
     short: "Speed",
-    fps: 15,
+    fps: 30,
     quality: 45,
     maxWidth: 1280,
-    hint: "Lower bandwidth · 15 fps",
+    hint: "Lower bandwidth · 30 fps",
   },
   balanced: {
     label: "Balanced",
     short: "Balanced",
-    fps: 20,
+    fps: 30,
     quality: 62,
     maxWidth: 1600,
-    hint: "Recommended for LAN · 20 fps",
+    hint: "Recommended for LAN · 30 fps",
   },
   quality: {
     label: "Quality",

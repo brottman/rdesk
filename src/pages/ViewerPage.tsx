@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Keyboard, Loader2, WifiOff } from "lucide-react";
 import {
   PRESETS,
+  formatRate,
   formatResolution,
   presetId,
   type ConnectInfo,
@@ -12,6 +13,8 @@ interface ViewerStats {
   width: number;
   height: number;
   inputEnabled: boolean;
+  fps: number;
+  kbps: number;
 }
 
 /** "Adaptive" adapts between the fixed presets; the rest map straight to PRESETS. */
@@ -55,7 +58,12 @@ export function ViewerPage({
     width: session.width,
     height: session.height,
     inputEnabled: session.inputEnabled,
+    fps: 0,
+    kbps: 0,
   });
+  const [latency, setLatency] = useState<number | null>(null);
+  const [cursorOverlay, setCursorOverlay] = useState(false);
+  const [cursorShape, setCursorShape] = useState("default");
   const [focused, setFocused] = useState(false);
   const [frameReady, setFrameReady] = useState(false);
   const [ended, setEnded] = useState<string | null>(null);
@@ -117,6 +125,7 @@ export function ViewerPage({
         quality: preset.quality,
         maxWidth: preset.maxWidth,
         name: "",
+        cursor: true,
       });
     },
     [sendJson],
@@ -276,6 +285,10 @@ export function ViewerPage({
           inputEnabled?: boolean;
           enabled?: boolean;
           fitDisplay?: boolean;
+          fps?: number;
+          kbps?: number;
+          shape?: string;
+          ms?: number;
           message?: string;
           reason?: string;
         };
@@ -296,7 +309,18 @@ export function ViewerPage({
               width: message.width ?? current.width,
               height: message.height ?? current.height,
               inputEnabled: message.inputEnabled ?? current.inputEnabled,
+              fps: message.fps ?? current.fps,
+              kbps: message.kbps ?? current.kbps,
             }));
+            break;
+          case "latency":
+            setLatency(typeof message.ms === "number" ? message.ms : null);
+            break;
+          case "cursor_mode":
+            setCursorOverlay(!!message.enabled);
+            break;
+          case "cursor":
+            setCursorShape(message.shape || "default");
             break;
           case "input_state":
             setStats((current) => ({
@@ -423,7 +447,7 @@ export function ViewerPage({
         applyPreset(next);
       };
 
-      if (dropped / received > 0.15 || decodeMs > 32) {
+      if (dropped / received > 0.15 || decodeMs > 26) {
         if (index > 0 && now - auto.lastChange > 3000) {
           change(PRESET_ORDER[index - 1]);
         }
@@ -641,7 +665,14 @@ export function ViewerPage({
         <canvas
           ref={canvasRef}
           className={`remote-canvas ${inputAllowed && focused ? "controlling" : ""}`}
-          style={{ visibility: frameReady ? "visible" : "hidden" }}
+          style={{
+            visibility: frameReady ? "visible" : "hidden",
+            // Local cursor with the remote shape: it tracks the mouse at the
+            // display's refresh rate instead of the JPEG frame rate. When the
+            // host embeds the pointer (view-only or older/WGC sessions), hide
+            // the local one so there is only one cursor.
+            cursor: cursorOverlay && stats.inputEnabled ? cursorShape : "none",
+          }}
           onMouseMove={onMouseMove}
           onMouseDown={onMouseDown}
           onMouseUp={onMouseUp}
@@ -711,12 +742,20 @@ export function ViewerPage({
             {quality === "auto" ? `Adaptive · ${qualityMeta.label}` : qualityMeta.label} stream
           </span>
           <span className="dot-sep">·</span>
-          <span>JPEG over AES-256-GCM</span>
+          <span>{Math.round(stats.fps)} fps</span>
+          <span className="dot-sep">·</span>
+          <span>{formatRate(stats.kbps)}</span>
         </div>
         <div>
+          {latency !== null && (
+            <>
+              <span>{latency} ms</span>
+              <span className="dot-sep">·</span>
+            </>
+          )}
           <span>Session {session.sessionId.slice(0, 8)}</span>
           <span className="dot-sep">·</span>
-          <span>LAN direct</span>
+          <span>{session.peerAddr.includes("via relay") ? "Relay" : "LAN direct"}</span>
         </div>
       </footer>
 

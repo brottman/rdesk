@@ -31,6 +31,10 @@ pub enum ClientMsg {
         max_width: u16,
         #[serde(default)]
         name: String,
+        /// Newer viewers draw the pointer locally from `cursor` messages. The
+        /// host then leaves it out of the captured frames.
+        #[serde(default)]
+        cursor: bool,
     },
     Pointer {
         x: f32,
@@ -110,6 +114,16 @@ pub enum ServerMsg {
     InputState {
         enabled: bool,
     },
+    /// Sent once after `Start` when the viewer requested local-cursor mode.
+    /// `enabled` is false when this host cannot decouple the pointer (for
+    /// example the WGC fallback), in which case the pointer stays in frames.
+    CursorMode {
+        enabled: bool,
+    },
+    /// Live pointer shape for a viewer that draws the cursor itself.
+    Cursor {
+        shape: String,
+    },
     Pong {
         t: u64,
     },
@@ -146,10 +160,13 @@ impl CaptureSettings {
     }
 
     pub fn preset(name: &str) -> Self {
+        // All presets run at 30 fps: motion smoothness matters more than a
+        // bulky frame. Speed wins bandwidth/CPU back through resolution and
+        // JPEG quality, not by sending fewer frames.
         match name {
-            "speed" => Self::clamped(15, 45, 1280),
+            "speed" => Self::clamped(30, 45, 1280),
             "quality" => Self::clamped(30, 80, 1920),
-            _ => Self::clamped(20, 62, 1600),
+            _ => Self::clamped(30, 62, 1600),
         }
     }
 

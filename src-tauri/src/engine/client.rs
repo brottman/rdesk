@@ -512,6 +512,9 @@ pub async fn run(
             .accept()
             .await
             .map_err(|e| format!("Could not accept the viewer window: {e}"))?;
+        // Pointer moves are tiny messages; Nagle would batch them behind a
+        // delayed ACK and add tens of milliseconds to every input event.
+        let _ = stream.set_nodelay(true);
         accept_hdr_async(stream, callback)
             .await
             .map_err(|e| format!("Could not establish the local viewer link: {e}"))
@@ -522,7 +525,7 @@ pub async fn run(
 
     let (mut ws_sink, mut ws_stream) = ws.split();
     let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<WsOut>();
-    let (frame_tx, mut frame_rx) = mpsc::channel::<Vec<u8>>(3);
+    let (frame_tx, mut frame_rx) = mpsc::channel::<Vec<u8>>(1);
     let (fail_tx, mut fail_rx) = mpsc::unbounded_channel::<String>();
 
     // `read_record` is not cancellation safe. Keeping it in the select loop
@@ -568,6 +571,7 @@ pub async fn run(
         quality: settings.quality,
         max_width: settings.max_width,
         name: util::sanitize_label(&local_hostname, 64),
+        cursor: true,
     };
     send_client_message(&mut write, &channel, &start).await?;
 
@@ -673,6 +677,18 @@ pub async fn run(
                                     "enabled": enabled,
                                 }).to_string()));
                             }
+                            Ok(ServerMsg::CursorMode { enabled }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "cursor_mode",
+                                    "enabled": enabled,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::Cursor { shape }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "cursor",
+                                    "shape": shape,
+                                }).to_string()));
+                            }
                             Ok(ServerMsg::AccessDecision { .. }) => {}
                             Ok(ServerMsg::Pong { t }) => {
                                 let rtt = util::now_ms().saturating_sub(t);
@@ -763,6 +779,8 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::Hello { .. } => "hello",
         ServerMsg::Stats { .. } => "stats",
         ServerMsg::InputState { .. } => "input state",
+        ServerMsg::CursorMode { .. } => "cursor mode",
+        ServerMsg::Cursor { .. } => "cursor",
         ServerMsg::Pong { .. } => "pong",
         ServerMsg::AccessDecision { .. } => "access decision",
         ServerMsg::Info { .. } => "info",

@@ -97,8 +97,8 @@ mod windows_impl {
 #[cfg(windows)]
 pub use windows_impl::{enable_dpi_awareness, list_monitors, monitor_by_name};
 
-use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Settings shared with the capture callback. They can change while a session
 /// is live when the viewer picks a different quality preset.
@@ -106,6 +106,10 @@ pub struct LiveSettings {
     fps: AtomicU8,
     quality: AtomicU8,
     max_width: AtomicU16,
+    /// When false the capture thread leaves the pointer out of the frame and
+    /// publishes its shape for the viewer's local cursor instead.
+    draw_cursor: AtomicBool,
+    cursor_shape: Mutex<&'static str>,
 }
 
 impl LiveSettings {
@@ -114,6 +118,8 @@ impl LiveSettings {
             fps: AtomicU8::new(settings.fps),
             quality: AtomicU8::new(settings.quality),
             max_width: AtomicU16::new(settings.max_width),
+            draw_cursor: AtomicBool::new(true),
+            cursor_shape: Mutex::new("default"),
         }
     }
 
@@ -129,6 +135,27 @@ impl LiveSettings {
             self.quality.load(Ordering::Relaxed),
             self.max_width.load(Ordering::Relaxed),
         )
+    }
+
+    pub fn set_draw_cursor(&self, draw: bool) {
+        self.draw_cursor.store(draw, Ordering::Relaxed);
+    }
+
+    pub fn draw_cursor(&self) -> bool {
+        self.draw_cursor.load(Ordering::Relaxed)
+    }
+
+    pub fn set_cursor_shape(&self, shape: &'static str) {
+        if let Ok(mut slot) = self.cursor_shape.lock() {
+            *slot = shape;
+        }
+    }
+
+    pub fn cursor_shape(&self) -> &'static str {
+        self.cursor_shape
+            .lock()
+            .map(|shape| *shape)
+            .unwrap_or("default")
     }
 }
 
@@ -180,7 +207,7 @@ mod stream_impl {
 
     impl CaptureSession {
         pub fn start(monitor: &Monitor, settings: Arc<LiveSettings>) -> Result<Self, String> {
-            let (frame_tx, frame_rx) = sync_channel(3);
+            let (frame_tx, frame_rx) = sync_channel(1);
             let error = Arc::new(Mutex::new(None));
 
             match start_wgc(monitor, settings.clone(), frame_tx.clone(), error.clone()) {
@@ -222,7 +249,7 @@ mod stream_impl {
             monitor: &Monitor,
             settings: Arc<LiveSettings>,
         ) -> Result<Self, String> {
-            let (frame_tx, frame_rx) = sync_channel(3);
+            let (frame_tx, frame_rx) = sync_channel(1);
             let error = Arc::new(Mutex::new(None));
             let stop = Arc::new(AtomicBool::new(false));
             let thread =
@@ -445,7 +472,10 @@ mod stream_impl {
     ) -> Result<JoinHandle<()>, String> {
         // Capture one frame up front so an unsupported desktop is reported now,
         // not after the session claims to have started.
-        let first = (capture_gdi_frame(monitor)?, monitor.clone());
+        let first = (
+            capture_gdi_frame(monitor, settings.draw_cursor())?.0,
+            monitor.clone(),
+        );
         let monitor = monitor.clone();
         std::thread::Builder::new()
             .name("rdesk-gdi-capture".to_string())
@@ -472,8 +502,11 @@ mod stream_impl {
                             // size the capture started with.
                             let current_monitor = monitor_by_name(&monitor.name)
                                 .unwrap_or_else(|| monitor.clone());
-                            match capture_gdi_frame(&current_monitor) {
-                                Ok(data) => (data, current_monitor),
+                            match capture_gdi_frame(&current_monitor, settings.draw_cursor()) {
+                                Ok((data, shape)) => {
+                                    settings.set_cursor_shape(shape);
+                                    (data, current_monitor)
+                                }
                                 Err(err) => {
                                     if let Ok(mut slot) = error.lock() {
                                         *slot = Some(err);
@@ -545,9 +578,9 @@ mod stream_impl {
                         }
                     }
 
-                    let settings = settings.get();
+                    let current = settings.get();
                     let interval =
-                        Duration::from_millis(1000 / settings.fps.max(5) as u64);
+                        Duration::from_millis(1000 / current.fps.max(5) as u64);
                     if last_frame.elapsed() < interval {
                         std::thread::sleep(Duration::from_millis(10));
                         continue;
@@ -558,8 +591,11 @@ mod stream_impl {
                     let frame_monitor = monitor_by_name(&current_monitor.name)
                         .unwrap_or_else(|| current_monitor.clone());
                     current_monitor = frame_monitor.clone();
-                    let data = match capture_gdi_frame(&frame_monitor) {
-                        Ok(data) => data,
+                    let data = match capture_gdi_frame(&frame_monitor, settings.draw_cursor()) {
+                        Ok((data, shape)) => {
+                            settings.set_cursor_shape(shape);
+                            data
+                        }
                         Err(_) => {
                             // BitBlt can fail transiently while a desktop is
                             // switching; keep the thread alive and retry.
@@ -571,7 +607,7 @@ mod stream_impl {
                         &data,
                         frame_monitor.width,
                         frame_monitor.height,
-                        settings,
+                        current,
                         &frame_tx,
                     ) {
                         if let Ok(mut slot) = error.lock() {
@@ -598,7 +634,50 @@ mod stream_impl {
             .unwrap_or_else(|| fallback.clone())
     }
 
-    fn capture_gdi_frame(monitor: &Monitor) -> Result<Vec<u8>, String> {
+    fn cursor_shapes() -> &'static std::collections::HashMap<isize, &'static str> {
+        use std::collections::HashMap;
+        use std::sync::OnceLock;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            LoadCursorW, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM,
+            IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_UPARROW,
+            IDC_WAIT,
+        };
+
+        static SHAPES: OnceLock<HashMap<isize, &'static str>> = OnceLock::new();
+        SHAPES.get_or_init(|| unsafe {
+            let mut shapes = HashMap::new();
+            for (id, name) in [
+                (IDC_ARROW, "default"),
+                (IDC_IBEAM, "text"),
+                (IDC_HAND, "pointer"),
+                (IDC_WAIT, "wait"),
+                (IDC_APPSTARTING, "progress"),
+                (IDC_CROSS, "crosshair"),
+                (IDC_SIZENS, "ns-resize"),
+                (IDC_SIZEWE, "ew-resize"),
+                (IDC_SIZENWSE, "nwse-resize"),
+                (IDC_SIZENESW, "nesw-resize"),
+                (IDC_SIZEALL, "move"),
+                (IDC_NO, "not-allowed"),
+                (IDC_HELP, "help"),
+                (IDC_UPARROW, "default"),
+            ] {
+                let handle = LoadCursorW(std::ptr::null_mut(), id);
+                if !handle.is_null() {
+                    shapes.insert(handle as isize, name);
+                }
+            }
+            shapes
+        })
+    }
+
+    /// Captures the monitor. The returned shape is either a CSS cursor name or
+    /// "none" when the pointer is hidden. `draw_cursor` controls whether the
+    /// pointer is burned into the bitmap or left to the viewer.
+    fn capture_gdi_frame(
+        monitor: &Monitor,
+        draw_cursor: bool,
+    ) -> Result<(Vec<u8>, &'static str), String> {
         use std::mem::{size_of, zeroed};
         use windows_sys::Win32::Graphics::Gdi::{
             BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
@@ -661,39 +740,47 @@ mod stream_impl {
                 monitor.y,
                 SRCCOPY | CAPTUREBLT,
             );
-            if copied != 0 {
-                // BitBlt does not include the pointer, so draw the real cursor
-                // into the frame. The viewer hides its local cursor.
-                let mut cursor: CURSORINFO = zeroed();
-                cursor.cbSize = size_of::<CURSORINFO>() as u32;
-                let got_cursor = GetCursorInfo(&mut cursor);
-                if got_cursor != 0
-                    && cursor.flags & CURSOR_SHOWING != 0
-                    && !cursor.hCursor.is_null()
-                {
-                    let cursor_x = cursor.ptScreenPos.x - monitor.x;
-                    let cursor_y = cursor.ptScreenPos.y - monitor.y;
-                    if cursor_x >= 0 && cursor_y >= 0 && cursor_x < width && cursor_y < height
-                    {
-                        DrawIconEx(
-                            memory,
-                            cursor_x,
-                            cursor_y,
-                            cursor.hCursor,
-                            0,
-                            0,
-                            0,
-                            std::ptr::null_mut(),
-                            DI_NORMAL,
-                        );
-                    }
+
+            let mut cursor: CURSORINFO = zeroed();
+            cursor.cbSize = size_of::<CURSORINFO>() as u32;
+            let got_cursor = GetCursorInfo(&mut cursor);
+            let visible = got_cursor != 0
+                && cursor.flags & CURSOR_SHOWING != 0
+                && !cursor.hCursor.is_null();
+            let shape = if visible {
+                cursor_shapes()
+                    .get(&(cursor.hCursor as isize))
+                    .copied()
+                    .unwrap_or("default")
+            } else {
+                "none"
+            };
+
+            if copied != 0 && draw_cursor && visible {
+                let cursor_x = cursor.ptScreenPos.x - monitor.x;
+                let cursor_y = cursor.ptScreenPos.y - monitor.y;
+                if cursor_x >= 0 && cursor_y >= 0 && cursor_x < width && cursor_y < height {
+                    DrawIconEx(
+                        memory,
+                        cursor_x,
+                        cursor_y,
+                        cursor.hCursor,
+                        0,
+                        0,
+                        0,
+                        std::ptr::null_mut(),
+                        DI_NORMAL,
+                    );
                 }
             }
             SelectObject(memory, previous);
 
             let result = if copied != 0 {
                 let len = width as usize * height as usize * 4;
-                Ok(std::slice::from_raw_parts(bits as *const u8, len).to_vec())
+                Ok((
+                    std::slice::from_raw_parts(bits as *const u8, len).to_vec(),
+                    shape,
+                ))
             } else {
                 Err("BitBlt failed; the desktop may be locked or unavailable".to_string())
             };
@@ -721,7 +808,7 @@ mod stream_impl {
             }
             std::thread::sleep(Duration::from_millis(80));
             let live = Arc::new(LiveSettings::new(CaptureSettings::clamped(15, 72, 1600)));
-            let (tx, rx) = sync_channel(3);
+            let (tx, rx) = sync_channel(1);
             let error = Arc::new(Mutex::new(None));
             let stop = Arc::new(AtomicBool::new(false));
             let handle =
