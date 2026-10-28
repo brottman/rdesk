@@ -82,6 +82,26 @@ export interface RelayDevice {
   busy: boolean;
 }
 
+/** A durable contact in the address book. */
+export interface AddressBookEntry {
+  id: string;
+  label: string;
+  target: string;
+  hostId: string;
+  notes: string;
+  createdAt: number;
+  updatedAt: number;
+  lastConnected: number | null;
+}
+
+export interface AddressEntryDraft {
+  id: string;
+  label: string;
+  target: string;
+  hostId: string;
+  notes: string;
+}
+
 export interface ConnectInfo {
   viewerId: number;
   wsUrl: string;

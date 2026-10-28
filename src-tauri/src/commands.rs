@@ -7,6 +7,7 @@ use tauri::{AppHandle, Manager, State};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+use crate::address_book::{self, AddressBookEntry, AddressEntryDraft};
 use crate::config::{Config, APP_VERSION};
 use crate::engine::capture;
 use crate::engine::client;
@@ -778,4 +779,33 @@ pub fn forget_device_password(
     host_id: String,
 ) -> Result<Vec<SavedDevice>, String> {
     secrets::forget(&app, &host_id)
+}
+
+#[tauri::command]
+pub fn list_address_book(app: AppHandle) -> Result<Vec<AddressBookEntry>, String> {
+    let saved = secrets::list(&app)?;
+    address_book::list_or_seed(&app, &saved)
+}
+
+#[tauri::command]
+pub fn save_address_entry(
+    app: AppHandle,
+    entry: AddressEntryDraft,
+) -> Result<Vec<AddressBookEntry>, String> {
+    address_book::save(&app, entry)
+}
+
+#[tauri::command]
+pub fn delete_address_entry(app: AppHandle, id: String) -> Result<Vec<AddressBookEntry>, String> {
+    address_book::remove(&app, &id)
+}
+
+#[tauri::command]
+pub fn touch_address_entry(
+    app: AppHandle,
+    target: String,
+    label: String,
+    host_id: String,
+) -> Result<Vec<AddressBookEntry>, String> {
+    address_book::touch(&app, &target, &label, &host_id)
 }

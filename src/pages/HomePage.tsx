@@ -75,6 +75,8 @@ interface HomePageProps {
   onChangePassword: (password: string) => Promise<boolean>;
   onRegeneratePassword: () => Promise<boolean>;
   onOpenSettings: () => void;
+  pendingTarget: string | null;
+  onPendingTargetUsed: () => void;
   notify: (message: string, kind?: ToastKind) => void;
 }
 
@@ -99,6 +101,8 @@ export function HomePage({
   onChangePassword,
   onRegeneratePassword,
   onOpenSettings,
+  pendingTarget,
+  onPendingTargetUsed,
   notify,
 }: HomePageProps) {
   const running = !!status?.running;
@@ -158,6 +162,16 @@ export function HomePage({
     const timer = window.setInterval(() => void loadRelayDevices(), 10000);
     return () => window.clearInterval(timer);
   }, [tab, config.relayUrl, config.relaySecret]);
+
+  // A connection started from the address book arrives as a target. Start the
+  // contact flow immediately and clear it so returning here later is blank.
+  useEffect(() => {
+    if (!pendingTarget) return;
+    const next = pendingTarget;
+    onPendingTargetUsed();
+    setTarget(next);
+    void startContact(next);
+  }, [pendingTarget]);
 
   useEffect(() => {
     const url = config.relayUrl.trim();

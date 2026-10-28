@@ -44,6 +44,11 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
   password fallback) and AES-256-GCM records, with a fresh salt/key per connection.
 - **Session statistics** — FPS, bitrate, latency, remote resolution.
 - **Recent sessions** and a nearby-device scanner.
+- **Address book** — durable contacts with a label, 9-digit ID or IP address, notes, and
+  search. Successful connections are added automatically; entries can be edited or removed.
+  Passwords can optionally be saved with an entry.
+- **Relay device list** — the Relay tab lists every host currently registered with your
+  relay, including its name, version, and available/in-session state.
 - **Remember passwords** for password-authenticated sessions: the connect form has a
   **Remember password** toggle, and the password is saved only after the host accepts.
   They are encrypted at rest with Windows DPAPI, keyed by the remote 9-digit ID, and can
@@ -58,11 +63,11 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 | Area | Status |
 | --- | --- |
 | NAT traversal / hole punching / P2P | Not implemented; a self-hosted relay covers the internet case |
-| Hosted relay / accounts / device directory | Not implemented; you run your own relay |
+| Hosted relay / accounts | Not implemented; you run your own relay with a shared secret |
 | H.264/VP9/AV1 or hardware video encoding | Not implemented; JPEG frames are used |
 | File transfer, clipboard sync, audio, chat | Not implemented |
-| Address book, terminal, port forwarding, camera view | Navigation placeholders only |
-| Service mode, unattended install, elevation / UAC secure desktop | Not implemented |
+| Terminal, port forwarding, camera view | Navigation placeholders only |
+| UAC secure desktop and SendSAS validation | Pending; the console agent covers pre-login and lock-screen sessions |
 | Mobile / macOS / Linux host | Not implemented; Windows is the only validated host |
 | RustDesk protocol compatibility | Not attempted; rDesk uses its own protocol |
 

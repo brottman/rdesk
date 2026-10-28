@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AddressBookEntry,
+  AddressEntryDraft,
   AppConfig,
   AuthMode,
   ConnectInfo,
@@ -76,6 +78,13 @@ export const api = {
     invoke<string | null>("get_saved_password", { hostId }),
   forgetDevicePassword: (hostId: string) =>
     invoke<SavedDevice[]>("forget_device_password", { hostId }),
+  listAddressBook: () => invoke<AddressBookEntry[]>("list_address_book"),
+  saveAddressEntry: (entry: AddressEntryDraft) =>
+    invoke<AddressBookEntry[]>("save_address_entry", { entry }),
+  deleteAddressEntry: (id: string) =>
+    invoke<AddressBookEntry[]>("delete_address_entry", { id }),
+  touchAddressEntry: (target: string, label: string, hostId: string) =>
+    invoke<AddressBookEntry[]>("touch_address_entry", { target, label, hostId }),
   checkForUpdate: () => invoke<UpdateCheck>("check_for_update"),
   /**
    * Download the newest installer, verifying its `.sha256` sidecar when one is

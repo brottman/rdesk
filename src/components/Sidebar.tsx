@@ -8,13 +8,13 @@ import {
 } from "lucide-react";
 import { Logo } from "./Logo";
 
-export type NavPage = "home" | "settings";
+export type NavPage = "home" | "address" | "settings";
 export type NavItem = "remote" | "files" | "address" | "settings";
 
 const ITEMS: { id: NavItem; label: string; icon: typeof Monitor; page?: NavPage }[] = [
   { id: "remote", label: "Remote Control", icon: Monitor, page: "home" },
   { id: "files", label: "File Transfer", icon: Folder },
-  { id: "address", label: "Address Book", icon: BookUser },
+  { id: "address", label: "Address Book", icon: BookUser, page: "address" },
   { id: "settings", label: "Settings", icon: Settings, page: "settings" },
 ];
 
@@ -55,6 +55,7 @@ export function Sidebar({
           const Icon = item.icon;
           const active =
             (item.id === "remote" && page === "home") ||
+            (item.id === "address" && page === "address") ||
             (item.id === "settings" && page === "settings");
           return (
             <button

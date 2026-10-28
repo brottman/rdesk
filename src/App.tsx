@@ -12,11 +12,14 @@ import { SessionTabs } from "./components/SessionTabs";
 import { Sidebar, type NavPage } from "./components/Sidebar";
 import { ToastStack, type ToastData, type ToastKind } from "./components/Toast";
 import { HomePage } from "./pages/HomePage";
+import { AddressBookPage } from "./pages/AddressBookPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ViewerPage } from "./pages/ViewerPage";
 import { api, errorText } from "./lib/api";
 import { addRecent } from "./lib/recent";
 import {
+  type AddressBookEntry,
+  type AddressEntryDraft,
   type AppConfig,
   type ApprovalWaiting,
   type AuthMode,
@@ -50,6 +53,8 @@ export default function App() {
   const [local, setLocal] = useState<LocalInfo | null>(null);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [savedDevices, setSavedDevices] = useState<SavedDevice[]>([]);
+  const [addressBook, setAddressBook] = useState<AddressBookEntry[]>([]);
+  const [pendingTarget, setPendingTarget] = useState<string | null>(null);
   const [status, setStatus] = useState<HostStatus | null>(null);
   const [sessions, setSessions] = useState<SessionTab[]>([]);
   const [activeViewerId, setActiveViewerId] = useState<number | null>(null);
@@ -230,13 +235,14 @@ export default function App() {
     let disposed = false;
     (async () => {
       try {
-        const [nextConfig, nextLocal, nextMonitors, nextStatus, nextSaved] =
+        const [nextConfig, nextLocal, nextMonitors, nextStatus, nextSaved, nextAddress] =
           await Promise.all([
             api.getConfig(),
             api.getLocalInfo(),
             api.listMonitors(),
             api.getHostStatus(),
             api.listSavedDevices(),
+            api.listAddressBook(),
           ]);
         if (disposed) return;
         setConfig(nextConfig);
@@ -244,6 +250,7 @@ export default function App() {
         setMonitors(nextMonitors);
         setStatus(nextStatus);
         setSavedDevices(nextSaved);
+        setAddressBook(nextAddress);
         setBooted(true);
       } catch (error) {
         if (!disposed) setBootError(errorText(error));
@@ -357,6 +364,10 @@ export default function App() {
           preset,
         );
         addRecent(target, info.hostname || target, info.hostId);
+        void api
+          .touchAddressEntry(target, info.hostname || target, info.hostId)
+          .then(setAddressBook)
+          .catch(() => undefined);
         setApprovalWaiting(null);
         const reconnect: ReconnectTarget = {
           target,
@@ -457,6 +468,40 @@ export default function App() {
     },
     [notify],
   );
+
+  const saveAddressEntry = useCallback(
+    async (draft: AddressEntryDraft) => {
+      try {
+        setAddressBook(await api.saveAddressEntry(draft));
+        notify("Address book updated", "success");
+        return true;
+      } catch (error) {
+        notify(errorText(error), "error");
+        return false;
+      }
+    },
+    [notify],
+  );
+
+  const deleteAddressEntry = useCallback(
+    async (id: string) => {
+      try {
+        setAddressBook(await api.deleteAddressEntry(id));
+        notify("Removed from the address book", "info");
+        return true;
+      } catch (error) {
+        notify(errorText(error), "error");
+        return false;
+      }
+    },
+    [notify],
+  );
+
+  const connectFromAddressBook = useCallback((entry: AddressBookEntry) => {
+    setActiveViewerId(null);
+    setPendingTarget(entry.target);
+    setPage("home");
+  }, []);
 
   const closeSession = useCallback(
     (viewerId: number) => {
@@ -618,7 +663,7 @@ export default function App() {
         peer={status.peer}
         relay={status.relay}
         relayConfigured={!!config.relayUrl}
-        version={local?.version || "0.1.21"}
+        version={local?.version || "0.1.22"}
         onNavigate={(next) => {
           setActiveViewerId(null);
           setPage(next);
@@ -666,7 +711,19 @@ export default function App() {
                 onChangePassword={changePassword}
                 onRegeneratePassword={regeneratePassword}
                 onOpenSettings={() => setPage("settings")}
+                pendingTarget={pendingTarget}
+                onPendingTargetUsed={() => setPendingTarget(null)}
                 notify={notify}
+              />
+            ) : page === "address" ? (
+              <AddressBookPage
+                entries={addressBook}
+                savedDevices={savedDevices}
+                onConnect={connectFromAddressBook}
+                onSave={saveAddressEntry}
+                onDelete={deleteAddressEntry}
+                onSavePassword={saveDevicePassword}
+                onForgetPassword={forgetSavedPassword}
               />
             ) : (
               <SettingsPage

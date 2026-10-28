@@ -1,3 +1,4 @@
+mod address_book;
 mod commands;
 mod config;
 mod engine;
@@ -56,6 +57,10 @@ pub fn run() {
             commands::save_device_password,
             commands::get_saved_password,
             commands::forget_device_password,
+            commands::list_address_book,
+            commands::save_address_entry,
+            commands::delete_address_entry,
+            commands::touch_address_entry,
             updates::check_for_update,
             updates::download_update,
             updates::install_update,
