@@ -41,6 +41,7 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
 
 use crate::io::BoxedIo;
+use crate::util;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -116,6 +117,10 @@ pub struct RelayDevice {
     pub name: String,
     #[serde(default)]
     pub version: String,
+    /// Direct addresses advertised by the host (`ip:port`), so a viewer can
+    /// try LAN or VPN before using the relay.
+    #[serde(default)]
+    pub addrs: Vec<String>,
     /// The relay is holding a viewer pairing for this host.
     #[serde(default)]
     pub busy: bool,
@@ -280,10 +285,16 @@ pub async fn host_loop(
     id: String,
     name: String,
     version: String,
+    port: u16,
     sessions: mpsc::Sender<(BoxedIo, String)>,
     cancel: CancellationToken,
     events: Arc<dyn RelayHostEvents>,
 ) {
+    let addrs = util::local_addresses()
+        .iter()
+        .map(|ip| format!("{ip}:{port}"))
+        .collect::<Vec<_>>()
+        .join(",");
     let mut backoff = 1u64;
     let mut reported = false;
 
@@ -297,6 +308,7 @@ pub async fn host_loop(
             &id,
             &name,
             &version,
+            &addrs,
             &sessions,
             &cancel,
             &mut backoff,
@@ -331,6 +343,7 @@ async fn host_connection(
     id: &str,
     name: &str,
     version: &str,
+    addrs: &str,
     sessions: &mpsc::Sender<(BoxedIo, String)>,
     cancel: &CancellationToken,
     backoff: &mut u64,
@@ -339,7 +352,12 @@ async fn host_connection(
     let mut ws = dial(
         cfg,
         "/host",
-        &[("id", id), ("name", name), ("version", version)],
+        &[
+            ("id", id),
+            ("name", name),
+            ("version", version),
+            ("addrs", addrs),
+        ],
     )
     .await?;
     match wait_control(&mut ws, CONTROL_TIMEOUT).await? {
@@ -595,6 +613,7 @@ mod tests {
             "123456789".to_string(),
             "Test PC".to_string(),
             "0.0.0".to_string(),
+            47100,
             sessions,
             cancel.clone(),
             events.clone(),

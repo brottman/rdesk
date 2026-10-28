@@ -1693,6 +1693,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.13.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b2eeee38fef3aa9b4cc5f1beea8a2444fc00e7377cafae396de3f5c2065e24"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2750,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2781,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-agent"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "rdesk-core",
  "serde",
@@ -2792,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-core"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2800,6 +2810,7 @@ dependencies = [
  "futures-util",
  "hkdf",
  "hmac",
+ "if-addrs",
  "jpeg-encoder",
  "pbkdf2",
  "rand 0.8.8",
@@ -2818,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-probe"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "rdesk-core",
  "serde_json",
@@ -2828,7 +2839,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-service"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "base64 0.22.1",
  "rdesk-core",
@@ -4717,6 +4728,15 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
+dependencies = [
+ "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets 0.52.6",
 ]

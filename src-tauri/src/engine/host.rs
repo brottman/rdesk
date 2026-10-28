@@ -58,7 +58,7 @@ pub async fn run(
         let relay_id = cfg.id.clone();
         let relay_token = cancel.child_token();
         tauri::async_runtime::spawn(async move {
-            relay::host_loop(relay_app, relay_cfg, relay_id, relay_tx, relay_token).await;
+            relay::host_loop(relay_app, relay_cfg, relay_id, cfg.port, relay_tx, relay_token).await;
         });
     } else {
         drop(relay_tx);

@@ -301,6 +301,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         cancel.clone(),
     ));
     let (viewer_tx, viewer_rx) = mpsc::channel::<(BoxedIo, String)>(1);
+    let relay_port = config.host_port;
     if let Some(relay_cfg) = RelayConfig::from_settings(&config.relay_url, &config.relay_secret) {
         let relay_tx = viewer_tx.clone();
         let relay_id = config.id.clone();
@@ -312,6 +313,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
                 relay_id,
                 util::hostname(),
                 rdesk_core::APP_VERSION.to_string(),
+                relay_port,
                 relay_tx,
                 relay_cancel,
                 relay_events,

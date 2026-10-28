@@ -89,6 +89,37 @@ pub fn local_ip() -> String {
         .unwrap_or_else(|_| "127.0.0.1".to_string())
 }
 
+/// Non-loopback IPv4 addresses on this machine (LAN and VPN, including
+/// Tailscale's 100.64/10 range). Hosts advertise these through the relay so a
+/// viewer can try a direct path before falling back to the relay.
+pub fn local_addresses() -> Vec<String> {
+    let mut addresses: Vec<(u8, String)> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|interface| match interface.ip() {
+            std::net::IpAddr::V4(ip)
+                if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() =>
+            {
+                let octets = ip.octets();
+                // Tailscale uses 100.64/10. Prefer it, then private LANs.
+                let rank = if octets[0] == 100 && (64..=127).contains(&octets[1]) {
+                    0
+                } else if ip.is_private() {
+                    1
+                } else {
+                    2
+                };
+                Some((rank, ip.to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    addresses.truncate(6);
+    addresses.into_iter().map(|(_, ip)| ip).collect()
+}
+
 pub fn sanitize_target(raw: &str) -> Option<String> {
     let value = raw.trim();
     if value.is_empty() || value.len() > 255 {

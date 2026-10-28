@@ -30,6 +30,9 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 - **LAN discovery** over UDP broadcast; connect with an ID, or directly with `IP:port`.
 - **Optional self-hosted relay** so the same 9-digit ID works over the internet behind
   NAT, with no inbound port or port forwarding. The relay only forwards ciphertext.
+- **Direct-path preference** — hosts advertise their LAN and Tailscale addresses through the
+  relay, and the viewer tries those before using the relay, which keeps RTT low when the
+  machines can reach each other directly.
 - **Live screen streaming** at up to 30 fps, with the pointer drawn locally from the host's
   cursor shape so it never waits for the next JPEG frame.
 - **Automatic display fitting** — the viewer tells the host how much room the remote screen

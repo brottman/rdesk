@@ -781,7 +781,7 @@ export function ViewerPage({
           )}
           <span>Session {session.sessionId.slice(0, 8)}</span>
           <span className="dot-sep">·</span>
-          <span>{session.peerAddr.includes("via relay") ? "Relay" : "LAN direct"}</span>
+          <span>{session.peerAddr.includes("via relay") ? "Relay" : "Direct"}</span>
         </div>
       </footer>
 

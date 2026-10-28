@@ -37,6 +37,7 @@ pub async fn host_loop(
     app: AppHandle,
     cfg: RelayConfig,
     id: String,
+    port: u16,
     sessions: mpsc::Sender<(BoxedIo, String)>,
     cancel: CancellationToken,
 ) {
@@ -46,6 +47,7 @@ pub async fn host_loop(
         id,
         rdesk_core::util::hostname(),
         rdesk_core::APP_VERSION.to_string(),
+        port,
         sessions,
         cancel,
         events,

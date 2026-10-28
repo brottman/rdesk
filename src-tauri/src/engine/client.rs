@@ -326,8 +326,7 @@ pub async fn connect(
     })
 }
 
-async fn open_direct(host: &str, port: u16) -> Result<TcpStream, String> {
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+async fn open_direct(host: &str, port: u16) -> Result<TcpStream, String> {    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(|e| format!("Could not resolve {host}:{port}: {e}"))?
         .collect();
@@ -351,6 +350,48 @@ async fn open_direct(host: &str, port: u16) -> Result<TcpStream, String> {
     } else {
         format!("Could not connect to {host}:{port} ({last_error})")
     })
+}
+
+/// Split `host:port` from a relay registration.
+fn split_address(address: &str) -> Option<(String, u16)> {
+    let (host, port) = address.rsplit_once(':')?;
+    let port = port.parse::<u16>().ok()?;
+    if host.is_empty() || port < 1024 {
+        return None;
+    }
+    Some((host.to_string(), port))
+}
+
+/// Prefer Tailscale (100.64/10) over LAN addresses when LAN discovery failed:
+/// a remote viewer usually cannot reach the host's private LAN address.
+fn ordered_direct_addrs(addrs: &[String]) -> Vec<String> {
+    let mut ordered = addrs.to_vec();
+    ordered.sort_by_key(|address| {
+        let host = address
+            .rsplit_once(':')
+            .map(|(host, _)| host)
+            .unwrap_or(address);
+        let tail = host
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| {
+                let octets = ip.octets();
+                octets[0] == 100 && (64..=127).contains(&octets[1])
+            })
+            .unwrap_or(false);
+        !tail
+    });
+    ordered
+}
+
+/// Quick TCP reachability check before committing to a direct route.
+async fn probe_direct(host: &str, port: u16) -> bool {
+    match timeout(Duration::from_millis(700), TcpStream::connect((host, port))).await {
+        Ok(Ok(stream)) => {
+            let _ = stream.set_nodelay(true);
+            true
+        }
+        _ => false,
+    }
 }
 
 async fn open_connection(
@@ -393,7 +434,25 @@ async fn resolve_target(
             }
         }
 
-        if relay.is_some() {
+        if let Some(cfg) = relay {
+            // The relay registration carries the host's LAN/VPN addresses.
+            // Try those before paying the relay round trip; this is what makes
+            // a Tailscale-connected viewer skip the relay entirely.
+            if let Ok(devices) = relay::list_devices(cfg).await {
+                if let Some(device) = devices.into_iter().find(|device| device.id == id) {
+                    for address in ordered_direct_addrs(&device.addrs) {
+                        if let Some((host, port)) = split_address(&address) {
+                            if probe_direct(&host, port).await {
+                                return Ok(ResolvedTarget {
+                                    route: Route::Direct { host, port },
+                                    id: Some(id),
+                                    hostname: Some(device.name),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             return Ok(ResolvedTarget {
                 route: Route::Relay { id: id.clone() },
                 id: Some(id),

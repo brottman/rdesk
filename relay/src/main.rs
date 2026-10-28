@@ -71,6 +71,7 @@ struct RequestInfo {
     value: String,
     name: String,
     version: String,
+    addrs: Vec<String>,
 }
 
 struct HostSlot {
@@ -79,6 +80,7 @@ struct HostSlot {
     busy: bool,
     name: String,
     version: String,
+    addrs: Vec<String>,
 }
 
 enum ControlMsg {
@@ -302,7 +304,16 @@ async fn serve(stream: TcpStream, addr: SocketAddr, shared: Arc<Shared>) {
     match info.role {
         Role::Host => {
             log(&format!("{addr}: host registered for {}", info.value));
-            run_host(ws, info.value, info.name, info.version, addr, shared).await;
+            run_host(
+                ws,
+                info.value,
+                info.name,
+                info.version,
+                info.addrs,
+                addr,
+                shared,
+            )
+            .await;
             log(&format!("{addr}: host registration closed"));
         }
         Role::Connect => run_viewer(ws, info.value, addr, shared).await,
@@ -342,6 +353,11 @@ fn validate_request(request: &Request, secret: &str) -> Result<RequestInfo, (Sta
             } else {
                 (String::new(), String::new())
             };
+            let addrs = if path == "/host" {
+                sanitize_addrs(&query_param(query, "addrs").unwrap_or_default())
+            } else {
+                Vec::new()
+            };
             Ok(RequestInfo {
                 role: match path {
                     "/host" => Role::Host,
@@ -351,6 +367,7 @@ fn validate_request(request: &Request, secret: &str) -> Result<RequestInfo, (Sta
                 value: id,
                 name,
                 version,
+                addrs,
             })
         }
         "/devices" => Ok(RequestInfo {
@@ -358,6 +375,7 @@ fn validate_request(request: &Request, secret: &str) -> Result<RequestInfo, (Sta
             value: String::new(),
             name: String::new(),
             version: String::new(),
+            addrs: Vec::new(),
         }),
         "/data" => {
             let token = query_param(query, "token").unwrap_or_default();
@@ -369,6 +387,7 @@ fn validate_request(request: &Request, secret: &str) -> Result<RequestInfo, (Sta
                 value: token,
                 name: String::new(),
                 version: String::new(),
+                addrs: Vec::new(),
             })
         }
         _ => Err((StatusCode::NOT_FOUND, "Unknown relay endpoint")),
@@ -429,11 +448,41 @@ fn sanitize_meta(value: &str, max_chars: usize) -> String {
         .to_string()
 }
 
+/// Advertised direct addresses are `host:port`, at most 8, and bounded so a
+/// client cannot turn the device list into an arbitrary payload.
+fn sanitize_addrs(raw: &str) -> Vec<String> {
+    let mut addrs = Vec::new();
+    for value in raw.split(',') {
+        let value = value.trim();
+        if value.is_empty() || value.len() > 80 || value.chars().any(char::is_control) {
+            continue;
+        }
+        let Some((host, port)) = value.rsplit_once(':') else {
+            continue;
+        };
+        if host.is_empty() || host.len() > 64 {
+            continue;
+        }
+        let Ok(port) = port.parse::<u16>() else {
+            continue;
+        };
+        if port < 1024 {
+            continue;
+        }
+        addrs.push(format!("{host}:{port}"));
+        if addrs.len() == 8 {
+            break;
+        }
+    }
+    addrs
+}
+
 async fn run_host(
     ws: Ws,
     id: String,
     name: String,
     version: String,
+    addrs: Vec<String>,
     addr: SocketAddr,
     shared: Arc<Shared>,
 ) {
@@ -458,6 +507,7 @@ async fn run_host(
                     busy: false,
                     name,
                     version,
+                    addrs,
                 },
             )
             .is_some();
@@ -537,6 +587,7 @@ async fn run_devices(ws: Ws, shared: Arc<Shared>) {
                     "id": id,
                     "name": host.name,
                     "version": host.version,
+                    "addrs": host.addrs,
                     "busy": host.busy,
                 })
             })
@@ -849,6 +900,13 @@ mod tests {
         assert_eq!(sanitize_meta("  FALCON  ", 64), "FALCON");
         assert_eq!(sanitize_meta("A\u{7}B", 64), "AB");
         assert_eq!(sanitize_meta(&"x".repeat(80), 64).chars().count(), 64);
+        assert_eq!(
+            sanitize_addrs("192.168.1.50:47100,100.64.0.2:47100, bad, 1.2.3.4:80"),
+            vec![
+                "192.168.1.50:47100".to_string(),
+                "100.64.0.2:47100".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -1005,7 +1063,7 @@ mod tests {
 
         let mut host = client(
             address,
-            "/host?id=123456789&name=DESK%20TOP&version=0.1.20",
+            "/host?id=123456789&name=DESK%20TOP&version=0.1.20&addrs=192.168.1.50%3A47100,100.64.0.2%3A47100",
         )
         .await;
         assert_eq!(next_json(&mut host).await["t"], "ready");
@@ -1015,6 +1073,8 @@ mod tests {
         assert_eq!(listing["devices"][0]["id"], "123456789");
         assert_eq!(listing["devices"][0]["name"], "DESK TOP");
         assert_eq!(listing["devices"][0]["version"], "0.1.20");
+        assert_eq!(listing["devices"][0]["addrs"][0], "192.168.1.50:47100");
+        assert_eq!(listing["devices"][0]["addrs"][1], "100.64.0.2:47100");
         assert_eq!(listing["devices"][0]["busy"], false);
 
         // A registering viewer marks the host busy until the session finishes.
