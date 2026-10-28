@@ -112,6 +112,7 @@ pub struct LiveSettings {
     cursor_shape: Mutex<&'static str>,
     capture_ms: AtomicU32,
     encode_ms: AtomicU32,
+    note: Mutex<Option<String>>,
 }
 
 impl LiveSettings {
@@ -124,6 +125,7 @@ impl LiveSettings {
             cursor_shape: Mutex::new("default"),
             capture_ms: AtomicU32::new(0),
             encode_ms: AtomicU32::new(0),
+            note: Mutex::new(None),
         }
     }
 
@@ -173,6 +175,18 @@ impl LiveSettings {
             f32::from_bits(self.capture_ms.load(Ordering::Relaxed)),
             f32::from_bits(self.encode_ms.load(Ordering::Relaxed)),
         )
+    }
+
+    /// One-shot diagnostics from the capture supervisor, surfaced in the
+    /// host log by the session loop.
+    pub fn note(&self, message: impl Into<String>) {
+        if let Ok(mut slot) = self.note.lock() {
+            *slot = Some(message.into());
+        }
+    }
+
+    pub fn take_note(&self) -> Option<String> {
+        self.note.lock().ok().and_then(|mut slot| slot.take())
     }
 }
 
@@ -631,6 +645,9 @@ mod stream_impl {
                                     .and_then(|slot| slot.clone())
                                     .unwrap_or_else(|| "capture ended".to_string());
                                 eprintln!("WGC stopped ({reason}); using GDI");
+                                settings.note(format!(
+                                    "capture backend: WGC stopped ({reason})"
+                                ));
                             }
                             mode = "none";
                         }
@@ -655,9 +672,13 @@ mod stream_impl {
                             Ok(control) => {
                                 wgc = Some(control);
                                 mode = "wgc";
+                                settings.note("capture backend: WGC");
                             }
                             Err(err) => {
                                 eprintln!("WGC unavailable ({err}); using GDI");
+                                settings.note(format!(
+                                    "capture backend: WGC failed ({err}); using GDI"
+                                ));
                                 wgc_available = false;
                                 mode = "none";
                             }
@@ -685,6 +706,7 @@ mod stream_impl {
                             Ok(handle) => {
                                 gdi = Some((gdi_stop, handle));
                                 mode = "gdi";
+                                settings.note(format!("capture backend: GDI ({desktop})"));
                             }
                             Err(err) => {
                                 if let Ok(mut slot) = error.lock() {

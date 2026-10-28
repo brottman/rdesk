@@ -531,6 +531,9 @@ pub async fn session(
                     encode_ms,
                 };
                 let _ = ctrl_tx.send(stats);
+                if let Some(note) = live.take_note() {
+                    events.log(note);
+                }
                 if last_perf_log.elapsed() >= Duration::from_secs(15) {
                     last_perf_log = TokioInstant::now();
                     let (capture_ms, encode_ms) = live.timings();
