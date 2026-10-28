@@ -213,6 +213,12 @@ export function HomePage({
     [savedDevices],
   );
 
+  // The relay list includes this machine; the picker is for other devices.
+  const otherRelayDevices = useMemo(
+    () => relayDevices.filter((device) => device.id !== config.id),
+    [relayDevices, config.id],
+  );
+
   const displayName = useMemo(() => {
     const monitor = monitors.find((item) => item.index === config.monitorIndex);
     if (!monitor) return "Primary display";
@@ -1052,11 +1058,11 @@ export function HomePage({
                   <strong>Relay list unavailable</strong>
                   <span>{relayDevicesError}</span>
                 </div>
-              ) : relayDevices.length === 0 ? (
+              ) : otherRelayDevices.length === 0 ? (
                 <div className="empty-state">
                   <Globe size={24} />
                   <strong>
-                    {relayDevicesLoading ? "Checking the relay…" : "No devices online"}
+                    {relayDevicesLoading ? "Checking the relay…" : "No other devices online"}
                   </strong>
                   <span>
                     {config.relayUrl.trim()
@@ -1065,7 +1071,7 @@ export function HomePage({
                   </span>
                 </div>
               ) : (
-                relayDevices.map((device) => (
+                otherRelayDevices.map((device) => (
                   <button
                     key={device.id}
                     className="peer-row"
