@@ -204,8 +204,8 @@ used.
    - obtains a BGRA frame buffer,
    - resizes with `fast_image_resize` when the frame exceeds the width cap,
    - encodes JPEG with `jpeg-encoder`,
-   - pushes into a small `sync_channel` (capacity 3), dropping frames if the sender falls
-     behind.
+   - pushes into a small `sync_channel` (capacity 1), keeping only the newest frame so
+     latency cannot build up behind a slow link.
 8. A forwarding thread moves frames into a Tokio channel consumed by the session writer.
 9. The writer encrypts JSON and frames and writes them to the TCP socket. A control
    channel is prioritized over frames.
@@ -220,13 +220,20 @@ used.
 
 | Preset | FPS | JPEG quality | Max width |
 | --- | --- | --- | --- |
-| Speed | 15 | 45 | 1280 |
-| Balanced | 20 | 62 | 1600 |
+| Speed | 30 | 40 | 1280 |
+| Balanced | 30 | 62 | 1600 |
 | Quality | 30 | 80 | 1920 |
 
 The viewer can switch presets during a session; the host applies the new values without
 restarting capture. The viewer's **Adaptive** option picks one of the three from the local
-frame pipeline (dropped frames and decode time) and re-sends the preset only when it changes.
+frame pipeline (dropped frames, decode time, and the host's measured frame rate) and
+re-sends the preset only when it changes. Once it has stepped down because the host could
+not sustain a rung, it does not climb back to that rung for the rest of the session.
+
+The service host captures through GDI (needed for Winlogon/UAC desktops). It publishes the
+pointer shape and, when the viewer supports it, leaves the pointer out of the bitmap so the
+viewer can draw it with the local mouse at display refresh rate. The portable host uses
+Windows Graphics Capture and keeps the pointer in the frame.
 
 Windows Graphics Capture is change-driven. An idle desktop can report low FPS/bitrate;
 motion produces new frames at up to the configured rate. This is expected behavior.

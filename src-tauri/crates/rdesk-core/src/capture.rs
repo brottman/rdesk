@@ -831,7 +831,7 @@ mod stream_impl {
             draw_cursor: bool,
         ) -> Result<&'static str, String> {
             use std::mem::{size_of, zeroed};
-            use windows_sys::Win32::Graphics::Gdi::{BitBlt, GetDC, ReleaseDC, SRCCOPY};
+            use windows_sys::Win32::Graphics::Gdi::{BitBlt, GetDC, ReleaseDC, CAPTUREBLT, SRCCOPY};
             use windows_sys::Win32::UI::WindowsAndMessaging::{
                 DrawIconEx, GetCursorInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL,
             };
@@ -852,10 +852,7 @@ mod stream_impl {
                     screen,
                     monitor.x,
                     monitor.y,
-                    SRCCOPY,
-                    // CAPTUREBLT forces a full DWM readback and was costing
-                    // ~20 ms per frame. Normal windows are already composed
-                    // into the screen DC; only some layered overlays need it.
+                    SRCCOPY | CAPTUREBLT,
                 );
 
                 let mut cursor: CURSORINFO = zeroed();

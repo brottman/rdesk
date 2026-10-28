@@ -30,16 +30,16 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 - **LAN discovery** over UDP broadcast; connect with an ID, or directly with `IP:port`.
 - **Optional self-hosted relay** so the same 9-digit ID works over the internet behind
   NAT, with no inbound port or port forwarding. The relay only forwards ciphertext.
-- **Live screen streaming** with cursor capture, multi-monitor selection, and GPU-composited
-  windows through Windows Graphics Capture.
+- **Live screen streaming** at up to 30 fps, with the pointer drawn locally from the host's
+  cursor shape so it never waits for the next JPEG frame.
 - **Automatic display fitting** — the viewer tells the host how much room the remote screen
   has, and the host switches the shared display to the closest supported resolution for the
   viewer's window (and back to the previous mode when the session ends).
 - **Mouse and keyboard control** through Win32 `SendInput`.
 - **Host-controlled view-only mode** — turn remote input off without ending the session.
 - **Adaptive / Speed / Balanced / Quality presets** — Adaptive starts from your default
-  preset and steps between them as frames are dropped or decode slowly; the fixed presets
-  update the live stream immediately.
+  preset and steps between them as frames are dropped, decode is slow, or the host cannot
+  keep up; the fixed presets update the live stream immediately.
 - **Encrypted channel** using ephemeral X25519 + HKDF for approval (or PBKDF2 for the
   password fallback) and AES-256-GCM records, with a fresh salt/key per connection.
 - **Session statistics** — FPS, bitrate, latency, remote resolution.
