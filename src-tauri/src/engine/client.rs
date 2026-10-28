@@ -437,18 +437,25 @@ async fn resolve_target(
         if let Some(cfg) = relay {
             // The relay registration carries the host's LAN/VPN addresses.
             // Try those before paying the relay round trip; this is what makes
-            // a Tailscale-connected viewer skip the relay entirely.
-            if let Ok(devices) = relay::list_devices(cfg).await {
-                if let Some(device) = devices.into_iter().find(|device| device.id == id) {
-                    for address in ordered_direct_addrs(&device.addrs) {
-                        if let Some((host, port)) = split_address(&address) {
-                            if probe_direct(&host, port).await {
-                                return Ok(ResolvedTarget {
-                                    route: Route::Direct { host, port },
-                                    id: Some(id),
-                                    hostname: Some(device.name),
-                                });
-                            }
+            // a Tailscale-connected viewer skip the relay entirely. Bound the
+            // lookup so an unreachable relay cannot stall the connect.
+            let devices = tokio::time::timeout(
+                Duration::from_secs(3),
+                relay::list_devices(cfg),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+            if let Some(device) = devices.into_iter().find(|device| device.id == id) {
+                for address in ordered_direct_addrs(&device.addrs) {
+                    if let Some((host, port)) = split_address(&address) {
+                        if probe_direct(&host, port).await {
+                            return Ok(ResolvedTarget {
+                                route: Route::Direct { host, port },
+                                id: Some(id),
+                                hostname: Some(device.name),
+                            });
                         }
                     }
                 }
