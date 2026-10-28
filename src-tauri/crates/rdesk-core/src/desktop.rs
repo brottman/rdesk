@@ -43,6 +43,18 @@ pub fn close_desktop(handle: HDESK) {
     }
 }
 
+/// Name of the active input desktop, closing the probe handle.
+#[cfg(windows)]
+pub fn input_desktop_name() -> String {
+    match open_input_desktop() {
+        Some((name, handle)) => {
+            close_desktop(handle);
+            name
+        }
+        None => "unknown".to_string(),
+    }
+}
+
 #[cfg(windows)]
 pub fn desktop_name(handle: HDESK) -> String {
     use std::ffi::c_void;

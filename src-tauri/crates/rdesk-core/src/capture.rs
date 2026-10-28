@@ -227,7 +227,7 @@ mod stream_impl {
             let (frame_tx, frame_rx) = sync_channel(1);
             let error = Arc::new(Mutex::new(None));
 
-            match start_wgc(monitor, settings.clone(), frame_tx.clone(), error.clone()) {
+            match start_wgc(monitor, settings.clone(), frame_tx.clone(), error.clone(), true) {
                 Ok(control) => Ok(Self {
                     backend: Backend::Wgc(Some(control)),
                     frames: Some(frame_rx),
@@ -260,8 +260,9 @@ mod stream_impl {
             self.frames.take()
         }
 
-        /// Capture the active desktop, following Winlogon/UAC switches. GDI is
-        /// used everywhere here; the portable app keeps the WGC path above.
+        /// Capture the active desktop. WGC runs while the normal desktop is
+        /// active; GDI takes over for Winlogon/UAC and whenever the pointer has
+        /// to stay in the frame (view-only or an older viewer).
         pub fn start_desktop(
             monitor: &Monitor,
             settings: Arc<LiveSettings>,
@@ -270,7 +271,7 @@ mod stream_impl {
             let error = Arc::new(Mutex::new(None));
             let stop = Arc::new(AtomicBool::new(false));
             let thread =
-                start_desktop_gdi(monitor, settings, frame_tx, error.clone(), stop.clone())?;
+                start_desktop_hybrid(monitor, settings, frame_tx, error.clone(), stop.clone())?;
             Ok(Self {
                 backend: Backend::Desktop(GdiCapture {
                     stop,
@@ -278,7 +279,7 @@ mod stream_impl {
                 }),
                 frames: Some(frame_rx),
                 error,
-                startup_note: Some("GDI desktop-following capture".to_string()),
+                startup_note: Some("WGC on the normal desktop, GDI for secure desktops".to_string()),
             })
         }
 
@@ -290,7 +291,7 @@ mod stream_impl {
             match &self.backend {
                 Backend::Wgc(_) => "Windows Graphics Capture",
                 Backend::Gdi(_) => "GDI BitBlt fallback",
-                Backend::Desktop(_) => "GDI desktop-following capture",
+                Backend::Desktop(_) => "WGC + GDI desktop capture",
             }
         }
 
@@ -327,6 +328,7 @@ mod stream_impl {
         settings: Arc<LiveSettings>,
         frame_tx: SyncSender<crate::protocol::Frame>,
         error: Arc<Mutex<Option<String>>>,
+        cursor: bool,
     ) -> Result<CaptureControl<WgcHandler, CaptureError>, String> {
         let by_name = WgcMonitor::enumerate().ok().and_then(|monitors| {
             monitors.into_iter().find(|candidate| {
@@ -344,7 +346,11 @@ mod stream_impl {
         let make_settings = |border: DrawBorderSettings| {
             Settings::new(
                 wgc_monitor,
-                CursorCaptureSettings::WithCursor,
+                if cursor {
+                    CursorCaptureSettings::WithCursor
+                } else {
+                    CursorCaptureSettings::WithoutCursor
+                },
                 border,
                 SecondaryWindowSettings::Include,
                 MinimumUpdateIntervalSettings::Custom(Duration::from_millis(10)),
@@ -418,15 +424,26 @@ mod stream_impl {
 
     impl WgcHandler {
         fn encode_frame(&mut self, frame: &mut WgcFrame, settings: CaptureSettings) -> Result<(), String> {
+            let started = Instant::now();
             let buffer = frame.buffer().map_err(|e| format!("Could not map the captured frame: {e}"))?;
             let width = buffer.width();
             let height = buffer.height();
             if width == 0 || height == 0 {
                 return Ok(());
             }
+            if !self.settings.draw_cursor() {
+                self.settings.set_cursor_shape(current_cursor_shape());
+            }
             let data = buffer.as_nopadding_buffer(&mut self.scratch);
             let mut owned = data.to_vec();
-            encode_bgra(&mut owned, width, height, settings, &self.tx)
+            let capture_ms = started.elapsed().as_secs_f32() * 1000.0;
+            let encoded = Instant::now();
+            let result = encode_bgra(&mut owned, width, height, settings, &self.tx);
+            self.settings.set_timings(
+                capture_ms,
+                encoded.elapsed().as_secs_f32() * 1000.0,
+            );
+            result
         }
     }
 
@@ -576,6 +593,120 @@ mod stream_impl {
                 }
             })
             .map_err(|e| format!("Could not start the GDI capture thread: {e}"))
+    }
+
+    /// Runs WGC while the normal desktop is active and falls back to the GDI
+    /// desktop follower for Winlogon/UAC or when the pointer must be embedded.
+    fn start_desktop_hybrid(
+        monitor: &Monitor,
+        settings: Arc<LiveSettings>,
+        frame_tx: SyncSender<crate::protocol::Frame>,
+        error: Arc<Mutex<Option<String>>>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<JoinHandle<()>, String> {
+        let monitor = monitor.clone();
+        std::thread::Builder::new()
+            .name("rdesk-desktop-capture".to_string())
+            .spawn(move || {
+                let mut wgc: Option<CaptureControl<WgcHandler, CaptureError>> = None;
+                let mut gdi: Option<(Arc<AtomicBool>, JoinHandle<()>)> = None;
+                let mut wgc_available = true;
+                let wgc_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+                let mut mode = "none";
+
+                while !stop.load(Ordering::Relaxed) {
+                    let desktop = desktop::input_desktop_name();
+
+                    // WGC stops by itself on a desktop switch or a capture
+                    // error. A switch is expected; an error on the normal
+                    // desktop means this build cannot use WGC.
+                    if let Some(control) = &wgc {
+                        if control.is_finished() {
+                            wgc = None;
+                            if desktop == "Default" {
+                                wgc_available = false;
+                                let reason = wgc_error
+                                    .lock()
+                                    .ok()
+                                    .and_then(|slot| slot.clone())
+                                    .unwrap_or_else(|| "capture ended".to_string());
+                                eprintln!("WGC stopped ({reason}); using GDI");
+                            }
+                            mode = "none";
+                        }
+                    }
+
+                    let want_wgc = wgc_available
+                        && desktop == "Default"
+                        && !settings.draw_cursor();
+
+                    if want_wgc && mode != "wgc" {
+                        if let Some((gdi_stop, handle)) = gdi.take() {
+                            gdi_stop.store(true, Ordering::Relaxed);
+                            let _ = handle.join();
+                        }
+                        match start_wgc(
+                            &monitor,
+                            settings.clone(),
+                            frame_tx.clone(),
+                            wgc_error.clone(),
+                            false,
+                        ) {
+                            Ok(control) => {
+                                wgc = Some(control);
+                                mode = "wgc";
+                            }
+                            Err(err) => {
+                                eprintln!("WGC unavailable ({err}); using GDI");
+                                wgc_available = false;
+                                mode = "none";
+                            }
+                        }
+                    }
+
+                    let want_gdi = !wgc_available
+                        || desktop != "Default"
+                        || settings.draw_cursor();
+                    if want_gdi && mode != "gdi" {
+                        if let Some(control) = wgc.take() {
+                            let _ = control.stop();
+                            // Let the WGC thread detach from the desktop before
+                            // the GDI thread switches it.
+                            std::thread::sleep(Duration::from_millis(150));
+                        }
+                        let gdi_stop = Arc::new(AtomicBool::new(false));
+                        match start_desktop_gdi(
+                            &monitor,
+                            settings.clone(),
+                            frame_tx.clone(),
+                            error.clone(),
+                            gdi_stop.clone(),
+                        ) {
+                            Ok(handle) => {
+                                gdi = Some((gdi_stop, handle));
+                                mode = "gdi";
+                            }
+                            Err(err) => {
+                                if let Ok(mut slot) = error.lock() {
+                                    *slot = Some(err);
+                                }
+                                break;
+                            }
+                        }
+                    }
+
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+
+                if let Some(control) = wgc.take() {
+                    let _ = control.stop();
+                }
+                if let Some((gdi_stop, handle)) = gdi.take() {
+                    gdi_stop.store(true, Ordering::Relaxed);
+                    let _ = handle.join();
+                }
+            })
+            .map_err(|err| format!("Could not start the desktop capture thread: {err}"))
     }
 
     /// Captures the active input desktop, switching between Default and the
@@ -924,6 +1055,29 @@ mod stream_impl {
                 DeleteObject(self.bitmap);
                 DeleteDC(self.memory);
             }
+        }
+    }
+
+    /// Current pointer shape for the viewer's local cursor.
+    fn current_cursor_shape() -> &'static str {
+        use std::mem::{size_of, zeroed};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetCursorInfo, CURSORINFO, CURSOR_SHOWING,
+        };
+
+        unsafe {
+            let mut cursor: CURSORINFO = zeroed();
+            cursor.cbSize = size_of::<CURSORINFO>() as u32;
+            if GetCursorInfo(&mut cursor) == 0
+                || cursor.flags & CURSOR_SHOWING == 0
+                || cursor.hCursor.is_null()
+            {
+                return "none";
+            }
+            cursor_shapes()
+                .get(&(cursor.hCursor as isize))
+                .copied()
+                .unwrap_or("default")
         }
     }
 
