@@ -425,12 +425,13 @@ mod stream_impl {
                 return Ok(());
             }
             let data = buffer.as_nopadding_buffer(&mut self.scratch);
-            encode_bgra(data, width, height, settings, &self.tx)
+            let mut owned = data.to_vec();
+            encode_bgra(&mut owned, width, height, settings, &self.tx)
         }
     }
 
     fn encode_bgra(
-        data: &[u8],
+        data: &mut [u8],
         width: u32,
         height: u32,
         settings: CaptureSettings,
@@ -452,9 +453,9 @@ mod stream_impl {
             };
             let _ = tx.try_send(frame);
         } else {
-            let source =
-                FirImage::from_vec_u8(width, height, data.to_vec(), PixelType::U8x4)
-                    .map_err(|e| format!("Could not prepare frame for resizing: {e}"))?;
+            // Resize straight out of the capture buffer instead of copying it.
+            let source = FirImage::from_slice_u8(width, height, data, PixelType::U8x4)
+                .map_err(|e| format!("Could not prepare frame for resizing: {e}"))?;
             let mut destination = FirImage::new(target_width, target_height, PixelType::U8x4);
             // Bilinear is close to the previous Lanczos3 result at screen
             // sizes and noticeably cheaper. Alpha is opaque for a desktop
@@ -497,15 +498,23 @@ mod stream_impl {
     ) -> Result<JoinHandle<()>, String> {
         // Capture one frame up front so an unsupported desktop is reported now,
         // not after the session claims to have started.
-        let first = (
-            capture_gdi_frame(monitor, settings.draw_cursor())?.0,
-            monitor.clone(),
-        );
+        let _ = capture_gdi_frame(monitor, settings.draw_cursor())?;
         let monitor = monitor.clone();
         std::thread::Builder::new()
             .name("rdesk-gdi-capture".to_string())
             .spawn(move || {
-                let mut next = Some(first);
+                let mut surface = match GdiSurface::new(
+                    monitor.width.max(1) as i32,
+                    monitor.height.max(1) as i32,
+                ) {
+                    Ok(surface) => surface,
+                    Err(err) => {
+                        if let Ok(mut slot) = error.lock() {
+                            *slot = Some(err);
+                        }
+                        return;
+                    }
+                };
                 let mut last = Instant::now() - Duration::from_secs(1);
                 let mut cached_monitor = monitor.clone();
                 let mut geometry_at = Instant::now() - Duration::from_secs(2);
@@ -522,39 +531,39 @@ mod stream_impl {
                     }
                     last = Instant::now();
                     let capture_started = Instant::now();
-                    let (data, frame_monitor) = match next.take() {
-                        Some(frame) => frame,
-                        None => {
-                            // Display modes change rarely; enumerating the
-                            // monitors on every frame adds jitter.
-                            if geometry_at.elapsed() >= Duration::from_millis(500) {
-                                geometry_at = Instant::now();
-                                cached_monitor = monitor_by_name(&monitor.name)
-                                    .unwrap_or_else(|| monitor.clone());
+                    // Display modes change rarely; enumerating the monitors on
+                    // every frame adds jitter.
+                    if geometry_at.elapsed() >= Duration::from_millis(500) {
+                        geometry_at = Instant::now();
+                        cached_monitor = monitor_by_name(&monitor.name)
+                            .unwrap_or_else(|| monitor.clone());
+                    }
+                    if let Err(err) = surface.ensure_size(
+                        cached_monitor.width.max(1) as i32,
+                        cached_monitor.height.max(1) as i32,
+                    ) {
+                        if let Ok(mut slot) = error.lock() {
+                            *slot = Some(err);
+                        }
+                        break;
+                    }
+                    let shape = match surface.capture(&cached_monitor, settings.draw_cursor()) {
+                        Ok(shape) => shape,
+                        Err(err) => {
+                            if let Ok(mut slot) = error.lock() {
+                                *slot = Some(err);
                             }
-                            match capture_gdi_frame(&cached_monitor, settings.draw_cursor()) {
-                                Ok((data, shape)) => {
-                                    settings.set_cursor_shape(shape);
-                                    (data, cached_monitor.clone())
-                                }
-                                Err(err) => {
-                                    if let Ok(mut slot) = error.lock() {
-                                        *slot = Some(err);
-                                    }
-                                    break;
-                                }
-                            }
+                            break;
                         }
                     };
+                    settings.set_cursor_shape(shape);
                     let capture_ms = capture_started.elapsed().as_secs_f32() * 1000.0;
                     let encode_started = Instant::now();
-                    if let Err(err) = encode_bgra(
-                        &data,
-                        frame_monitor.width,
-                        frame_monitor.height,
-                        current,
-                        &frame_tx,
-                    ) {
+                    let width = surface.width as u32;
+                    let height = surface.height as u32;
+                    if let Err(err) =
+                        encode_bgra(surface.pixels_mut(), width, height, current, &frame_tx)
+                    {
                         if let Ok(mut slot) = error.lock() {
                             *slot = Some(err);
                         }
@@ -589,6 +598,18 @@ mod stream_impl {
                 let mut last_probe = Instant::now() - Duration::from_secs(1);
                 let mut last_frame = Instant::now() - Duration::from_secs(1);
                 let mut geometry_at = Instant::now() - Duration::from_secs(2);
+                let mut surface = match GdiSurface::new(
+                    current_monitor.width.max(1) as i32,
+                    current_monitor.height.max(1) as i32,
+                ) {
+                    Ok(surface) => surface,
+                    Err(err) => {
+                        if let Ok(mut slot) = error.lock() {
+                            *slot = Some(err);
+                        }
+                        return;
+                    }
+                };
 
                 loop {
                     if stop.load(Ordering::Relaxed) {
@@ -632,12 +653,18 @@ mod stream_impl {
                             .unwrap_or_else(|| current_monitor.clone());
                     }
                     let frame_monitor = current_monitor.clone();
-                    let capture_started = Instant::now();
-                    let data = match capture_gdi_frame(&frame_monitor, settings.draw_cursor()) {
-                        Ok((data, shape)) => {
-                            settings.set_cursor_shape(shape);
-                            data
+                    if let Err(err) = surface.ensure_size(
+                        frame_monitor.width.max(1) as i32,
+                        frame_monitor.height.max(1) as i32,
+                    ) {
+                        if let Ok(mut slot) = error.lock() {
+                            *slot = Some(err);
                         }
+                        break;
+                    }
+                    let capture_started = Instant::now();
+                    let shape = match surface.capture(&frame_monitor, settings.draw_cursor()) {
+                        Ok(shape) => shape,
                         Err(_) => {
                             // BitBlt can fail transiently while a desktop is
                             // switching; keep the thread alive and retry.
@@ -645,15 +672,14 @@ mod stream_impl {
                             continue;
                         }
                     };
+                    settings.set_cursor_shape(shape);
                     let capture_ms = capture_started.elapsed().as_secs_f32() * 1000.0;
                     let encode_started = Instant::now();
-                    if let Err(err) = encode_bgra(
-                        &data,
-                        frame_monitor.width,
-                        frame_monitor.height,
-                        current,
-                        &frame_tx,
-                    ) {
+                    let width = surface.width as u32;
+                    let height = surface.height as u32;
+                    if let Err(err) =
+                        encode_bgra(surface.pixels_mut(), width, height, current, &frame_tx)
+                    {
                         if let Ok(mut slot) = error.lock() {
                             *slot = Some(err);
                         }
@@ -719,125 +745,197 @@ mod stream_impl {
         })
     }
 
-    /// Captures the monitor. The returned shape is either a CSS cursor name or
-    /// "none" when the pointer is hidden. `draw_cursor` controls whether the
-    /// pointer is burned into the bitmap or left to the viewer.
+    /// Reusable GDI capture surface. Creating a compatible DC and DIB section
+    /// for every frame was a large part of the capture time.
+    struct GdiSurface {
+        memory: windows_sys::Win32::Graphics::Gdi::HDC,
+        bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP,
+        previous: windows_sys::Win32::Graphics::Gdi::HGDIOBJ,
+        bits: *mut std::ffi::c_void,
+        width: i32,
+        height: i32,
+    }
+
+    // The surface is created and used only by one capture thread.
+    unsafe impl Send for GdiSurface {}
+
+    impl GdiSurface {
+        fn new(width: i32, height: i32) -> Result<Self, String> {
+            use std::mem::{size_of, zeroed};
+            use windows_sys::Win32::Graphics::Gdi::{
+                CreateCompatibleDC, CreateDIBSection, DeleteDC, GetDC, ReleaseDC, SelectObject,
+                BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+            };
+
+            unsafe {
+                let screen = GetDC(std::ptr::null_mut());
+                if screen.is_null() {
+                    return Err("Could not get the screen device context".to_string());
+                }
+                let memory = CreateCompatibleDC(screen);
+                if memory.is_null() {
+                    ReleaseDC(std::ptr::null_mut(), screen);
+                    return Err("Could not create a capture device context".to_string());
+                }
+
+                let mut info: BITMAPINFO = zeroed();
+                info.bmiHeader = BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..zeroed()
+                };
+
+                let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+                let bitmap = CreateDIBSection(
+                    screen,
+                    &info,
+                    DIB_RGB_COLORS,
+                    &mut bits,
+                    std::ptr::null_mut(),
+                    0,
+                );
+                if bitmap.is_null() || bits.is_null() {
+                    DeleteDC(memory);
+                    ReleaseDC(std::ptr::null_mut(), screen);
+                    return Err("Could not allocate the capture bitmap".to_string());
+                }
+
+                let previous = SelectObject(memory, bitmap);
+                ReleaseDC(std::ptr::null_mut(), screen);
+                Ok(Self {
+                    memory,
+                    bitmap,
+                    previous,
+                    bits,
+                    width,
+                    height,
+                })
+            }
+        }
+
+        fn ensure_size(&mut self, width: i32, height: i32) -> Result<(), String> {
+            if self.width == width && self.height == height {
+                return Ok(());
+            }
+            *self = Self::new(width, height)?;
+            Ok(())
+        }
+
+        fn capture(
+            &mut self,
+            monitor: &Monitor,
+            draw_cursor: bool,
+        ) -> Result<&'static str, String> {
+            use std::mem::{size_of, zeroed};
+            use windows_sys::Win32::Graphics::Gdi::{BitBlt, GetDC, ReleaseDC, CAPTUREBLT, SRCCOPY};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                DrawIconEx, GetCursorInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL,
+            };
+
+            let width = self.width;
+            let height = self.height;
+            unsafe {
+                let screen = GetDC(std::ptr::null_mut());
+                if screen.is_null() {
+                    return Err("Could not get the screen device context".to_string());
+                }
+                let copied = BitBlt(
+                    self.memory,
+                    0,
+                    0,
+                    width,
+                    height,
+                    screen,
+                    monitor.x,
+                    monitor.y,
+                    SRCCOPY | CAPTUREBLT,
+                );
+
+                let mut cursor: CURSORINFO = zeroed();
+                cursor.cbSize = size_of::<CURSORINFO>() as u32;
+                let got_cursor = GetCursorInfo(&mut cursor);
+                let visible = got_cursor != 0
+                    && cursor.flags & CURSOR_SHOWING != 0
+                    && !cursor.hCursor.is_null();
+                let shape = if visible {
+                    cursor_shapes()
+                        .get(&(cursor.hCursor as isize))
+                        .copied()
+                        .unwrap_or("default")
+                } else {
+                    "none"
+                };
+
+                if copied != 0 && draw_cursor && visible {
+                    let cursor_x = cursor.ptScreenPos.x - monitor.x;
+                    let cursor_y = cursor.ptScreenPos.y - monitor.y;
+                    if cursor_x >= 0 && cursor_y >= 0 && cursor_x < width && cursor_y < height {
+                        DrawIconEx(
+                            self.memory,
+                            cursor_x,
+                            cursor_y,
+                            cursor.hCursor,
+                            0,
+                            0,
+                            0,
+                            std::ptr::null_mut(),
+                            DI_NORMAL,
+                        );
+                    }
+                }
+                ReleaseDC(std::ptr::null_mut(), screen);
+                if copied == 0 {
+                    return Err(
+                        "BitBlt failed; the desktop may be locked or unavailable".to_string()
+                    );
+                }
+                Ok(shape)
+            }
+        }
+
+        fn pixels(&self) -> &[u8] {
+            unsafe {
+                std::slice::from_raw_parts(
+                    self.bits as *const u8,
+                    self.width as usize * self.height as usize * 4,
+                )
+            }
+        }
+
+        fn pixels_mut(&mut self) -> &mut [u8] {
+            unsafe {
+                std::slice::from_raw_parts_mut(
+                    self.bits as *mut u8,
+                    self.width as usize * self.height as usize * 4,
+                )
+            }
+        }
+    }
+
+    impl Drop for GdiSurface {
+        fn drop(&mut self) {
+            use windows_sys::Win32::Graphics::Gdi::{DeleteDC, DeleteObject, SelectObject};
+            unsafe {
+                SelectObject(self.memory, self.previous);
+                DeleteObject(self.bitmap);
+                DeleteDC(self.memory);
+            }
+        }
+    }
+
+    /// One-shot capture used for the preflight check.
     fn capture_gdi_frame(
         monitor: &Monitor,
         draw_cursor: bool,
     ) -> Result<(Vec<u8>, &'static str), String> {
-        use std::mem::{size_of, zeroed};
-        use windows_sys::Win32::Graphics::Gdi::{
-            BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
-            ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
-            DIB_RGB_COLORS, SRCCOPY,
-        };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            DrawIconEx, GetCursorInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL,
-        };
-
-        let width = monitor.width.max(1) as i32;
-        let height = monitor.height.max(1) as i32;
-
-        unsafe {
-            let screen = GetDC(std::ptr::null_mut());
-            if screen.is_null() {
-                return Err("Could not get the screen device context".to_string());
-            }
-            let memory = CreateCompatibleDC(screen);
-            if memory.is_null() {
-                ReleaseDC(std::ptr::null_mut(), screen);
-                return Err("Could not create a capture device context".to_string());
-            }
-
-            let mut info: BITMAPINFO = zeroed();
-            info.bmiHeader = BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..zeroed()
-            };
-
-            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(
-                screen,
-                &info,
-                DIB_RGB_COLORS,
-                &mut bits,
-                std::ptr::null_mut(),
-                0,
-            );
-            if bitmap.is_null() || bits.is_null() {
-                DeleteDC(memory);
-                ReleaseDC(std::ptr::null_mut(), screen);
-                return Err("Could not allocate the capture bitmap".to_string());
-            }
-
-            let previous = SelectObject(memory, bitmap);
-            let copied = BitBlt(
-                memory,
-                0,
-                0,
-                width,
-                height,
-                screen,
-                monitor.x,
-                monitor.y,
-                SRCCOPY | CAPTUREBLT,
-            );
-
-            let mut cursor: CURSORINFO = zeroed();
-            cursor.cbSize = size_of::<CURSORINFO>() as u32;
-            let got_cursor = GetCursorInfo(&mut cursor);
-            let visible = got_cursor != 0
-                && cursor.flags & CURSOR_SHOWING != 0
-                && !cursor.hCursor.is_null();
-            let shape = if visible {
-                cursor_shapes()
-                    .get(&(cursor.hCursor as isize))
-                    .copied()
-                    .unwrap_or("default")
-            } else {
-                "none"
-            };
-
-            if copied != 0 && draw_cursor && visible {
-                let cursor_x = cursor.ptScreenPos.x - monitor.x;
-                let cursor_y = cursor.ptScreenPos.y - monitor.y;
-                if cursor_x >= 0 && cursor_y >= 0 && cursor_x < width && cursor_y < height {
-                    DrawIconEx(
-                        memory,
-                        cursor_x,
-                        cursor_y,
-                        cursor.hCursor,
-                        0,
-                        0,
-                        0,
-                        std::ptr::null_mut(),
-                        DI_NORMAL,
-                    );
-                }
-            }
-            SelectObject(memory, previous);
-
-            let result = if copied != 0 {
-                let len = width as usize * height as usize * 4;
-                Ok((
-                    std::slice::from_raw_parts(bits as *const u8, len).to_vec(),
-                    shape,
-                ))
-            } else {
-                Err("BitBlt failed; the desktop may be locked or unavailable".to_string())
-            };
-
-            DeleteObject(bitmap);
-            DeleteDC(memory);
-            ReleaseDC(std::ptr::null_mut(), screen);
-            result
-        }
+        let mut surface =
+            GdiSurface::new(monitor.width.max(1) as i32, monitor.height.max(1) as i32)?;
+        let shape = surface.capture(monitor, draw_cursor)?;
+        Ok((surface.pixels().to_vec(), shape))
     }
 
     #[cfg(test)]
