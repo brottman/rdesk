@@ -42,10 +42,10 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
   has, and the host switches the shared display to the closest supported resolution for the
   viewer's window (and back to the previous mode when the session ends).
 - **Mouse and keyboard control** through Win32 `SendInput`.
-- **Remote Windows sign-in** — the service host follows the lock and sign-in screens, and
-  the viewer can type a saved account and password into them, optionally pressing
-  Ctrl+Alt+Del first. The credentials are encrypted with Windows DPAPI on the viewer and
-  sent only on the explicit **Sign in** action.
+- **Remote Windows sign-in** — the service host follows the lock and sign-in screens, swipes
+  up the lock-screen curtain when needed, and the viewer can type a saved account and
+  password into them, optionally pressing Ctrl+Alt+Del first. The credentials are encrypted
+  with Windows DPAPI on the viewer and sent only on the explicit **Sign in** action.
 - **Host-controlled view-only mode** — turn remote input off without ending the session.
 - **Hardware H.264** — on machines with an NVENC/AMF/Quick Sync Media Foundation encoder,
   the host streams H.264 at the preset width (1600 px for Speed/Balanced, 1920 for Quality)

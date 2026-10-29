@@ -346,10 +346,17 @@ screen. This uses the existing encrypted record channel; no new transport is inv
   Winlogon and UAC secure desktops. That is true only for the service agent
   (`desktop_following`); on a portable host the panel warns that it can only type into the
   current desktop.
-- The panel sends `Login { username, password, submit, sas }`. The host types the account
-  (if any), Tab, the password, and Enter, using `KEYEVENTF_UNICODE` key events. An empty
-  account skips the account field and Tab, for screens that only show a password prompt.
-  `TypeText` sends arbitrary text for an account-only or password-only step.
+- The panel sends `Login { username, password, submit, sas, dismissLock }`. The host types
+  the account (if any), Tab, the password, and Enter, using `KEYEVENTF_UNICODE` key events.
+  An empty account skips the account field and Tab, for screens that only show a password
+  prompt. `TypeText` sends arbitrary text for other fields.
+- The lock screen is a curtain: keystrokes sent before it is dismissed are lost. When the
+  input worker is attached to the Winlogon desktop and `dismissLock` is set, the host first
+  performs a mouse swipe up, waits for the sign-in screen, focuses the password field, and
+  clears any stale text before typing. SAS requests skip the swipe because the secure
+  attention sequence reveals the sign-in screen. The viewer exposes this as **Swipe up the
+  lock screen first** (on by default) and routes **Password only** through `Login` so it
+  submits the password and presses Enter.
 - `SendSas` generates Ctrl+Alt+Del with `SendSAS(FALSE)` from `sas.dll`. The service agent
   runs as SYSTEM, so the services-only `SoftwareSASGeneration` policy (1) is enough. The
   host advertises `sas` only when that policy is enabled. `Login` can request SAS first
@@ -364,9 +371,10 @@ screen. This uses the existing encrypted record channel; no new transport is inv
   presses a panel button. Settings lists the saved host IDs (metadata only, without
   decrypting anything) and can forget them.
 - The sign-in screen layout varies. If the machine shows a user tile with only a password
-  field, use **Password only**; if it shows an account field, **Sign in** fills both. The
-  portable host cannot reach the secure desktop, so there the panel only types into the
-  focused field on the current desktop.
+  field, use **Password only**; it dismisses the lock screen, types the password, and presses
+  Enter. If it shows an account field, **Sign in** fills both. The portable host cannot reach
+  the secure desktop, so there the panel only types into the focused field on the current
+  desktop.
 
 ## LAN discovery
 
