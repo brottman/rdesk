@@ -695,6 +695,15 @@ export function ViewerPage({
               setVideoCodec("");
             }
             break;
+          case "video_gap":
+            // The local bridge refused an encoded frame. Every following delta
+            // refers to it, so hold the last good picture until the host sends
+            // a keyframe.
+            if (videoModeRef.current) {
+              awaitingKeyframeRef.current = true;
+              reportVideoIssue("the local bridge dropped an H.264 frame");
+            }
+            break;
           case "cursor":
             setCursorShape(message.shape || "default");
             break;
@@ -744,7 +753,7 @@ export function ViewerPage({
       ws.close();
       wsRef.current = null;
     };
-  }, [enqueueFrame, handleVideoFrame, releaseRemoteInput, session.wsUrl, startVideoDecoder, stopVideoDecoder]);
+  }, [enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, session.wsUrl, startVideoDecoder, stopVideoDecoder]);
 
   useEffect(() => {
     if (!ended) return;

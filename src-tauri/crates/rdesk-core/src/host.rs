@@ -419,7 +419,20 @@ pub async fn session(
         .spawn(move || loop {
             match capture_frames.recv_timeout(Duration::from_millis(400)) {
                 Ok(frame) => {
-                    let _ = capture_forward_tx.try_send(frame);
+                    if frame.video {
+                        // An H.264 reference frame must never be dropped: every
+                        // later delta refers to it, so losing one scrambles the
+                        // picture until the next IDR. Apply backpressure to the
+                        // capture thread instead, which in turn drops a frame
+                        // and asks the encoder for a keyframe.
+                        if capture_forward_tx.blocking_send(frame).is_err() {
+                            return;
+                        }
+                    } else {
+                        // JPEG frames supersede each other, so dropping a stale
+                        // one only costs latency, never picture integrity.
+                        let _ = capture_forward_tx.try_send(frame);
+                    }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     let message = capture_error_handle

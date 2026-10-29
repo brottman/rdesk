@@ -225,9 +225,15 @@ back to JPEG if `VideoDecoder` is unavailable.
      the encoder's one-frame delay,
    - resizes with `fast_image_resize` when the JPEG frame exceeds the width cap,
    - encodes JPEG with `jpeg-encoder`,
-   - pushes into a small `sync_channel` (capacity 1), keeping only the newest frame so
-     latency cannot build up behind a slow link.
+   - pushes into a small `sync_channel` (capacity 8 with H.264, 1 otherwise); the JPEG
+     path keeps only the newest frame so latency cannot build up behind a slow link,
+   - with H.264, a refused frame marks a lost reference: the encoder is forced to a
+     keyframe and deltas are held back until it arrives, so the viewer never displays a
+     delta whose reference went missing.
 8. A forwarding thread moves frames into a Tokio channel consumed by the session writer.
+   H.264 frames are forwarded with backpressure (`blocking_send`) because dropping one
+   would corrupt every delta until the next keyframe; JPEG frames are still dropped when
+   the writer is busy.
 9. The writer encrypts JSON and frames and writes them to the TCP socket. A control
    channel is prioritized over frames, and partial-negotiated frames carry the crop header.
 10. Once per second the host emits `Stats` (frames sent, kbps, output dimensions, input
@@ -297,8 +303,11 @@ behavior.
    `VideoDecoder`, draws decoded `VideoFrame`s to the canvas, and requests a keyframe when
    the backend frame channel drops an encoded frame. Access units are decoded strictly in
    arrival order; the asynchronous Blob reads are serialized so a large keyframe cannot be
-   fed after a later P-frame. A decoder error sends `Start` with `video: false`, and the
-   host returns to JPEG crops.
+   fed after a later P-frame. A bridge drop sends `video_gap`, and the webview discards
+   deltas until the next keyframe instead of painting a corrupted one. A decoder error
+   sends `Start` with `video: false`, and the host returns to JPEG crops. The viewer
+   toolbar toggles between H.264 and JPEG for codec isolation, and decoder errors and
+   codec switches are reported with `ViewerLog` to the host log.
 7. On exit, the backend sends a close message, emits `viewer-closed` with its viewer id,
    cancels the session, and removes only that entry from the viewer registry. Other tabs
    keep their connections. Only one approval handshake may be in flight at a time because

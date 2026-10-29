@@ -739,7 +739,11 @@ pub async fn run(
                     Some(Ok((KIND_VIDEO, video))) => {
                         if frame_tx.try_send(video).is_err() {
                             // Dropping an encoded frame breaks the H.264
-                            // reference chain; ask the host for an IDR.
+                            // reference chain; ask the host for an IDR and tell
+                            // the viewer to discard deltas until it arrives.
+                            let _ = ctrl_tx.send(WsOut::Json(
+                                json!({ "type": "video_gap" }).to_string(),
+                            ));
                             let _ = send_client_message(
                                 &mut write,
                                 &channel,
