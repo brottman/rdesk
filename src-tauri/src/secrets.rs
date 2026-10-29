@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager};
 use crate::util;
 
 const STORE_FILE: &str = "saved_devices.json";
+const LOGIN_FILE: &str = "login_credentials.json";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +33,46 @@ struct StoredDevice {
 struct Store {
     #[serde(default)]
     devices: Vec<StoredDevice>,
+}
+
+/// Windows sign-in credentials the viewer can type into the remote host. They
+/// are stored separately from the rDesk host password so saving one does not
+/// imply saving the other.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLogin {
+    pub username: String,
+    pub password: String,
+}
+
+/// Non-secret metadata for Settings, so saved sign-ins can be listed and
+/// forgotten without decrypting any account or password.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLogin {
+    pub host_id: String,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredLogin {
+    host_id: String,
+    updated_at: u64,
+    /// Base64-encoded Windows DPAPI ciphertext holding the account and
+    /// password. Neither value is written in plaintext.
+    secret: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct LoginSecret {
+    username: String,
+    password: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct LoginStore {
+    #[serde(default)]
+    logins: Vec<StoredLogin>,
 }
 
 pub fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -62,6 +103,38 @@ pub fn get_password(app: &AppHandle, host_id: &str) -> Result<Option<String>, St
 
 pub fn forget(app: &AppHandle, host_id: &str) -> Result<Vec<SavedDevice>, String> {
     forget_at(&store_path(app)?, host_id)
+}
+
+pub fn list_logins(app: &AppHandle) -> Result<Vec<SavedLogin>, String> {
+    Ok(list_logins_at(&login_path(app)?))
+}
+
+pub fn get_login(app: &AppHandle, host_id: &str) -> Result<Option<DeviceLogin>, String> {
+    let path = login_path(app)?;
+    get_login_at(&path, host_id)
+}
+
+pub fn save_login(
+    app: &AppHandle,
+    host_id: &str,
+    username: &str,
+    password: &str,
+) -> Result<(), String> {
+    let path = login_path(app)?;
+    save_login_at(&path, host_id, username, password)
+}
+
+pub fn forget_login(app: &AppHandle, host_id: &str) -> Result<(), String> {
+    let path = login_path(app)?;
+    forget_login_at(&path, host_id)
+}
+
+fn login_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("Could not resolve the app config directory: {e}"))?;
+    Ok(dir.join(LOGIN_FILE))
 }
 
 fn list_at(path: &Path) -> Result<Vec<SavedDevice>, String> {
@@ -123,6 +196,81 @@ fn forget_at(path: &Path, host_id: &str) -> Result<Vec<SavedDevice>, String> {
     Ok(store.devices.iter().map(to_saved).collect())
 }
 
+fn list_logins_at(path: &Path) -> Vec<SavedLogin> {
+    load_login_store(path)
+        .logins
+        .into_iter()
+        .map(|login| SavedLogin {
+            host_id: login.host_id,
+            updated_at: login.updated_at,
+        })
+        .collect()
+}
+
+fn get_login_at(path: &Path, host_id: &str) -> Result<Option<DeviceLogin>, String> {
+    let Some(login) = load_login_store(path)
+        .logins
+        .into_iter()
+        .find(|login| login.host_id == host_id)
+    else {
+        return Ok(None);
+    };
+    let bytes = BASE64
+        .decode(login.secret.as_bytes())
+        .map_err(|e| format!("The saved sign-in record is damaged: {e}"))?;
+    let plaintext = unprotect(&bytes)?;
+    let secret: LoginSecret = serde_json::from_str(&plaintext)
+        .map_err(|e| format!("The saved sign-in record is damaged: {e}"))?;
+    Ok(Some(DeviceLogin {
+        username: secret.username,
+        password: secret.password,
+    }))
+}
+
+fn save_login_at(
+    path: &Path,
+    host_id: &str,
+    username: &str,
+    password: &str,
+) -> Result<(), String> {
+    let host_id = host_id.trim();
+    if host_id.is_empty() || host_id.len() > 128 {
+        return Err("A saved sign-in needs a valid remote device ID.".to_string());
+    }
+    let username: String = username
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(256)
+        .collect();
+    let username = username.trim().to_string();
+    if password.is_empty() || password.len() > 256 {
+        return Err("The Windows password is empty or too long to save.".to_string());
+    }
+    let plaintext = serde_json::to_string(&LoginSecret {
+        username,
+        password: password.to_string(),
+    })
+    .map_err(|e| format!("Could not encode the saved sign-in: {e}"))?;
+    let secret = protect(&plaintext)?;
+    let mut store = load_login_store(path);
+    store.logins.retain(|login| login.host_id != host_id);
+    store.logins.push(StoredLogin {
+        host_id: host_id.to_string(),
+        updated_at: util::now_ms(),
+        secret,
+    });
+    store
+        .logins
+        .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    write_login_store(path, &store)
+}
+
+fn forget_login_at(path: &Path, host_id: &str) -> Result<(), String> {
+    let mut store = load_login_store(path);
+    store.logins.retain(|login| login.host_id != host_id);
+    write_login_store(path, &store)
+}
+
 fn to_saved(device: &StoredDevice) -> SavedDevice {
     SavedDevice {
         host_id: device.host_id.clone(),
@@ -156,6 +304,33 @@ fn write_store(path: &Path, store: &Store) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(store)
         .map_err(|e| format!("Could not serialize saved devices: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("Could not write {}: {e}", path.display()))
+}
+
+fn load_login_store(path: &Path) -> LoginStore {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return LoginStore::default();
+    };
+    match serde_json::from_str::<LoginStore>(&raw) {
+        Ok(store) => store,
+        Err(_) => {
+            let backup = path.with_file_name(format!(
+                "login_credentials.corrupt.{}.json",
+                util::now_ms()
+            ));
+            let _ = fs::rename(path, &backup);
+            LoginStore::default()
+        }
+    }
+}
+
+fn write_login_store(path: &Path, store: &LoginStore) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(store)
+        .map_err(|e| format!("Could not serialize saved sign-ins: {e}"))?;
     fs::write(path, json).map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
@@ -275,6 +450,31 @@ mod tests {
         );
         assert!(forget_at(&path, "123456789").expect("forget").is_empty());
         assert_eq!(get_at(&path, "123456789").expect("missing"), None);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn windows_login_is_dpapi_encrypted_and_keyed_by_host() {
+        let dir = std::env::temp_dir().join(format!("rdesk-login-{}", util::random_hex(6)));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(LOGIN_FILE);
+
+        save_login_at(&path, "123456789", "CORP\\alice", "windows-pw").expect("save");
+        let raw = fs::read_to_string(&path).expect("store");
+        assert!(!raw.contains("windows-pw"));
+        assert!(!raw.contains("alice"));
+
+        let login = get_login_at(&path, "123456789").expect("get").expect("present");
+        assert_eq!(login.username, "CORP\\alice");
+        assert_eq!(login.password, "windows-pw");
+        assert_eq!(get_login_at(&path, "987654321").expect("missing"), None);
+        let listed = list_logins_at(&path);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].host_id, "123456789");
+
+        forget_login_at(&path, "123456789").expect("forget");
+        assert_eq!(get_login_at(&path, "123456789").expect("gone"), None);
 
         let _ = fs::remove_dir_all(dir);
     }

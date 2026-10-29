@@ -15,7 +15,7 @@ use crate::engine::discovery;
 use crate::engine::host;
 use crate::engine::protocol::CaptureSettings;
 use crate::engine::relay::{self, RelayConfig};
-use crate::secrets::{self, SavedDevice};
+use crate::secrets::{self, DeviceLogin, SavedDevice, SavedLogin};
 use crate::service_client::{self, ServiceClient};
 use crate::state::{
     emit_viewer_closed, update_host_status, AppState, HostRuntime, HostStatus, ViewerRuntime,
@@ -779,6 +779,31 @@ pub fn forget_device_password(
     host_id: String,
 ) -> Result<Vec<SavedDevice>, String> {
     secrets::forget(&app, &host_id)
+}
+
+#[tauri::command]
+pub fn list_device_logins(app: AppHandle) -> Result<Vec<SavedLogin>, String> {
+    secrets::list_logins(&app)
+}
+
+#[tauri::command]
+pub fn get_device_login(app: AppHandle, host_id: String) -> Result<Option<DeviceLogin>, String> {
+    secrets::get_login(&app, &host_id)
+}
+
+#[tauri::command]
+pub fn save_device_login(
+    app: AppHandle,
+    host_id: String,
+    username: String,
+    password: String,
+) -> Result<(), String> {
+    secrets::save_login(&app, &host_id, &username, &password)
+}
+
+#[tauri::command]
+pub fn forget_device_login(app: AppHandle, host_id: String) -> Result<(), String> {
+    secrets::forget_login(&app, &host_id)
 }
 
 #[tauri::command]

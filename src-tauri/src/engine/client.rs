@@ -63,6 +63,8 @@ pub struct RemoteHello {
     pub session_id: String,
     pub input_enabled: bool,
     pub fit_display: bool,
+    pub secure_login: bool,
+    pub sas: bool,
 }
 
 pub struct Prepared {
@@ -288,6 +290,8 @@ pub async fn connect(
             session_id,
             input_enabled,
             fit_display,
+            secure_login,
+            sas,
         })) => RemoteHello {
             host_id: if host_id.is_empty() {
                 target.to_string()
@@ -301,6 +305,8 @@ pub async fn connect(
             session_id,
             input_enabled,
             fit_display,
+            secure_login,
+            sas,
         },
         Ok(Ok(other)) => {
             return Err(format!(
@@ -628,6 +634,8 @@ pub async fn run(
             "sessionId": hello.session_id,
             "inputEnabled": hello.input_enabled,
             "fitDisplay": hello.fit_display,
+            "secureLogin": hello.secure_login,
+            "sas": hello.sas,
         })
         .to_string(),
     ));
