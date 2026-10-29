@@ -22,7 +22,7 @@ rDesk has two roles in one Tauri application:
 │        │                                           │                    │
 │        │ host lifecycle                            │ AES-GCM records     │
 │        ▼                                           ▼                    │
-│  host::run ──► capture (WGC) ──► JPEG ──► TCP ◄──► TCP ──► viewer      │
+│  host::run ──► capture (DXGI/WGC/GDI) ──► JPEG ──► TCP ◄──► TCP ──► viewer │
 │        │              │                        input events              │
 │        └──► discovery UDP                      │                       │
 │                                                ▼                       │
@@ -44,9 +44,9 @@ rDesk has two roles in one Tauri application:
 | `src-tauri/src/secrets.rs` | DPAPI-encrypted saved viewer passwords and Windows sign-ins |
 | `src-tauri/src/state.rs` | Shared runtime state, handles, event emitters |
 | `src-tauri/crates/rdesk-core/src/crypto.rs` | X25519/HKDF approval, password fallback, record framing |
-| `src-tauri/crates/rdesk-core/src/protocol.rs` | Versioned JSON messages, settings, frame type |
+| `src-tauri/crates/rdesk-core/src/protocol.rs` | Versioned JSON messages, settings, frame and dirty-region types |
 | `src-tauri/src/engine/discovery.rs` | UDP announcements and peer scans |
-| `src-tauri/crates/rdesk-core/src/capture.rs` | Monitor enumeration and Windows Graphics Capture |
+| `src-tauri/crates/rdesk-core/src/capture.rs` | Monitor enumeration, DXGI/WGC/GDI capture, dirty-region crops |
 | `src-tauri/crates/rdesk-core/src/host.rs` | Host session engine: handshake, capture, stream, input |
 | `src-tauri/crates/rdesk-core/src/events.rs` | Host status/approval boundary implemented by the app or agent |
 | `src-tauri/crates/rdesk-core/src/io.rs` | Transport-agnostic session stream (`BoxedIo`) |
@@ -80,7 +80,8 @@ the same code without the Tauri runtime. See `SERVICE.md` for the service plan.
 5. The host sends an encrypted `Hello`.
 6. The viewer opens a one-shot loopback WebSocket; on accept the viewer sends `Start`
    with frame settings and its hostname.
-7. The host starts WGC capture and streams frames.
+7. The host starts capture and streams full frames plus, when the viewer asks, dirty-region
+   crops.
 
 TCP is used directly on the LAN. `TCP_NODELAY` is enabled. When a 9-digit ID is not
 found on the LAN and a relay is configured, the same protocol runs inside a relayed
@@ -183,8 +184,12 @@ u8     kind                // 1 = JSON control, 2 = JPEG frame
 ```
 
 `kind` is used as associated data, so flipping the kind invalidates the tag. A record's
-plaintext is limited to 32 MiB. Frames are independent JPEG images; no delta codec is
-used.
+plaintext is limited to 32 MiB. A frame record is either a complete JPEG or, when the
+viewer sends `partial: true` in `Start`, an 18-byte big-endian header followed by JPEG
+data: `magic "RDF1" | flags | x, y, w, h, screen_w, screen_h`. The header is
+self-describing, so a viewer can still parse full frames from a host that declines
+partial updates. Multi-crop frames carry a crop count and one `x, y, w, h, length`
+record per JPEG. Sessions without partial support carry raw JPEG records.
 
 ## Host pipeline
 
@@ -196,20 +201,23 @@ used.
 4. Approval mode emits a `connection-request` event and waits up to 60 seconds for
    `respond_connection_request` (Accept/Deny). The pending request is stored in app state.
 5. `Hello` → wait for `Start` with a 12-second timeout.
-6. `capture::CaptureSession` starts Windows Graphics Capture via `windows-capture`.
-   Cursor capture is enabled; the capture border is hidden on Windows 11 and falls back
-   to the system default where necessary.
-7. The WGC callback:
-   - reads the current `LiveSettings` atomics (fps, JPEG quality, max width),
+6. `capture::CaptureSession` picks a backend: DXGI Desktop Duplication on the installed
+   service's normal desktop, Windows Graphics Capture in the portable host, and GDI for
+   Winlogon/UAC and view-only sessions.
+7. The capture loop:
+   - reads the current `LiveSettings` atomics (fps, JPEG quality, max width, partial),
    - throttles to the requested frame interval,
-   - obtains a BGRA frame buffer,
+   - copies the BGRA desktop image once per presented frame,
+   - for DXGI, collects dirty and moved rectangles, marks a 64 px grid, and merges runs
+     into up to 12 crops; the first frame, preset/resolution changes, coverage above 60%,
+     and a 5-second refresh use a full frame,
    - resizes with `fast_image_resize` when the frame exceeds the width cap,
    - encodes JPEG with `jpeg-encoder`,
    - pushes into a small `sync_channel` (capacity 1), keeping only the newest frame so
      latency cannot build up behind a slow link.
 8. A forwarding thread moves frames into a Tokio channel consumed by the session writer.
 9. The writer encrypts JSON and frames and writes them to the TCP socket. A control
-   channel is prioritized over frames.
+   channel is prioritized over frames, and partial-negotiated frames carry the crop header.
 10. Once per second the host emits `Stats` (frames sent, kbps, output dimensions, input
     state) and updates its Tauri UI status.
 11. Incoming JSON events update the live settings or drive `InputState` (mouse/keyboard).
@@ -231,13 +239,16 @@ frame pipeline (dropped frames, decode time, and the host's measured frame rate)
 re-sends the preset only when it changes. Once it has stepped down because the host could
 not sustain a rung, it does not climb back to that rung for the rest of the session.
 
-The service host captures through GDI (needed for Winlogon/UAC desktops). It publishes the
-pointer shape and, when the viewer supports it, leaves the pointer out of the bitmap so the
-viewer can draw it with the local mouse at display refresh rate. The portable host uses
-Windows Graphics Capture and keeps the pointer in the frame.
+The installed service agent captures the normal desktop with DXGI Desktop Duplication
+(GPU) and switches to GDI for Winlogon/UAC and view-only sessions, where the pointer must
+stay in the frame. It publishes the pointer shape and, when the viewer supports it, leaves
+the pointer out of the bitmap so the viewer can draw it with the local mouse at display
+refresh rate. The portable host uses Windows Graphics Capture and keeps the pointer in the
+frame.
 
-Windows Graphics Capture is change-driven. An idle desktop can report low FPS/bitrate;
-motion produces new frames at up to the configured rate. This is expected behavior.
+DXGI and Windows Graphics Capture are change-driven. An idle desktop can report low
+FPS/bitrate; motion produces new frames at up to the configured rate. This is expected
+behavior.
 
 ## Viewer pipeline
 
@@ -261,8 +272,10 @@ motion produces new frames at up to the configured rate. This is expected behavi
    - TCP records from the host (frames → WS binary; stats/pong/input state → WS JSON),
    - WebSocket text events (pointer/keyboard/quality → encrypted TCP records),
    - a 2-second ping timer.
-6. Frames are forwarded through a bounded channel; the webview keeps only the latest
-   pending frame while decoding, so a slow UI drops work instead of growing latency.
+6. Frames are forwarded through a bounded channel. Full frames reset the canvas; dirty
+   crops are queued (up to 24) and painted at the scaled crop coordinates instead of
+   replacing the whole image. In full-frame mode the webview keeps only the latest pending
+   frame while decoding, so a slow UI drops work instead of growing latency.
 7. On exit, the backend sends a close message, emits `viewer-closed` with its viewer id,
    cancels the session, and removes only that entry from the viewer registry. Other tabs
    keep their connections. Only one approval handshake may be in flight at a time because
@@ -393,26 +406,32 @@ The `connect-src` CSP allows only `ws://127.0.0.1:*` (plus the Vite dev origin).
 ## Error handling and lifecycle
 
 - Bind errors are reported to the UI with the failing port.
-- WGC failure is reported and the session closes cleanly.
+- A capture backend failure is reported and the session closes cleanly; DXGI falls back to
+  GDI for secure desktops and view-only sessions.
 - A slow viewer fills the bounded frame channel; capture drops frames instead of blocking
   the desktop.
 - `stop_host` cancels the listener and active session, waits briefly for the port to be
   released, and persists auto-start off.
 - The viewer's loopback bridge has a 25-second accept timeout. If the UI never opens the
   WebSocket, the session is torn down and the viewer is notified.
-- On app exit, the process termination closes sockets and WGC; no persistence or service
-  remains.
+- On app exit, the process termination closes sockets and capture; no persistence or
+  service remains.
 
 ## Performance notes
 
-Measured on the development machine (Windows 11, Intel i9, 1920×1080 host):
+Measured on the development machines (Windows 11, 1920×1080 host):
 
-- Continuous WGC probe at 1920×1080: ~20 fps, averaging 27 ms of JPEG encoding per frame.
-- Selected pipeline at 1600×900: roughly 15–18 fps while the desktop changes, and
-  ~1–2 fps when the screen is idle (WGC is change-driven).
-- JPEG payload: ~70–140 KB per frame depending on content; several to ~20 Mbps.
-- CPU use is dominated by capture buffer copies and JPEG encoding. The current design
-  prioritizes simplicity and compatibility over H.264/H.265 efficiency.
+- DXGI Desktop Duplication capture: ~1.5–2.5 ms per presented frame (versus ~20 ms for GDI
+  `BitBlt` readback).
+- Full-frame JPEG at 1600×900, quality 62: ~20–23 ms. Speed (1280 wide, quality 40) is
+  roughly 9–12 ms.
+- Dirty-region crops are typically well under 1 ms and a few KB; the host falls back to a
+  full frame for the first frame, preset/resolution changes, coverage above 60%, and a
+  5-second refresh.
+- JPEG payload: ~70–140 KB for a full frame depending on content; crops are proportional
+  to the changed area.
+- CPU use is dominated by JPEG encoding. The current design prioritizes simplicity and
+  compatibility over H.264/H.265 efficiency.
 
-Future work: a continuous WGC/DXGI session with GPU-side scaling, a hardware encoder, and
-a lower-bandwidth codec would be the next major performance step.
+Future work: GPU-side scaling, a hardware encoder, and a lower-bandwidth codec would be the
+next major performance step.

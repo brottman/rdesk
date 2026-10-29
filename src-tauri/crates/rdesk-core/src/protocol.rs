@@ -182,6 +182,10 @@ pub enum ServerMsg {
     Bye {
         reason: String,
     },
+    /// Messages added by newer hosts are ignored by older viewers instead of
+    /// ending the session. Serde requires this to be the last variant.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -324,6 +328,12 @@ mod tests {
     fn unknown_client_commands_are_ignored() {
         let msg: ClientMsg = serde_json::from_str(r#"{"t":"future_command","x":1}"#).unwrap();
         assert!(matches!(msg, ClientMsg::Unknown));
+    }
+
+    #[test]
+    fn unknown_server_messages_are_ignored() {
+        let msg: ServerMsg = serde_json::from_str(r#"{"type":"future_server","x":1}"#).unwrap();
+        assert!(matches!(msg, ServerMsg::Unknown));
     }
 
     #[test]

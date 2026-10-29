@@ -8,8 +8,8 @@
 
 rDesk is an independent recreation of the RustDesk remote-control experience for
 trusted Windows PCs, on a local network or through a relay you host yourself. It
-captures a Windows desktop with Windows Graphics Capture, streams JPEG frames over an
-AES-256-GCM encrypted channel, and injects mouse and keyboard input with Win32
+captures a Windows desktop on the GPU with DXGI Desktop Duplication, streams JPEG frames
+over an AES-256-GCM encrypted channel, and injects mouse and keyboard input with Win32
 `SendInput`.
 
 This is a **working MVP**, not a drop-in RustDesk replacement. Internet sessions work
@@ -33,8 +33,10 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 - **Direct-path preference** — hosts advertise their LAN and Tailscale addresses through the
   relay, and the viewer tries those before using the relay, which keeps RTT low when the
   machines can reach each other directly.
-- **Live screen streaming** at up to 30 fps, with the pointer drawn locally from the host's
-  cursor shape so it never waits for the next JPEG frame.
+- **Live screen streaming** at up to 30 fps. The service host captures with DXGI Desktop
+  Duplication and sends only the changed regions as cropped JPEG updates, which the viewer
+  paints onto a persistent canvas. The pointer is drawn locally from the host's cursor
+  shape so it never waits for a frame.
 - **Automatic display fitting** — the viewer tells the host how much room the remote screen
   has, and the host switches the shared display to the closest supported resolution for the
   viewer's window (and back to the previous mode when the session ends).
@@ -169,8 +171,8 @@ SmartScreen may warn on first launch.
 ```text
 Host                                              Viewer
 ┌────────────────────────────┐                    ┌────────────────────────────┐
-│ Windows Graphics Capture   │   AES-256-GCM      │ local WebSocket bridge     │
-│  → JPEG frames             │◄──────────────────►│  → canvas frames           │
+│ DXGI / WGC / GDI capture   │   AES-256-GCM      │ local WebSocket bridge     │
+│  → full + dirty JPEG crops  │◄──────────────────►│  → persistent canvas       │
 │  → encrypted TCP records   │   password proof   │  ← pointer/keyboard events │
 │  ← input events            │                    │                            │
 │  → Win32 SendInput         │                    │ React + Tauri UI           │
@@ -193,9 +195,11 @@ Host                                              Viewer
   stream inside the tunnel is unchanged.
 - The viewer's React page draws frames to a `<canvas>` and maps pointer coordinates to
   the remote display. Keyboard events are captured only while the remote stage is focused.
-- Screen capture runs through `windows-capture` (Windows Graphics Capture) with cursor
-  inclusion. JPEG encoding and resizing happen on the capture callback; frames are
-  bounded by a small channel so a slow network drops frames instead of growing memory.
+- Screen capture uses DXGI Desktop Duplication on the installed service, Windows Graphics
+  Capture in the portable host, and GDI for Winlogon/UAC and view-only sessions. Dirty
+  rectangles become up to 12 coalesced crops per frame; full-screen changes and periodic
+  refreshes still use a full JPEG. Frames are bounded by a small channel so a slow network
+  drops frames instead of growing memory.
 
 See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
 
@@ -276,7 +280,7 @@ src-tauri/
     crypto.rs              X25519/HKDF approval, PBKDF2 fallback, AES-GCM records
     protocol.rs            Versioned control messages and capture settings
     discovery.rs           UDP LAN announcements and scanning
-    capture.rs             Monitor enumeration + Windows Graphics Capture
+    capture.rs             Monitor enumeration, DXGI/WGC/GDI capture, dirty crops
     host.rs                Listener, session, capture pipeline, input handling
     client.rs              Viewer connections and the local WebSocket bridge
     input.rs               Win32 SendInput mouse/keyboard injection
@@ -349,10 +353,14 @@ against the sidecar when it exists.
 
 - **Internet sessions need a relay.** There is no hosted service, NAT traversal, or hole
   punching. Run the included relay (`relay/`); it adds one network RTT and its bandwidth
-  is the practical cost limit. LAN sessions never touch it.- **Windows Graphics Capture** only sends frames when the desktop changes, so an idle
-  screen may report low FPS/bitrate. That is expected and saves bandwidth.
+  is the practical cost limit. LAN sessions never touch it.
+- **DXGI and Windows Graphics Capture only produce frames when the desktop changes**, so an
+  idle screen may report low FPS/bitrate. That is expected and saves bandwidth.
+- **Dirty-region updates are crops, not a video codec.** Large full-screen changes (video,
+  games, a maximized terminal repainting) fall back to full JPEG frames.
 - **UAC secure desktop, the lock screen, and some protected content cannot be captured by
-  the portable host.** The installed service agent (desktop-following GDI) can capture them.
+  the portable host.** The installed service agent (desktop-following DXGI/GDI) can capture
+  them.
 - **Ctrl+Alt+Delete and elevated windows** are not injectable from a normal-integrity
   process. The service agent can send Ctrl+Alt+Del with `SendSAS` when the machine policy
   allows it; otherwise run rDesk at the same integrity level as the apps you control.

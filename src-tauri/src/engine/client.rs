@@ -800,6 +800,7 @@ pub async fn run(
                                 break Ok(());
                             }
                             Ok(ServerMsg::Hello { .. }) => {}
+                            Ok(ServerMsg::Unknown) => {}
                             Err(err) => {
                                 end_reason = format!("Invalid message from the remote device: {err}");
                                 break Err(end_reason.clone());
@@ -871,6 +872,7 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::Info { .. } => "info",
         ServerMsg::Error { .. } => "error",
         ServerMsg::Bye { .. } => "bye",
+        ServerMsg::Unknown => "unknown",
     }
 }
 

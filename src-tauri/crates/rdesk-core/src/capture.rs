@@ -878,6 +878,7 @@ mod stream_impl {
         rects: Vec<(u32, u32, u32, u32)>,
         area: u64,
         bbox: (u32, u32, u32, u32),
+        raw_count: usize,
     }
 
     /// Dirty and moved rectangles, coalesced on a coarse grid so a frame with
@@ -887,6 +888,7 @@ mod stream_impl {
         duplication: &IDXGIOutputDuplication,
         width: u32,
         height: u32,
+        total_metadata: u32,
     ) -> Option<DirtyRegion> {
         let mut raw: Vec<(i32, i32, i32, i32)> = Vec::new();
         let mut push = |left: i32, top: i32, right: i32, bottom: i32| {
@@ -904,6 +906,11 @@ mod stream_impl {
         unsafe {
             let _ = duplication.GetFrameDirtyRects(0, std::ptr::null_mut(), &mut bytes);
         }
+        if bytes == 0 {
+            // Some drivers do not report the required size for a zero-length
+            // request. The frame metadata size is a safe upper bound.
+            bytes = total_metadata;
+        }
         if bytes >= rect_size {
             let count = (bytes / rect_size) as usize;
             let mut rects = vec![RECT::default(); count];
@@ -913,7 +920,12 @@ mod stream_impl {
             }
             .is_ok()
             {
-                for rect in &rects {
+                let count = if needed >= rect_size {
+                    (needed / rect_size) as usize
+                } else {
+                    count
+                };
+                for rect in rects.iter().take(count) {
                     push(rect.left, rect.top, rect.right, rect.bottom);
                 }
             }
@@ -924,6 +936,9 @@ mod stream_impl {
         unsafe {
             let _ = duplication.GetFrameMoveRects(0, std::ptr::null_mut(), &mut bytes);
         }
+        if bytes == 0 {
+            bytes = total_metadata;
+        }
         if bytes >= move_size {
             let count = (bytes / move_size) as usize;
             let mut rects = vec![DXGI_OUTDUPL_MOVE_RECT::default(); count];
@@ -933,7 +948,12 @@ mod stream_impl {
             }
             .is_ok()
             {
-                for rect in &rects {
+                let count = if needed >= move_size {
+                    (needed / move_size) as usize
+                } else {
+                    count
+                };
+                for rect in rects.iter().take(count) {
                     let destination = rect.DestinationRect;
                     push(
                         destination.left,
@@ -1038,6 +1058,7 @@ mod stream_impl {
             rects,
             area,
             bbox: (bbox.0, bbox.1, bbox.2 - bbox.0, bbox.3 - bbox.1),
+            raw_count: raw.len(),
         })
     }
 
@@ -1051,6 +1072,7 @@ mod stream_impl {
         let mut last_full: Option<(u32, u32, u32)> = None;
         let mut frames_since_full = 0u32;
         let mut last_full_at = Instant::now() - Duration::from_secs(10);
+        let mut last_report = Instant::now() - Duration::from_secs(10);
         while !stop.load(Ordering::Relaxed) {
             let current = settings.get();
             let interval = Duration::from_millis(1000 / current.fps.max(5) as u64);
@@ -1099,7 +1121,12 @@ mod stream_impl {
             }
 
             // Dirty rectangles are only valid while the frame is acquired.
-            let dirty = dxgi_dirty_region(&session.duplication, desc.Width, desc.Height);
+            let dirty = dxgi_dirty_region(
+                &session.duplication,
+                desc.Width,
+                desc.Height,
+                info.TotalMetadataBufferSize,
+            );
 
             // A full frame seeds the viewer's canvas and re-syncs it after a
             // preset change, a resolution change, or a long partial run. If the
@@ -1111,6 +1138,19 @@ mod stream_impl {
                 || frames_since_full >= 150
                 || last_full_at.elapsed() >= Duration::from_secs(5)
                 || (info.LastPresentTime != 0 && dirty.is_none());
+            let route_reason = if !settings.partial() {
+                "partial-off"
+            } else if last_full != Some((desc.Width, desc.Height, target_width)) {
+                "seed"
+            } else if frames_since_full >= 150
+                || last_full_at.elapsed() >= Duration::from_secs(5)
+            {
+                "refresh"
+            } else if dirty.is_none() {
+                "no-dirty"
+            } else {
+                "dirty"
+            };
             if dirty.is_none() && !full_needed && last_full.is_some() {
                 // Only the pointer moved; the viewer draws it locally.
                 if !settings.draw_cursor() {
@@ -1302,6 +1342,30 @@ mod stream_impl {
                 last_full_at = Instant::now();
             } else {
                 frames_since_full += 1;
+            }
+            if last_report.elapsed() >= Duration::from_secs(3) {
+                let screen = desc.Width as u64 * desc.Height as u64;
+                let reason = if !encoded_partial && route_reason == "dirty" {
+                    "coverage"
+                } else {
+                    route_reason
+                };
+                match dirty.as_ref() {
+                    Some(d) => settings.note(format!(
+                        "DXGI frame: {} ({reason}), {} raw -> {} crops, {}% area, {} metadata",
+                        if encoded_partial { "partial" } else { "full" },
+                        d.raw_count,
+                        d.rects.len(),
+                        if screen > 0 { d.area * 100 / screen } else { 0 },
+                        info.TotalMetadataBufferSize
+                    )),
+                    None => settings.note(format!(
+                        "DXGI frame: {} ({reason}), no dirty rectangles, {} metadata",
+                        if encoded_partial { "partial" } else { "full" },
+                        info.TotalMetadataBufferSize
+                    )),
+                }
+                last_report = Instant::now();
             }
             last = Instant::now();
         }

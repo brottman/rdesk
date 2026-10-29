@@ -352,11 +352,11 @@ pub async fn session(
         });
     }
     // Tell the viewer once whether this session can carry dirty-region frames.
-    // The frame header is self-describing, so a lost race here only affects
-    // the viewer's queue sizing, not correctness.
-    let _ = ctrl_tx.send(ServerMsg::StreamMode {
-        partial: start.3,
-    });
+    // Only viewers that asked for partial frames understand this message; an
+    // older viewer would fail to parse it and drop the session.
+    if start.3 {
+        let _ = ctrl_tx.send(ServerMsg::StreamMode { partial: true });
+    }
     let (capture_error_tx, mut capture_error_rx) = mpsc::unbounded_channel::<String>();
     let frames_sent = Arc::new(AtomicU64::new(0));
     let bytes_sent = Arc::new(AtomicU64::new(0));

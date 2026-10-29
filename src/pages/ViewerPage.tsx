@@ -309,6 +309,9 @@ export function ViewerPage({
             const screenHeight = header.getUint16(16, false);
 
             if (multi) {
+              // Once a partial frame is seen, keep cumulative crops queued even
+              // if the stream-mode message was lost.
+              partialModeRef.current = true;
               if (frameReadyRef.current && screenWidth > 0 && screenHeight > 0) {
                 const countView = new DataView(
                   await blob.slice(FRAME_HEADER_LEN, FRAME_HEADER_LEN + 2).arrayBuffer(),
@@ -335,6 +338,7 @@ export function ViewerPage({
             } else {
               const bitmap = await createImageBitmap(blob.slice(FRAME_HEADER_LEN));
               if (partial) {
+                partialModeRef.current = true;
                 if (frameReadyRef.current && screenWidth > 0 && screenHeight > 0) {
                   drawCrop(
                     bitmap,
