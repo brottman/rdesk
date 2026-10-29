@@ -103,6 +103,7 @@ export function ViewerPage({
   const [rememberLogin, setRememberLogin] = useState(true);
   const [sasFirst, setSasFirst] = useState(false);
   const [loginStatus, setLoginStatus] = useState<string | null>(null);
+  const [unlockFirst, setUnlockFirst] = useState(true);
   const [videoCodec, setVideoCodec] = useState("");
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1023,24 +1024,26 @@ export function ViewerPage({
         }
       };
 
-      if (mode !== "full") {
-        sendJson({
-          t: "type_text",
-          text: mode === "account" ? username : password,
-        });
-        setLoginStatus(mode === "account" ? "Account typed." : "Password typed.");
-        if (mode === "password") persist();
-        return;
-      }
-
       const withSas = sasFirst && sasSupported;
-      sendJson({ t: "login", username, password, submit: true, sas: withSas });
-      setLoginStatus(
-        withSas
-          ? "Sending Ctrl+Alt+Del, then signing in…"
-          : "Signing in on the remote desktop…",
-      );
-      persist();
+      const dismissLock = secureLogin && unlockFirst;
+      sendJson({
+        t: "login",
+        username: mode === "password" ? "" : username,
+        password: mode === "account" ? "" : password,
+        submit: mode !== "account",
+        sas: withSas,
+        dismissLock,
+      });
+      if (mode === "account") {
+        setLoginStatus("Typing the account name…");
+      } else if (withSas) {
+        setLoginStatus("Sending Ctrl+Alt+Del, then signing in…");
+      } else if (mode === "password" && dismissLock) {
+        setLoginStatus("Swiping up the lock screen, then signing in…");
+      } else {
+        setLoginStatus("Signing in on the remote desktop…");
+      }
+      if (mode !== "account") persist();
     },
     [
       loginPassword,
@@ -1048,8 +1051,10 @@ export function ViewerPage({
       rememberLogin,
       sasFirst,
       sasSupported,
+      secureLogin,
       sendJson,
       session.hostId,
+      unlockFirst,
     ],
   );
 
@@ -1246,6 +1251,17 @@ export function ViewerPage({
                 />
                 Press Ctrl+Alt+Del first
               </label>
+              {secureLogin && (
+                <label className={sasFirst && sasSupported ? "disabled" : ""}>
+                  <input
+                    type="checkbox"
+                    checked={unlockFirst}
+                    disabled={sasFirst && sasSupported}
+                    onChange={(event) => setUnlockFirst(event.target.checked)}
+                  />
+                  Swipe up the lock screen first
+                </label>
+              )}
             </div>
 
             <div className="signin-actions">
@@ -1275,7 +1291,7 @@ export function ViewerPage({
             <p className="signin-note">
               {loginStatus ??
                 (secureLogin
-                  ? "Types into the focused field on the remote sign-in screen. If it shows a user tile, use Password only; choose Other user on the host for a different account."
+                  ? "The service host swipes up the lock screen, clears the password field, and signs in. Use Password only for the current user tile, or Sign in for an account and password form."
                   : "The host is not running the rDesk Windows service, so it cannot reach the sign-in or lock screen. This panel types into the focused field on the current desktop.")}
             </p>
           </div>

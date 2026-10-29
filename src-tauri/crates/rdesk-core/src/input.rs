@@ -7,6 +7,9 @@ use crate::sas;
 
 const KEY_TAB: u16 = 0x09;
 const KEY_ENTER: u16 = 0x0D;
+const KEY_CONTROL: u16 = 0x11;
+const KEY_A: u16 = 0x41;
+const KEY_DELETE: u16 = 0x2E;
 /// Caps for viewer-supplied text. Sign-in values are much shorter than the
 /// generic text limit; oversized commands are rejected instead of injected.
 const MAX_TEXT_BYTES: usize = 4096;
@@ -22,6 +25,8 @@ pub struct InputState {
     monitor: Monitor,
     pressed_keys: HashMap<String, KeyAction>,
     pressed_buttons: HashSet<MouseButton>,
+    /// The input worker is attached to a Winlogon/UAC desktop.
+    secure_desktop: bool,
 }
 
 impl InputState {
@@ -30,7 +35,13 @@ impl InputState {
             monitor,
             pressed_keys: HashMap::new(),
             pressed_buttons: HashSet::new(),
+            secure_desktop: false,
         }
+    }
+
+    /// Updated by the worker whenever the input desktop changes.
+    pub fn set_secure_desktop(&mut self, secure: bool) {
+        self.secure_desktop = secure;
     }
 
     /// Replaces the cached monitor geometry after the shared display changes
@@ -70,6 +81,7 @@ impl InputState {
                 password,
                 submit,
                 sas,
+                dismiss_lock,
             } => {
                 if username.len() > MAX_CREDENTIAL_BYTES || password.len() > MAX_CREDENTIAL_BYTES {
                     return Err("The viewer sent an oversized sign-in".to_string());
@@ -79,6 +91,11 @@ impl InputState {
                     // would land on the old desktop.
                     sas::send()?;
                     std::thread::sleep(Duration::from_millis(900));
+                } else if *dismiss_lock && self.secure_desktop {
+                    // The lock-screen curtain swallows the first keystrokes.
+                    // Swipe it away, focus the password field, and clear any
+                    // stale attempt before typing.
+                    self.dismiss_lock_screen(username.is_empty())?;
                 }
                 self.login(username, password, *submit)
             }
@@ -97,6 +114,63 @@ impl InputState {
     /// field and Tab, which matches screens that only show a password field.
     fn login(&mut self, username: &str, password: &str, submit: bool) -> Result<(), String> {
         send_steps(&login_steps(username, password, submit))
+    }
+
+    /// The Winlogon lock screen shows a curtain until it is swiped up. Typing
+    /// the password into the curtain loses the first characters. Swipe it away,
+    /// then focus and clear the password field before the real login steps.
+    fn dismiss_lock_screen(&mut self, focus_password: bool) -> Result<(), String> {
+        eprintln!("sign-in: dismissing the lock screen");
+        self.swipe_up()?;
+        if focus_password {
+            self.click_password_field()?;
+            self.clear_focused_field()?;
+        }
+        Ok(())
+    }
+
+    fn swipe_up(&mut self) -> Result<(), String> {
+        self.move_abs(0.5, 0.82)?;
+        self.send_button(MouseButton::Left, true)?;
+        let mut first_error = None;
+        for step in 1..=15 {
+            let y = 0.82 - 0.62 * step as f32 / 15.0;
+            if let Err(err) = self.move_abs(0.5, y) {
+                first_error.get_or_insert(err);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(18));
+        }
+        if let Err(err) = self.send_button(MouseButton::Left, false) {
+            first_error.get_or_insert(err);
+        }
+        if let Some(err) = first_error {
+            return Err(err);
+        }
+        std::thread::sleep(Duration::from_millis(450));
+        Ok(())
+    }
+
+    fn click_password_field(&mut self) -> Result<(), String> {
+        self.move_abs(0.5, 0.56)?;
+        let down = self.send_button(MouseButton::Left, true);
+        let up = self.send_button(MouseButton::Left, false);
+        down?;
+        up?;
+        std::thread::sleep(Duration::from_millis(250));
+        Ok(())
+    }
+
+    fn clear_focused_field(&mut self) -> Result<(), String> {
+        send_key_action(KeyAction::Virtual(KEY_CONTROL), false)?;
+        let select_all = send_key_action(KeyAction::Virtual(KEY_A), false)
+            .and_then(|_| send_key_action(KeyAction::Virtual(KEY_A), true));
+        let _ = send_key_action(KeyAction::Virtual(KEY_CONTROL), true);
+        select_all?;
+        send_key_action(KeyAction::Virtual(KEY_DELETE), false)?;
+        send_key_action(KeyAction::Virtual(KEY_DELETE), true)?;
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
     }
 
     pub fn release_all(&mut self) {
@@ -305,6 +379,7 @@ mod worker {
                             }
                             current_desktop = handle;
                             current_name = Some(name.clone());
+                            state.set_secure_desktop(name != "Default");
                             configured = select_monitor(configured.index, &configured);
                             state.set_monitor(configured.clone());
                             eprintln!("input desktop: {name}");
@@ -319,6 +394,12 @@ mod worker {
 
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(InputCommand::Apply(message)) => {
+                    // A lock-screen sign-in can arrive just after the desktop
+                    // changes; use the live desktop name rather than waiting
+                    // for the next 250 ms probe.
+                    if matches!(&message, ClientMsg::Login { dismiss_lock: true, .. }) {
+                        state.set_secure_desktop(desktop::input_desktop_name() != "Default");
+                    }
                     if let Err(err) = state.apply(&message) {
                         eprintln!("input injection warning: {err}");
                     }

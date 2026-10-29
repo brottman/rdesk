@@ -104,6 +104,10 @@ pub enum ClientMsg {
         /// Run the secure attention sequence before typing.
         #[serde(default)]
         sas: bool,
+        /// Swipe the lock-screen curtain up before typing. The host only uses
+        /// this on the Winlogon/secure desktop during an explicit sign-in.
+        #[serde(default)]
+        dismiss_lock: bool,
     },
     /// Brings up the Windows secure attention sequence (Ctrl+Alt+Del).
     SendSas,
@@ -432,12 +436,14 @@ mod tests {
             password: "hunter2".to_string(),
             submit: true,
             sas: true,
+            dismiss_lock: true,
         };
         let value = serde_json::to_value(&msg).unwrap();
         assert_eq!(value["t"], "login");
         assert_eq!(value["username"], "Alice");
         assert_eq!(value["submit"], true);
         assert_eq!(value["sas"], true);
+        assert_eq!(value["dismissLock"], true);
 
         let minimal: ClientMsg = serde_json::from_str(r#"{"t":"login"}"#).unwrap();
         match minimal {
@@ -446,11 +452,13 @@ mod tests {
                 password,
                 submit,
                 sas,
+                dismiss_lock,
             } => {
                 assert!(username.is_empty());
                 assert!(password.is_empty());
                 assert!(!submit);
                 assert!(!sas);
+                assert!(!dismiss_lock);
             }
             _ => panic!("expected a login"),
         }
