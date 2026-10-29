@@ -273,6 +273,10 @@ pub async fn session(
         session_id: session_id.clone(),
         input_enabled: cfg.allow_input.load(Ordering::Relaxed),
         fit_display: true,
+        // The desktop-following agent is the only path that can reach the
+        // Windows sign-in and UAC secure desktops.
+        secure_login: cfg.desktop_following,
+        sas: cfg.desktop_following && crate::sas::allowed(),
     };
     let hello_json =
         serde_json::to_vec(&hello).map_err(|e| format!("Could not encode the host hello: {e}"))?;
@@ -587,6 +591,16 @@ pub async fn session(
                     Some(ViewerInput::Message(ClientMsg::FitDisplay { width, height })) => {
                         pending_fit = Some(display::DisplaySize { width, height });
                     }
+                    Some(ViewerInput::Message(ClientMsg::SendSas)) => {
+                        if cfg.allow_input.load(Ordering::Relaxed) {
+                            events.log("viewer sent Ctrl+Alt+Del".to_string());
+                            let message = match crate::sas::send() {
+                                Ok(()) => "Ctrl+Alt+Del sent".to_string(),
+                                Err(err) => format!("Could not send Ctrl+Alt+Del: {err}"),
+                            };
+                            let _ = ctrl_tx.send(ServerMsg::Info { message });
+                        }
+                    }
                     Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
                     Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name, .. })) => {
                         live.set(CaptureSettings::clamped(fps, quality, max_width));
@@ -607,6 +621,24 @@ pub async fn session(
                     Some(ViewerInput::Message(ClientMsg::RequestAccess { .. })) => {}
                     Some(ViewerInput::Message(message @ (ClientMsg::Pointer { .. } | ClientMsg::Button { .. } | ClientMsg::Wheel { .. } | ClientMsg::Key { .. }))) => {
                         if cfg.allow_input.load(Ordering::Relaxed) {
+                            if let Some(worker) = &input_worker {
+                                worker.apply(message);
+                            } else if let Some(state) = input_state.as_mut() {
+                                if let Err(err) = state.apply(&message) {
+                                    eprintln!("input injection warning: {err}");
+                                }
+                            }
+                        }
+                    }
+                    Some(ViewerInput::Message(message @ (ClientMsg::Login { .. } | ClientMsg::TypeText { .. }))) => {
+                        if cfg.allow_input.load(Ordering::Relaxed) {
+                            // Never log the account or password. The operator can
+                            // correlate this line with the viewer's explicit action.
+                            let action = match &message {
+                                ClientMsg::Login { .. } => "viewer requested remote sign-in",
+                                _ => "viewer typed text at the remote desktop",
+                            };
+                            events.log(action.to_string());
                             if let Some(worker) = &input_worker {
                                 worker.apply(message);
                             } else if let Some(state) = input_state.as_mut() {

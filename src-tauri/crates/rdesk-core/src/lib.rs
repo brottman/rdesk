@@ -21,4 +21,5 @@ pub mod io;
 pub mod ipc;
 pub mod protocol;
 pub mod relay;
+pub mod sas;
 pub mod util;

@@ -1,7 +1,16 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use crate::capture::Monitor;
 use crate::protocol::{ClientMsg, Mods, MouseButton};
+use crate::sas;
+
+const KEY_TAB: u16 = 0x09;
+const KEY_ENTER: u16 = 0x0D;
+/// Caps for viewer-supplied text. Sign-in values are much shorter than the
+/// generic text limit; oversized commands are rejected instead of injected.
+const MAX_TEXT_BYTES: usize = 4096;
+const MAX_CREDENTIAL_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Copy)]
 enum KeyAction {
@@ -50,8 +59,44 @@ impl InputState {
                 mods,
                 ..
             } => self.send_key(code, key, *down, *mods),
+            ClientMsg::TypeText { text } => {
+                if text.len() > MAX_TEXT_BYTES {
+                    return Err("The viewer sent too much text to type".to_string());
+                }
+                self.type_text(text)
+            }
+            ClientMsg::Login {
+                username,
+                password,
+                submit,
+                sas,
+            } => {
+                if username.len() > MAX_CREDENTIAL_BYTES || password.len() > MAX_CREDENTIAL_BYTES {
+                    return Err("The viewer sent an oversized sign-in".to_string());
+                }
+                if *sas {
+                    // The SAS desktop switch takes a moment; typing too early
+                    // would land on the old desktop.
+                    sas::send()?;
+                    std::thread::sleep(Duration::from_millis(900));
+                }
+                self.login(username, password, *submit)
+            }
+            ClientMsg::SendSas => sas::send(),
             _ => Ok(()),
         }
+    }
+
+    /// Types text using Unicode key events, so the host's layout does not
+    /// change the characters the viewer sent.
+    fn type_text(&mut self, text: &str) -> Result<(), String> {
+        send_steps(&text_steps(text))
+    }
+
+    /// Fills the Windows sign-in screen. An empty account skips the account
+    /// field and Tab, which matches screens that only show a password field.
+    fn login(&mut self, username: &str, password: &str, submit: bool) -> Result<(), String> {
+        send_steps(&login_steps(username, password, submit))
     }
 
     pub fn release_all(&mut self) {
@@ -322,6 +367,42 @@ impl InputWorker {
     pub fn stop(&mut self) {}
 }
 
+/// One key press/release pair for text or a virtual key.
+fn text_steps(text: &str) -> Vec<KeyAction> {
+    text.encode_utf16().map(KeyAction::Unicode).collect()
+}
+
+fn login_steps(username: &str, password: &str, submit: bool) -> Vec<KeyAction> {
+    let mut steps = Vec::new();
+    if !username.is_empty() {
+        steps.extend(text_steps(username));
+        steps.push(KeyAction::Virtual(KEY_TAB));
+    }
+    steps.extend(text_steps(password));
+    if submit {
+        steps.push(KeyAction::Virtual(KEY_ENTER));
+    }
+    steps
+}
+
+fn send_steps(steps: &[KeyAction]) -> Result<(), String> {
+    let mut first_error = None;
+    for step in steps {
+        // Always send the release even if the press failed, so a partial
+        // injection cannot leave a key held down.
+        if let Err(err) = send_key_action(*step, false) {
+            first_error.get_or_insert(err);
+        }
+        if let Err(err) = send_key_action(*step, true) {
+            first_error.get_or_insert(err);
+        }
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
 fn choose_key_action(code: &str, key: &str, mods: Mods) -> Option<KeyAction> {
     if let Some(vk) = vk_for_code(code) {
         // Modifier and control keys always use virtual keys. Printable text without
@@ -571,5 +652,45 @@ mod tests {
         assert!(matches!(action, KeyAction::Virtual(0x41)));
         let action = choose_key_action("ShiftLeft", "Shift", Mods::default()).unwrap();
         assert!(matches!(action, KeyAction::Virtual(0xA0)));
+    }
+
+    #[test]
+    fn sign_in_types_account_then_tab_then_password_then_enter() {
+        let steps = login_steps("alice", "pw", true);
+        let units: Vec<u16> = steps
+            .iter()
+            .map(|step| match step {
+                KeyAction::Unicode(unit) => *unit,
+                KeyAction::Virtual(vk) => *vk,
+            })
+            .collect();
+        assert_eq!(
+            units,
+            vec![
+                b'a' as u16,
+                b'l' as u16,
+                b'i' as u16,
+                b'c' as u16,
+                b'e' as u16,
+                KEY_TAB,
+                b'p' as u16,
+                b'w' as u16,
+                KEY_ENTER,
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_account_skips_the_account_field() {
+        let steps = login_steps("", "pw", false);
+        assert_eq!(steps.len(), 2);
+        assert!(matches!(steps[0], KeyAction::Unicode(u) if u == b'p' as u16));
+        assert!(matches!(steps[1], KeyAction::Unicode(u) if u == b'w' as u16));
+    }
+
+    #[test]
+    fn text_uses_utf16_units() {
+        let steps = text_steps("a\u{1F600}");
+        assert_eq!(steps.len(), 3);
     }
 }
