@@ -124,6 +124,18 @@ export interface SavedDevice {
   updatedAt: number;
 }
 
+/** Windows sign-in credentials saved for one remote host (DPAPI-encrypted). */
+export interface DeviceLogin {
+  username: string;
+  password: string;
+}
+
+/** Non-secret metadata for a saved Windows sign-in, as listed in Settings. */
+export interface SavedLogin {
+  hostId: string;
+  updatedAt: number;
+}
+
 export interface ContactInfo {
   hostId: string;
   hostname: string;

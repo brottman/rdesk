@@ -33,6 +33,7 @@ import {
   type Monitor as MonitorInfo,
   type PresetId,
   type SavedDevice,
+  type SavedLogin,
   type SaveConfigResult,
   type UpdateCheck,
 } from "../lib/types";
@@ -92,6 +93,30 @@ export function SettingsPage({
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
   const [restartRequired, setRestartRequired] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
+  const [savedLogins, setSavedLogins] = useState<SavedLogin[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listDeviceLogins()
+      .then((items) => {
+        if (!cancelled) setSavedLogins(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function forgetLogin(hostId: string) {
+    try {
+      await api.forgetDeviceLogin(hostId);
+      setSavedLogins((current) => current.filter((item) => item.hostId !== hostId));
+      notify("Saved Windows sign-in removed", "info");
+    } catch (reason) {
+      notify(errorText(reason), "error");
+    }
+  }
 
   async function runUpdateCheck() {
     setUpdateState({ status: "checking" });
@@ -710,10 +735,43 @@ export function SettingsPage({
             </div>
           )}
 
+          {savedLogins.length > 0 && (
+            <>
+              <div className="saved-section-title">Windows sign-ins</div>
+              <div className="saved-list">
+                {savedLogins.map((login) => (
+                  <div className="saved-device-row" key={login.hostId}>
+                    <div className="saved-device-icon">
+                      <ShieldCheck size={17} />
+                    </div>
+                    <div className="saved-device-info">
+                      <strong>Windows sign-in</strong>
+                      <span>{formatId(login.hostId)}</span>
+                    </div>
+                    <span className="saved-device-date">
+                      {new Date(login.updatedAt).toLocaleDateString()}
+                    </span>
+                    <button
+                      className="button danger small"
+                      onClick={() => void forgetLogin(login.hostId)}
+                    >
+                      <Trash2 size={14} /> Forget
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
           <p className="settings-hint">
             <LockKeyhole size={14} />
             Saved passwords can only be decrypted by this Windows user on this machine. They
             are not synced or uploaded. Forgetting one removes it immediately.
+          </p>
+          <p className="settings-hint">
+            <ShieldCheck size={14} />
+            Windows sign-ins are typed into the remote screen only when you press Sign in in
+            the viewer. The account and password are encrypted together with DPAPI.
           </p>
         </section>
 

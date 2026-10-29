@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Keyboard, Loader2, WifiOff } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  KeyRound,
+  Keyboard,
+  Loader2,
+  ShieldCheck,
+  WifiOff,
+  X,
+} from "lucide-react";
+import { api, errorText } from "../lib/api";
 import {
   PRESETS,
   formatRate,
@@ -75,6 +85,15 @@ export function ViewerPage({
   const [fitSupported, setFitSupported] = useState(false);
   const [quality, setQuality] = useState<QualityChoice>("auto");
   const [autoPreset, setAutoPreset] = useState<PresetId>(presetId(session.preset));
+  const [secureLogin, setSecureLogin] = useState(false);
+  const [sasSupported, setSasSupported] = useState(false);
+  const [signInOpen, setSignInOpen] = useState(false);
+  const [loginUser, setLoginUser] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [rememberLogin, setRememberLogin] = useState(true);
+  const [sasFirst, setSasFirst] = useState(false);
+  const [loginStatus, setLoginStatus] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -97,6 +116,7 @@ export function ViewerPage({
   // host-side speed. Prevents a step-up/step-down oscillation every 15 s.
   const autoCeilingRef = useRef(PRESET_ORDER.length - 1);
   const hostFpsRef = useRef(0);
+  const savedLoginRef = useRef(false);
   const autoStatsRef = useRef<AutoStats>({
     received: 0,
     dropped: 0,
@@ -293,6 +313,8 @@ export function ViewerPage({
           inputEnabled?: boolean;
           enabled?: boolean;
           fitDisplay?: boolean;
+          secureLogin?: boolean;
+          sas?: boolean;
           fps?: number;
           kbps?: number;
           captureMs?: number;
@@ -306,6 +328,8 @@ export function ViewerPage({
           case "hello":
             if (message.hostname) setHostname(message.hostname);
             setFitSupported(!!message.fitDisplay);
+            setSecureLogin(!!message.secureLogin);
+            setSasSupported(!!message.sas);
             setStats((current) => ({
               ...current,
               width: message.width ?? current.width,
@@ -340,6 +364,9 @@ export function ViewerPage({
               ...current,
               inputEnabled: !!message.enabled,
             }));
+            break;
+          case "info":
+            if (message.message) setLoginStatus(message.message);
             break;
           case "error":
             endedRef.current = true;
@@ -385,6 +412,34 @@ export function ViewerPage({
     releaseRemoteInput();
     wsRef.current?.close();
   }, [ended, releaseRemoteInput]);
+
+  // The Windows sign-in fields are filled from the DPAPI store for this host
+  // only when the panel opens, so the plaintext password is not kept in the
+  // webview for the whole session.
+  useEffect(() => {
+    if (!signInOpen || !session.hostId) return;
+    let cancelled = false;
+    api
+      .getDeviceLogin(session.hostId)
+      .then((saved) => {
+        if (cancelled || !saved) return;
+        setLoginUser(saved.username);
+        setLoginPassword(saved.password);
+        setRememberLogin(true);
+        savedLoginRef.current = true;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [signInOpen, session.hostId]);
+
+  useEffect(() => {
+    if (!inputAllowed) {
+      setSignInOpen(false);
+      setLoginPassword("");
+    }
+  }, [inputAllowed]);
 
   // Re-negotiate the remote resolution when the window, tab strip or
   // fullscreen state changes the space available to the canvas.
@@ -592,12 +647,15 @@ export function ViewerPage({
     sendJson({ t: "button", button, down: false, ...point });
   }
 
-  function fromQualityControl(target: EventTarget) {
-    return target instanceof HTMLElement && !!target.closest(".viewer-quality");
+  function fromViewerControls(target: EventTarget) {
+    return (
+      target instanceof HTMLElement &&
+      !!target.closest(".viewer-toolbar, .signin-panel")
+    );
   }
 
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (fromQualityControl(event.target)) return;
+    if (fromViewerControls(event.target)) return;
     if (!inputAllowed) return;
     if (event.code === "F12") return;
     if (event.code === "Escape" && fullscreen) return;
@@ -620,7 +678,7 @@ export function ViewerPage({
   }
 
   function onKeyUp(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (fromQualityControl(event.target)) return;
+    if (fromViewerControls(event.target)) return;
     if (event.code === "Escape" && fullscreen) return;
     const pressed = pressedKeysRef.current.get(event.code);
     if (!pressed) return;
@@ -656,6 +714,83 @@ export function ViewerPage({
     autoPresetRef.current = next;
     setAutoPreset(next);
     applyPreset(next);
+  }
+
+  const sendSas = useCallback(() => {
+    if (!inputAllowedRef.current) return;
+    setLoginStatus("Sending Ctrl+Alt+Del…");
+    sendJson({ t: "send_sas" });
+  }, [sendJson]);
+
+  /**
+   * Types the Windows sign-in into the remote desktop. The password is only
+   * sent on this explicit action, and is written to the DPAPI store only when
+   * "Remember on this PC" is checked.
+   */
+  const sendLogin = useCallback(
+    (mode: "full" | "account" | "password") => {
+      if (!inputAllowedRef.current) return;
+      const username = loginUser.trim();
+      const password = loginPassword;
+      if (mode === "account" && !username) {
+        setLoginStatus("Enter the Windows account name first.");
+        return;
+      }
+      if (mode !== "account" && !password) {
+        setLoginStatus("Enter the Windows password first.");
+        return;
+      }
+
+      const persist = () => {
+        if (!session.hostId) return;
+        if (rememberLogin) {
+          api
+            .saveDeviceLogin(session.hostId, username, password)
+            .then(() => {
+              savedLoginRef.current = true;
+            })
+            .catch((error) => setLoginStatus(errorText(error)));
+        } else if (savedLoginRef.current) {
+          savedLoginRef.current = false;
+          api.forgetDeviceLogin(session.hostId).catch(() => undefined);
+        }
+      };
+
+      if (mode !== "full") {
+        sendJson({
+          t: "type_text",
+          text: mode === "account" ? username : password,
+        });
+        setLoginStatus(mode === "account" ? "Account typed." : "Password typed.");
+        if (mode === "password") persist();
+        return;
+      }
+
+      const withSas = sasFirst && sasSupported;
+      sendJson({ t: "login", username, password, submit: true, sas: withSas });
+      setLoginStatus(
+        withSas
+          ? "Sending Ctrl+Alt+Del, then signing in…"
+          : "Signing in on the remote desktop…",
+      );
+      persist();
+    },
+    [
+      loginPassword,
+      loginUser,
+      rememberLogin,
+      sasFirst,
+      sasSupported,
+      sendJson,
+      session.hostId,
+    ],
+  );
+
+  function closeSignIn() {
+    setSignInOpen(false);
+    setLoginPassword("");
+    setShowLoginPassword(false);
+    setLoginStatus(null);
   }
 
   function closeViewer() {
@@ -701,26 +836,180 @@ export function ViewerPage({
           onContextMenu={(event) => event.preventDefault()}
         />
 
-        <div className="viewer-quality" onMouseDown={(event) => event.stopPropagation()}>
-          <label htmlFor="viewer-quality-select">Quality</label>
-          <select
-            id="viewer-quality-select"
-            value={quality}
-            onChange={(event) => chooseQuality(event.target.value as QualityChoice)}
-            title={
-              quality === "auto"
-                ? `Adaptive is using ${qualityMeta.label.toLowerCase()} right now`
-                : qualityMeta.hint
-            }
-          >
-            <option value="auto">Adaptive — {PRESETS[autoPreset].label}</option>
-            {Object.entries(PRESETS).map(([id, item]) => (
-              <option key={id} value={id}>
-                {item.label} · {item.fps} fps
-              </option>
-            ))}
-          </select>
+        <div
+          className="viewer-toolbar"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          {inputAllowed && (
+            <button
+              type="button"
+              className={`viewer-tool ${signInOpen ? "active" : ""}`}
+              onClick={() => {
+                if (signInOpen) {
+                  closeSignIn();
+                } else {
+                  setSignInOpen(true);
+                  setLoginStatus(null);
+                }
+              }}
+              title="Type account and password into the remote screen"
+            >
+              <KeyRound size={14} />
+              Sign in
+            </button>
+          )}
+          {sasSupported && inputAllowed && (
+            <button
+              type="button"
+              className="viewer-tool"
+              onClick={sendSas}
+              title="Send Ctrl+Alt+Del to the remote desktop"
+            >
+              Ctrl+Alt+Del
+            </button>
+          )}
+          <div className="viewer-quality">
+            <label htmlFor="viewer-quality-select">Quality</label>
+            <select
+              id="viewer-quality-select"
+              value={quality}
+              onChange={(event) => chooseQuality(event.target.value as QualityChoice)}
+              title={
+                quality === "auto"
+                  ? `Adaptive is using ${qualityMeta.label.toLowerCase()} right now`
+                  : qualityMeta.hint
+              }
+            >
+              <option value="auto">Adaptive — {PRESETS[autoPreset].label}</option>
+              {Object.entries(PRESETS).map(([id, item]) => (
+                <option key={id} value={id}>
+                  {item.label} · {item.fps} fps
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
+
+        {signInOpen && !ended && (
+          <div
+            className="signin-panel"
+            role="dialog"
+            aria-label="Windows sign-in"
+            onMouseDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              // Keep panel typing away from the remote desktop.
+              event.stopPropagation();
+              if (event.key === "Escape") {
+                closeSignIn();
+              } else if (
+                event.key === "Enter" &&
+                event.target instanceof HTMLInputElement &&
+                event.target.type !== "checkbox"
+              ) {
+                event.preventDefault();
+                sendLogin("full");
+              }
+            }}
+          >
+            <div className="signin-head">
+              <ShieldCheck size={15} />
+              <strong>Windows sign-in</strong>
+              <button
+                type="button"
+                className="icon-button signin-close"
+                onClick={closeSignIn}
+                aria-label="Close the sign-in panel"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <label className="signin-field">
+              <span>Account</span>
+              <div className="input-shell compact">
+                <input
+                  value={loginUser}
+                  onChange={(event) => setLoginUser(event.target.value)}
+                  autoComplete="username"
+                  spellCheck={false}
+                  placeholder="DOMAIN\user or user@domain"
+                />
+              </div>
+            </label>
+
+            <label className="signin-field">
+              <span>Password</span>
+              <div className="input-shell compact">
+                <input
+                  type={showLoginPassword ? "text" : "password"}
+                  value={loginPassword}
+                  onChange={(event) => setLoginPassword(event.target.value)}
+                  autoComplete="current-password"
+                  placeholder="Windows password"
+                />
+                <button
+                  type="button"
+                  className="input-action"
+                  onClick={() => setShowLoginPassword((shown) => !shown)}
+                  title={showLoginPassword ? "Hide the password" : "Show the password"}
+                >
+                  {showLoginPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+            </label>
+
+            <div className="signin-options">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={rememberLogin}
+                  onChange={(event) => setRememberLogin(event.target.checked)}
+                />
+                Remember on this PC
+              </label>
+              <label className={sasSupported ? "" : "disabled"}>
+                <input
+                  type="checkbox"
+                  checked={sasFirst && sasSupported}
+                  disabled={!sasSupported}
+                  onChange={(event) => setSasFirst(event.target.checked)}
+                />
+                Press Ctrl+Alt+Del first
+              </label>
+            </div>
+
+            <div className="signin-actions">
+              <button
+                type="button"
+                className="button primary small"
+                onClick={() => sendLogin("full")}
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={() => sendLogin("account")}
+              >
+                Account only
+              </button>
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={() => sendLogin("password")}
+              >
+                Password only
+              </button>
+            </div>
+
+            <p className="signin-note">
+              {loginStatus ??
+                (secureLogin
+                  ? "Types into the focused field on the remote sign-in screen. If it shows a user tile, use Password only; choose Other user on the host for a different account."
+                  : "The host is not running the rDesk Windows service, so it cannot reach the sign-in or lock screen. This panel types into the focused field on the current desktop.")}
+            </p>
+          </div>
+        )}
 
         {!frameReady && (
           <div className="stage-loading">

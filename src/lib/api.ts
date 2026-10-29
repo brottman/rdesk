@@ -6,6 +6,7 @@ import type {
   AuthMode,
   ConnectInfo,
   ContactInfo,
+  DeviceLogin,
   HostStatus,
   LocalInfo,
   Monitor,
@@ -14,6 +15,7 @@ import type {
   RelayCheck,
   RelayDevice,
   SavedDevice,
+  SavedLogin,
   SaveConfigResult,
   UpdateCheck,
 } from "./types";
@@ -78,6 +80,13 @@ export const api = {
     invoke<string | null>("get_saved_password", { hostId }),
   forgetDevicePassword: (hostId: string) =>
     invoke<SavedDevice[]>("forget_device_password", { hostId }),
+  listDeviceLogins: () => invoke<SavedLogin[]>("list_device_logins"),
+  getDeviceLogin: (hostId: string) =>
+    invoke<DeviceLogin | null>("get_device_login", { hostId }),
+  saveDeviceLogin: (hostId: string, username: string, password: string) =>
+    invoke<void>("save_device_login", { hostId, username, password }),
+  forgetDeviceLogin: (hostId: string) =>
+    invoke<void>("forget_device_login", { hostId }),
   listAddressBook: () => invoke<AddressBookEntry[]>("list_address_book"),
   saveAddressEntry: (entry: AddressEntryDraft) =>
     invoke<AddressBookEntry[]>("save_address_entry", { entry }),
