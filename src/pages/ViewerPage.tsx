@@ -53,6 +53,12 @@ const MOUSE_BUTTONS: Record<number, string> = {
   4: "forward",
 };
 
+/** Dirty-region frames start with this fixed-size header. */
+const FRAME_MAGIC = 0x52444631;
+const FRAME_HEADER_LEN = 18;
+/** Bound the crop backlog so a slow decoder can never grow latency forever. */
+const MAX_PENDING_FRAMES = 24;
+
 export function ViewerPage({
   session,
   onClose,
@@ -104,7 +110,8 @@ export function ViewerPage({
   activeRef.current = active;
   const endedRef = useRef(false);
   const frameReadyRef = useRef(false);
-  const pendingFrameRef = useRef<Blob | null>(null);
+  const pendingFramesRef = useRef<Blob[]>([]);
+  const partialModeRef = useRef(false);
   const decodingRef = useRef(false);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pointerRafRef = useRef<number | null>(null);
@@ -154,6 +161,7 @@ export function ViewerPage({
         maxWidth: preset.maxWidth,
         name: "",
         cursor: true,
+        partial: true,
       });
     },
     [sendJson],
@@ -240,34 +248,73 @@ export function ViewerPage({
 
   const decodeNext = useCallback(async () => {
     if (decodingRef.current) return;
-    const blob = pendingFrameRef.current;
-    if (!blob) return;
-    pendingFrameRef.current = null;
     decodingRef.current = true;
-    const startedAt = performance.now();
     try {
-      const bitmap = await createImageBitmap(blob);
-      const canvas = canvasRef.current;
-      if (canvas && aliveRef.current) {
-        if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
-        if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
-        const context = canvas.getContext("2d", { alpha: false });
-        context?.drawImage(bitmap, 0, 0);
-        if (!frameReadyRef.current) {
-          frameReadyRef.current = true;
-          setFrameReady(true);
+      while (aliveRef.current) {
+        const blob = pendingFramesRef.current.shift();
+        if (!blob) break;
+        const startedAt = performance.now();
+        try {
+          let image = blob;
+          let partial = false;
+          let originX = 0;
+          let originY = 0;
+          let screenWidth = 0;
+          let screenHeight = 0;
+          if (blob.size > FRAME_HEADER_LEN) {
+            const header = new DataView(
+              await blob.slice(0, FRAME_HEADER_LEN).arrayBuffer(),
+            );
+            if (header.getUint32(0, false) === FRAME_MAGIC) {
+              partial = (header.getUint8(4) & 1) !== 0;
+              originX = header.getUint16(6, false);
+              originY = header.getUint16(8, false);
+              screenWidth = header.getUint16(14, false);
+              screenHeight = header.getUint16(16, false);
+              image = blob.slice(FRAME_HEADER_LEN);
+            }
+          }
+          if (partial && (!frameReadyRef.current || screenWidth === 0 || screenHeight === 0)) {
+            // The host always sends a full frame first; ignore strays.
+            continue;
+          }
+          const bitmap = await createImageBitmap(image);
+          const canvas = canvasRef.current;
+          if (canvas && aliveRef.current) {
+            const context = canvas.getContext("2d", { alpha: false });
+            if (partial) {
+              // Paint the crop at the same scale as the persistent canvas.
+              const scaleX = canvas.width / screenWidth;
+              const scaleY = canvas.height / screenHeight;
+              context?.drawImage(
+                bitmap,
+                Math.round(originX * scaleX),
+                Math.round(originY * scaleY),
+                bitmap.width,
+                bitmap.height,
+              );
+            } else {
+              if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+              if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+              context?.drawImage(bitmap, 0, 0);
+              if (!frameReadyRef.current) {
+                frameReadyRef.current = true;
+                setFrameReady(true);
+              }
+            }
+          }
+          bitmap.close();
+          const elapsed = performance.now() - startedAt;
+          const auto = autoStatsRef.current;
+          auto.decodeMs = auto.decodeMs === 0 ? elapsed : auto.decodeMs * 0.8 + elapsed * 0.2;
+        } catch {
+          // A truncated frame can be skipped; the next one will replace it.
         }
       }
-      fitCanvas();
-      bitmap.close();
-      const elapsed = performance.now() - startedAt;
-      const auto = autoStatsRef.current;
-      auto.decodeMs = auto.decodeMs === 0 ? elapsed : auto.decodeMs * 0.8 + elapsed * 0.2;
-    } catch {
-      // A truncated frame can be skipped; the next one will replace it.
     } finally {
       decodingRef.current = false;
-      if (pendingFrameRef.current) void decodeNext();
+      fitCanvas();
+      if (pendingFramesRef.current.length) void decodeNext();
     }
   }, [fitCanvas]);
 
@@ -275,10 +322,22 @@ export function ViewerPage({
     (blob: Blob) => {
       const auto = autoStatsRef.current;
       auto.received += 1;
-      // The decoder is still busy with the previous frame, so this one will
-      // replace it instead of being drawn: count it as dropped.
-      if (pendingFrameRef.current) auto.dropped += 1;
-      pendingFrameRef.current = blob;
+      const queue = pendingFramesRef.current;
+      if (partialModeRef.current) {
+        // Crops are cumulative: never drop one unless the backlog is unsafe.
+        if (queue.length >= MAX_PENDING_FRAMES) {
+          queue.shift();
+          auto.dropped += 1;
+        }
+        queue.push(blob);
+      } else {
+        // Full frames supersede each other.
+        if (queue.length) {
+          auto.dropped += queue.length;
+          queue.length = 0;
+        }
+        queue.push(blob);
+      }
       void decodeNext();
     },
     [decodeNext],
@@ -312,6 +371,7 @@ export function ViewerPage({
           height?: number;
           inputEnabled?: boolean;
           enabled?: boolean;
+          partial?: boolean;
           fitDisplay?: boolean;
           secureLogin?: boolean;
           sas?: boolean;
@@ -355,6 +415,9 @@ export function ViewerPage({
             break;
           case "cursor_mode":
             setCursorOverlay(!!message.enabled);
+            break;
+          case "stream_mode":
+            partialModeRef.current = !!message.partial;
             break;
           case "cursor":
             setCursorShape(message.shape || "default");

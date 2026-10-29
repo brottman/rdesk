@@ -646,6 +646,7 @@ pub async fn run(
         max_width: settings.max_width,
         name: util::sanitize_label(&local_hostname, 64),
         cursor: true,
+        partial: true,
     };
     send_client_message(&mut write, &channel, &start).await?;
 
@@ -653,6 +654,7 @@ pub async fn run(
     let writer_task = tokio::spawn(async move {
         loop {
             tokio::select! {
+                biased;
                 _ = writer_cancel.cancelled() => break,
                 Some(out) = ctrl_rx.recv() => {
                     match out {
@@ -759,6 +761,12 @@ pub async fn run(
                                     "enabled": enabled,
                                 }).to_string()));
                             }
+                            Ok(ServerMsg::StreamMode { partial }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "stream_mode",
+                                    "partial": partial,
+                                }).to_string()));
+                            }
                             Ok(ServerMsg::Cursor { shape }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "cursor",
@@ -856,6 +864,7 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::Stats { .. } => "stats",
         ServerMsg::InputState { .. } => "input state",
         ServerMsg::CursorMode { .. } => "cursor mode",
+        ServerMsg::StreamMode { .. } => "stream mode",
         ServerMsg::Cursor { .. } => "cursor",
         ServerMsg::Pong { .. } => "pong",
         ServerMsg::AccessDecision { .. } => "access decision",

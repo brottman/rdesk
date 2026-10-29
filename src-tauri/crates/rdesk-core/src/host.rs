@@ -295,10 +295,12 @@ pub async fn session(
             max_width,
             name,
             cursor,
+            partial,
         }))) => (
             CaptureSettings::clamped(fps, quality, max_width),
             name,
             cursor,
+            partial,
         ),
         Ok(Some(ViewerInput::Message(_))) => {
             return Err("Viewer sent an unexpected first message".to_string())
@@ -311,8 +313,8 @@ pub async fn session(
     };
 
     events.log(format!(
-        "host stream requested by {peer}: {} fps, quality {}, max width {}",
-        start.0.fps, start.0.quality, start.0.max_width
+        "host stream requested by {peer}: {} fps, quality {}, max width {}, partial {}",
+        start.0.fps, start.0.quality, start.0.max_width, start.3
     ));
 
     let settings = start.0;
@@ -341,6 +343,7 @@ pub async fn session(
 
     let live = Arc::new(capture::LiveSettings::new(settings));
     live.set_draw_cursor(!overlay_cursor || !cfg.allow_input.load(Ordering::Relaxed));
+    live.set_partial(start.3);
     let (frame_tx, frame_rx) = mpsc::channel::<Frame>(1);
     let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<ServerMsg>();
     if start.2 {
@@ -348,6 +351,12 @@ pub async fn session(
             enabled: overlay_cursor,
         });
     }
+    // Tell the viewer once whether this session can carry dirty-region frames.
+    // The frame header is self-describing, so a lost race here only affects
+    // the viewer's queue sizing, not correctness.
+    let _ = ctrl_tx.send(ServerMsg::StreamMode {
+        partial: start.3,
+    });
     let (capture_error_tx, mut capture_error_rx) = mpsc::unbounded_channel::<String>();
     let frames_sent = Arc::new(AtomicU64::new(0));
     let bytes_sent = Arc::new(AtomicU64::new(0));
@@ -424,6 +433,7 @@ pub async fn session(
     let writer_bytes = bytes_sent.clone();
     let writer_width = frame_width.clone();
     let writer_height = frame_height.clone();
+    let writer_partial = start.3;
     let writer_task = tokio::spawn(async move {
         let mut ctrl_rx = ctrl_rx;
         let mut frame_rx = frame_rx;
@@ -437,13 +447,16 @@ pub async fn session(
                     }
                 }
                 Some(frame) = frame_rx.recv() => {
-                    if crypto::write_record(&mut writer, &writer_crypto, KIND_FRAME, &frame.jpeg).await.is_err() {
+                    let payload = frame.payload(writer_partial);
+                    if crypto::write_record(&mut writer, &writer_crypto, KIND_FRAME, payload.as_ref()).await.is_err() {
                         break;
                     }
                     writer_frames.fetch_add(1, Ordering::Relaxed);
-                    writer_bytes.fetch_add(frame.jpeg.len() as u64, Ordering::Relaxed);
-                    writer_width.store(frame.width, Ordering::Relaxed);
-                    writer_height.store(frame.height, Ordering::Relaxed);
+                    writer_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                    if !frame.partial {
+                        writer_width.store(frame.width, Ordering::Relaxed);
+                        writer_height.store(frame.height, Ordering::Relaxed);
+                    }
                 }
                 else => break,
             }

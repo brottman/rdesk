@@ -109,6 +109,8 @@ pub struct LiveSettings {
     /// When false the capture thread leaves the pointer out of the frame and
     /// publishes its shape for the viewer's local cursor instead.
     draw_cursor: AtomicBool,
+    /// Both ends understand dirty-region frames.
+    partial: AtomicBool,
     cursor_shape: Mutex<&'static str>,
     capture_ms: AtomicU32,
     encode_ms: AtomicU32,
@@ -122,6 +124,7 @@ impl LiveSettings {
             quality: AtomicU8::new(settings.quality),
             max_width: AtomicU16::new(settings.max_width),
             draw_cursor: AtomicBool::new(true),
+            partial: AtomicBool::new(false),
             cursor_shape: Mutex::new("default"),
             capture_ms: AtomicU32::new(0),
             encode_ms: AtomicU32::new(0),
@@ -149,6 +152,14 @@ impl LiveSettings {
 
     pub fn draw_cursor(&self) -> bool {
         self.draw_cursor.load(Ordering::Relaxed)
+    }
+
+    pub fn set_partial(&self, partial: bool) {
+        self.partial.store(partial, Ordering::Relaxed);
+    }
+
+    pub fn partial(&self) -> bool {
+        self.partial.load(Ordering::Relaxed)
     }
 
     pub fn set_cursor_shape(&self, shape: &'static str) {
@@ -212,7 +223,7 @@ mod stream_impl {
         CaptureControl, Context, GraphicsCaptureApiHandler,
     };
     use windows::core::Interface;
-    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Foundation::{HMODULE, RECT};
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0,
     };
@@ -228,6 +239,7 @@ mod stream_impl {
     use windows::Win32::Graphics::Dxgi::{
         IDXGIDevice, IDXGIOutput, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
         DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+        DXGI_OUTDUPL_MOVE_RECT,
     };
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
     use windows_capture::frame::Frame as WgcFrame;
@@ -505,6 +517,11 @@ mod stream_impl {
                 jpeg,
                 width,
                 height,
+                x: 0,
+                y: 0,
+                screen_width: width,
+                screen_height: height,
+                partial: false,
             };
             let _ = tx.try_send(frame);
         } else {
@@ -536,9 +553,108 @@ mod stream_impl {
                 jpeg,
                 width: target_width,
                 height: target_height,
+                x: 0,
+                y: 0,
+                screen_width: width,
+                screen_height: height,
+                partial: false,
             };
             let _ = tx.try_send(frame);
         }
+        Ok(())
+    }
+
+    /// Encodes one dirty rectangle in screen coordinates. The crop is resized
+    /// to the same scale as a full frame so the viewer can paint it straight
+    /// onto the persistent canvas without extra scaling.
+    fn encode_region(
+        data: &[u8],
+        screen_width: u32,
+        screen_height: u32,
+        rect: (u32, u32, u32, u32),
+        settings: CaptureSettings,
+        tx: &SyncSender<crate::protocol::Frame>,
+        scratch: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let (x, y, w, h) = rect;
+        let x2 = (x + w).min(screen_width);
+        let y2 = (y + h).min(screen_height);
+        if screen_width == 0 || screen_height == 0 || x >= x2 || y >= y2 {
+            return Ok(());
+        }
+
+        let target_screen_width = screen_width.min(settings.max_width as u32).max(1);
+        let target_screen_height =
+            ((screen_height as u64 * target_screen_width as u64) / screen_width as u64).max(1) as u32;
+        let scale_x = target_screen_width as f64 / screen_width as f64;
+        let scale_y = target_screen_height as f64 / screen_height as f64;
+        let dx = (x as f64 * scale_x).round() as u32;
+        let dx2 = (x2 as f64 * scale_x).round() as u32;
+        let dy = (y as f64 * scale_y).round() as u32;
+        let dy2 = (y2 as f64 * scale_y).round() as u32;
+        let target_width = (dx2 - dx).max(1);
+        let target_height = (dy2 - dy).max(1);
+
+        let crop_width = x2 - x;
+        let crop_height = y2 - y;
+        let row_bytes = crop_width as usize * 4;
+        let stride = screen_width as usize * 4;
+        scratch.clear();
+        scratch.resize(row_bytes * crop_height as usize, 0);
+        for row in 0..crop_height as usize {
+            let start = (y as usize + row) * stride + x as usize * 4;
+            let target = row * row_bytes;
+            scratch[target..target + row_bytes].copy_from_slice(&data[start..start + row_bytes]);
+        }
+
+        let mut jpeg = Vec::new();
+        if target_width == crop_width && target_height == crop_height {
+            Encoder::new(&mut jpeg, settings.quality)
+                .encode(
+                    &scratch[..],
+                    crop_width as u16,
+                    crop_height as u16,
+                    ColorType::Bgra,
+                )
+                .map_err(|e| format!("JPEG encode failed: {e}"))?;
+        } else {
+            let source = FirImage::from_slice_u8(
+                crop_width,
+                crop_height,
+                &mut scratch[..],
+                PixelType::U8x4,
+            )
+            .map_err(|e| format!("Could not prepare the dirty region: {e}"))?;
+            let mut destination = FirImage::new(target_width, target_height, PixelType::U8x4);
+            let options = ResizeOptions {
+                algorithm: ResizeAlg::Convolution(FilterType::Bilinear),
+                mul_div_alpha: false,
+                ..ResizeOptions::default()
+            };
+            Resizer::new()
+                .resize(&source, &mut destination, Some(&options))
+                .map_err(|e| format!("Could not resize the dirty region: {e}"))?;
+            Encoder::new(&mut jpeg, settings.quality)
+                .encode(
+                    destination.buffer(),
+                    target_width as u16,
+                    target_height as u16,
+                    ColorType::Bgra,
+                )
+                .map_err(|e| format!("JPEG encode failed: {e}"))?;
+        }
+
+        let frame = crate::protocol::Frame {
+            jpeg,
+            width: target_width,
+            height: target_height,
+            x,
+            y,
+            screen_width,
+            screen_height,
+            partial: true,
+        };
+        let _ = tx.try_send(frame);
         Ok(())
     }
 
@@ -685,6 +801,7 @@ mod stream_impl {
         staging: Option<ID3D11Texture2D>,
         staging_size: (u32, u32),
         scratch: Vec<u8>,
+        crop_scratch: Vec<u8>,
     }
 
     fn dxgi_open(monitor: &Monitor) -> Result<DxgiSession, String> {
@@ -753,6 +870,105 @@ mod stream_impl {
             staging: None,
             staging_size: (0, 0),
             scratch: Vec::new(),
+            crop_scratch: Vec::new(),
+        })
+    }
+
+    fn merge_bounds(
+        bounds: &mut Option<(i32, i32, i32, i32)>,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        width: u32,
+        height: u32,
+    ) {
+        let left = left.max(0);
+        let top = top.max(0);
+        let right = right.min(width as i32);
+        let bottom = bottom.min(height as i32);
+        if right <= left || bottom <= top {
+            return;
+        }
+        *bounds = Some(match *bounds {
+            Some((l, t, r, b)) => (l.min(left), t.min(top), r.max(right), b.max(bottom)),
+            None => (left, top, right, bottom),
+        });
+    }
+
+    /// Union of the dirty and moved rectangles reported for the frame, in
+    /// screen coordinates. `None` means the desktop pixels did not change.
+    fn dxgi_dirty_region(
+        duplication: &IDXGIOutputDuplication,
+        width: u32,
+        height: u32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        let mut bounds: Option<(i32, i32, i32, i32)> = None;
+
+        let rect_size = std::mem::size_of::<RECT>() as u32;
+        let mut bytes = 0u32;
+        unsafe {
+            let _ = duplication.GetFrameDirtyRects(0, std::ptr::null_mut(), &mut bytes);
+        }
+        if bytes >= rect_size {
+            let count = (bytes / rect_size) as usize;
+            let mut rects = vec![RECT::default(); count];
+            let mut needed = 0u32;
+            if unsafe {
+                duplication.GetFrameDirtyRects(bytes, rects.as_mut_ptr(), &mut needed)
+            }
+            .is_ok()
+            {
+                for rect in &rects {
+                    merge_bounds(
+                        &mut bounds,
+                        rect.left,
+                        rect.top,
+                        rect.right,
+                        rect.bottom,
+                        width,
+                        height,
+                    );
+                }
+            }
+        }
+
+        let move_size = std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>() as u32;
+        let mut bytes = 0u32;
+        unsafe {
+            let _ = duplication.GetFrameMoveRects(0, std::ptr::null_mut(), &mut bytes);
+        }
+        if bytes >= move_size {
+            let count = (bytes / move_size) as usize;
+            let mut rects = vec![DXGI_OUTDUPL_MOVE_RECT::default(); count];
+            let mut needed = 0u32;
+            if unsafe {
+                duplication.GetFrameMoveRects(bytes, rects.as_mut_ptr(), &mut needed)
+            }
+            .is_ok()
+            {
+                for rect in &rects {
+                    let destination = rect.DestinationRect;
+                    merge_bounds(
+                        &mut bounds,
+                        destination.left,
+                        destination.top,
+                        destination.right,
+                        destination.bottom,
+                        width,
+                        height,
+                    );
+                }
+            }
+        }
+
+        bounds.map(|(left, top, right, bottom)| {
+            (
+                left as u32,
+                top as u32,
+                (right - left) as u32,
+                (bottom - top) as u32,
+            )
         })
     }
 
@@ -763,6 +979,9 @@ mod stream_impl {
         stop: Arc<AtomicBool>,
     ) {
         let mut last = Instant::now() - Duration::from_secs(1);
+        let mut last_full: Option<(u32, u32, u32)> = None;
+        let mut frames_since_full = 0u32;
+        let mut last_full_at = Instant::now() - Duration::from_secs(10);
         while !stop.load(Ordering::Relaxed) {
             let current = settings.get();
             let interval = Duration::from_millis(1000 / current.fps.max(5) as u64);
@@ -808,6 +1027,29 @@ mod stream_impl {
                 settings.note("capture backend: DXGI unsupported pixel format");
                 let _ = unsafe { session.duplication.ReleaseFrame() };
                 break;
+            }
+
+            // Dirty rectangles are only valid while the frame is acquired.
+            let dirty = dxgi_dirty_region(&session.duplication, desc.Width, desc.Height);
+
+            // A full frame seeds the viewer's canvas and re-syncs it after a
+            // preset change, a resolution change, or a long partial run. If the
+            // desktop presented nothing but no dirty rectangle is reported, a
+            // full frame is the only safe fallback.
+            let target_width = desc.Width.min(current.max_width as u32).max(1);
+            let full_needed = !settings.partial()
+                || last_full != Some((desc.Width, desc.Height, target_width))
+                || frames_since_full >= 150
+                || last_full_at.elapsed() >= Duration::from_secs(5)
+                || (info.LastPresentTime != 0 && dirty.is_none());
+            if dirty.is_none() && !full_needed && last_full.is_some() {
+                // Only the pointer moved; the viewer draws it locally.
+                if !settings.draw_cursor() {
+                    settings.set_cursor_shape(current_cursor_shape());
+                }
+                let _ = unsafe { session.duplication.ReleaseFrame() };
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
             }
 
             if session.staging.is_none() || session.staging_size != (desc.Width, desc.Height) {
@@ -891,21 +1133,59 @@ mod stream_impl {
             if !settings.draw_cursor() {
                 settings.set_cursor_shape(current_cursor_shape());
             }
-            let encode_started = Instant::now();
-            if let Err(err) = encode_bgra(
-                &mut session.scratch,
-                desc.Width,
-                desc.Height,
-                current,
-                &frame_tx,
-            ) {
-                settings.note(format!("capture backend: DXGI encode failed ({err})"));
-                break;
+
+            let mut encoded_partial = false;
+            if !full_needed {
+                if let Some((x, y, w, h)) = dirty {
+                    let changed = w as u64 * h as u64 * 100;
+                    let screen = desc.Width as u64 * desc.Height as u64;
+                    if changed <= screen * 60 {
+                        let encode_started = Instant::now();
+                        if let Err(err) = encode_region(
+                            &session.scratch,
+                            desc.Width,
+                            desc.Height,
+                            (x, y, w, h),
+                            current,
+                            &frame_tx,
+                            &mut session.crop_scratch,
+                        ) {
+                            settings.note(format!(
+                                "capture backend: DXGI region encode failed ({err})"
+                            ));
+                            break;
+                        }
+                        settings.set_timings(
+                            capture_ms,
+                            encode_started.elapsed().as_secs_f32() * 1000.0,
+                        );
+                        encoded_partial = true;
+                    }
+                }
             }
-            settings.set_timings(
-                capture_ms,
-                encode_started.elapsed().as_secs_f32() * 1000.0,
-            );
+
+            if !encoded_partial {
+                let encode_started = Instant::now();
+                if let Err(err) = encode_bgra(
+                    &mut session.scratch,
+                    desc.Width,
+                    desc.Height,
+                    current,
+                    &frame_tx,
+                ) {
+                    settings.note(format!("capture backend: DXGI encode failed ({err})"));
+                    break;
+                }
+                settings.set_timings(
+                    capture_ms,
+                    encode_started.elapsed().as_secs_f32() * 1000.0,
+                );
+                last_full = Some((desc.Width, desc.Height, target_width));
+                frames_since_full = 0;
+                last_full_at = Instant::now();
+            } else {
+                frames_since_full += 1;
+            }
             last = Instant::now();
         }
     }

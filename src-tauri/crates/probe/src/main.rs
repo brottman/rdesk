@@ -204,6 +204,7 @@ async fn run_viewer(
         max_width: 1600,
         name: "probe-viewer".to_string(),
         cursor: false,
+        partial: false,
     };
     let json = match serde_json::to_vec(&start) {
         Ok(json) => json,

@@ -35,6 +35,10 @@ pub enum ClientMsg {
         /// host then leaves it out of the captured frames.
         #[serde(default)]
         cursor: bool,
+        /// Newer viewers understand dirty-region frames: a small header with
+        /// the crop position followed by the JPEG.
+        #[serde(default)]
+        partial: bool,
     },
     Pointer {
         x: f32,
@@ -157,6 +161,10 @@ pub enum ServerMsg {
     Cursor {
         shape: String,
     },
+    /// Sent once after `Start` when the viewer understands dirty-region frames.
+    StreamMode {
+        partial: bool,
+    },
     Pong {
         t: u64,
     },
@@ -207,8 +215,49 @@ impl CaptureSettings {
 
 pub struct Frame {
     pub jpeg: Vec<u8>,
+    /// Encoded image size (full frame) or crop size (partial frame).
     pub width: u32,
     pub height: u32,
+    /// Crop origin and screen size. Full frames use 0,0 and the screen size.
+    pub x: u32,
+    pub y: u32,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub partial: bool,
+}
+
+/// Magic that starts the per-frame header in a partial-capable session.
+pub const FRAME_MAGIC: u32 = 0x5244_4631; // "RDF1"
+pub const FRAME_FLAG_PARTIAL: u8 = 1 << 0;
+/// `magic u32 | flags u8 | reserved u8 | x u16 | y u16 | w u16 | h u16 |
+/// screen_w u16 | screen_h u16`, all big-endian. A viewer that never asked for
+/// partial frames gets raw JPEG records without this header, so the format is
+/// self-describing and old peers keep working.
+pub const FRAME_HEADER_LEN: usize = 18;
+
+impl Frame {
+    /// Binary record payload: the optional header followed by the JPEG bytes.
+    pub fn payload(&self, with_header: bool) -> std::borrow::Cow<'_, [u8]> {
+        if !with_header {
+            return std::borrow::Cow::Borrowed(&self.jpeg);
+        }
+        let mut payload = Vec::with_capacity(FRAME_HEADER_LEN + self.jpeg.len());
+        payload.extend_from_slice(&FRAME_MAGIC.to_be_bytes());
+        payload.push(if self.partial { FRAME_FLAG_PARTIAL } else { 0 });
+        payload.push(0);
+        for value in [
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            self.screen_width,
+            self.screen_height,
+        ] {
+            payload.extend_from_slice(&(value.min(u16::MAX as u32) as u16).to_be_bytes());
+        }
+        payload.extend_from_slice(&self.jpeg);
+        std::borrow::Cow::Owned(payload)
+    }
 }
 
 #[cfg(test)]
@@ -320,5 +369,45 @@ mod tests {
         assert!(matches!(typed, ClientMsg::TypeText { text } if text == "hi"));
         let sas: ClientMsg = serde_json::from_str(r#"{"t":"send_sas"}"#).unwrap();
         assert!(matches!(sas, ClientMsg::SendSas));
+    }
+
+    #[test]
+    fn frame_header_is_self_describing() {
+        let frame = Frame {
+            jpeg: vec![0xFF, 0xD8, 0xFF],
+            width: 320,
+            height: 180,
+            x: 40,
+            y: 20,
+            screen_width: 1920,
+            screen_height: 1080,
+            partial: true,
+        };
+        let payload = frame.payload(true);
+        assert_eq!(payload.len(), FRAME_HEADER_LEN + frame.jpeg.len());
+        assert_eq!(&payload[..4], &FRAME_MAGIC.to_be_bytes());
+        assert_eq!(payload[4] & FRAME_FLAG_PARTIAL, FRAME_FLAG_PARTIAL);
+        assert_eq!(u16::from_be_bytes([payload[6], payload[7]]), 40);
+        assert_eq!(u16::from_be_bytes([payload[8], payload[9]]), 20);
+        assert_eq!(u16::from_be_bytes([payload[10], payload[11]]), 320);
+        assert_eq!(u16::from_be_bytes([payload[12], payload[13]]), 180);
+        assert_eq!(u16::from_be_bytes([payload[14], payload[15]]), 1920);
+        assert_eq!(u16::from_be_bytes([payload[16], payload[17]]), 1080);
+        assert_eq!(&payload[FRAME_HEADER_LEN..], &frame.jpeg[..]);
+    }
+
+    #[test]
+    fn sessions_without_partial_frames_keep_raw_jpeg() {
+        let frame = Frame {
+            jpeg: vec![0xFF, 0xD8],
+            width: 10,
+            height: 10,
+            x: 0,
+            y: 0,
+            screen_width: 10,
+            screen_height: 10,
+            partial: false,
+        };
+        assert_eq!(&frame.payload(false)[..], &frame.jpeg[..]);
     }
 }
