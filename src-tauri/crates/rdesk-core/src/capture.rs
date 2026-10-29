@@ -850,6 +850,24 @@ mod stream_impl {
                     }
                 };
                 settings.note("capture backend: DXGI");
+                // DXGI only delivers a frame when the desktop changes, and an
+                // idle VM can wait forever for the first one. Seed the viewer
+                // with one GDI frame so the session is visible immediately.
+                if let Ok((mut seed, shape)) =
+                    capture_gdi_frame(&monitor, settings.draw_cursor())
+                {
+                    if !settings.draw_cursor() {
+                        settings.set_cursor_shape(shape);
+                    }
+                    let current = settings.get();
+                    let _ = encode_bgra(
+                        &mut seed,
+                        monitor.width,
+                        monitor.height,
+                        current,
+                        &frame_tx,
+                    );
+                }
                 let _ = ready_tx.send(Ok(()));
                 dxgi_loop(session, settings, frame_tx, stop, video_tx);
                 alive_thread.store(false, Ordering::Relaxed);
