@@ -1155,6 +1155,7 @@ mod stream_impl {
         let mut video_announced = false;
         let mut last_video_setting = settings.video();
         let mut send_drop = false;
+        let mut video_needs_flush = false;
         while !stop.load(Ordering::Relaxed) {
             let current = settings.get();
             let want_video = settings.video() && !settings.draw_cursor();
@@ -1180,7 +1181,32 @@ mod stream_impl {
                     .AcquireNextFrame(50, &mut info, &mut resource)
             } {
                 Ok(()) => {}
-                Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
+                Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                    if let Some(encoder) = video_encoder.as_mut() {
+                        let mut pending = encoder.poll().unwrap_or_default();
+                        if pending.is_empty() && video_needs_flush {
+                            // Hardware encoders hold one frame. Feed a duplicate
+                            // of the last frame so an idle desktop still gets it.
+                            video_needs_flush = false;
+                            if let Ok(extra) = encoder.encode(&session.scratch, false) {
+                                pending.extend(extra);
+                            }
+                        }
+                        for item in pending {
+                            if !push_video_frame(
+                                &frame_tx,
+                                item,
+                                video_width,
+                                video_height,
+                                video_width,
+                                video_height,
+                            ) {
+                                send_drop = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Err(err) if err.code() == DXGI_ERROR_ACCESS_LOST => {
                     settings.note("capture backend: DXGI access lost (desktop switched)");
                     break;
@@ -1192,6 +1218,22 @@ mod stream_impl {
             }
 
             let Some(resource) = resource else {
+                if let Some(encoder) = video_encoder.as_mut() {
+                    if let Ok(pending) = encoder.poll() {
+                        for item in pending {
+                            if !push_video_frame(
+                                &frame_tx,
+                                item,
+                                video_width,
+                                video_height,
+                                video_width,
+                                video_height,
+                            ) {
+                                send_drop = true;
+                            }
+                        }
+                    }
+                }
                 let _ = unsafe { session.duplication.ReleaseFrame() };
                 continue;
             };
@@ -1277,18 +1319,23 @@ mod stream_impl {
             };
             if dirty.is_none() && !full_needed && last_full.is_some() {
                 if let Some(encoder) = video_encoder.as_mut() {
-                    if let Ok(pending) = encoder.poll() {
-                        for item in pending {
-                            if !push_video_frame(
-                                &frame_tx,
-                                item,
-                                video_width,
-                                video_height,
-                                desc.Width,
-                                desc.Height,
-                            ) {
-                                send_drop = true;
-                            }
+                    let mut pending = encoder.poll().unwrap_or_default();
+                    if pending.is_empty() && video_needs_flush {
+                        video_needs_flush = false;
+                        if let Ok(extra) = encoder.encode(&session.scratch, false) {
+                            pending.extend(extra);
+                        }
+                    }
+                    for item in pending {
+                        if !push_video_frame(
+                            &frame_tx,
+                            item,
+                            video_width,
+                            video_height,
+                            desc.Width,
+                            desc.Height,
+                        ) {
+                            send_drop = true;
                         }
                     }
                 }
@@ -1391,6 +1438,7 @@ mod stream_impl {
                 if let Some(encoder) = video_encoder.as_mut() {
                     match encoder.encode(&session.scratch, force) {
                         Ok(encoded) => {
+                            video_needs_flush = encoded.is_empty();
                             for item in encoded {
                                 if !push_video_frame(
                                     &frame_tx,
@@ -1416,6 +1464,7 @@ mod stream_impl {
                 }
                 if encoder_failed {
                     video_encoder = None;
+                    video_needs_flush = false;
                     send_video_mode(&video_tx, false, "", 0, 0);
                     send_drop = true;
                 }
