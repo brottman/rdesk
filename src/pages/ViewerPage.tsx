@@ -126,6 +126,7 @@ export function ViewerPage({
   const videoRequestedRef = useRef(true);
   const awaitingKeyframeRef = useRef(true);
   const lastVideoPtsRef = useRef(0);
+  const videoChainRef = useRef<Promise<void>>(Promise.resolve());
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pointerRafRef = useRef<number | null>(null);
   const pressedKeysRef = useRef(new Map<string, { key: string }>());
@@ -491,9 +492,10 @@ export function ViewerPage({
     [decodeNext],
   );
 
-  /** Decode one Annex B H.264 access unit from the host. */
-  const handleVideoFrame = useCallback(
+  /** Decode one Annex B H.264 access unit. The caller serializes these. */
+  const decodeVideoFrame = useCallback(
     async (blob: Blob) => {
+      if (!aliveRef.current || !videoModeRef.current) return;
       const decoder = videoDecoderRef.current;
       if (
         !decoder ||
@@ -531,6 +533,21 @@ export function ViewerPage({
       }
     },
     [enqueueFrame],
+  );
+
+  /**
+   * Feed H.264 access units to the decoder strictly in arrival order. Blob
+   * reads are asynchronous and can resolve out of order; decoding a P-frame
+   * before its keyframe produces exactly the short scrambled frames seen on
+   * the canvas.
+   */
+  const handleVideoFrame = useCallback(
+    (blob: Blob) => {
+      videoChainRef.current = videoChainRef.current
+        .then(() => decodeVideoFrame(blob))
+        .catch(() => undefined);
+    },
+    [decodeVideoFrame],
   );
 
   useEffect(() => {

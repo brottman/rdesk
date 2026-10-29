@@ -295,8 +295,10 @@ behavior.
    frame while decoding, so a slow UI drops work instead of growing latency.
 7. When the host sends `VideoMode { enabled: true }`, the webview creates a WebCodecs
    `VideoDecoder`, draws decoded `VideoFrame`s to the canvas, and requests a keyframe when
-   the backend frame channel drops an encoded frame. A decoder error sends `Start` with
-   `video: false`, and the host returns to JPEG crops.
+   the backend frame channel drops an encoded frame. Access units are decoded strictly in
+   arrival order; the asynchronous Blob reads are serialized so a large keyframe cannot be
+   fed after a later P-frame. A decoder error sends `Start` with `video: false`, and the
+   host returns to JPEG crops.
 7. On exit, the backend sends a close message, emits `viewer-closed` with its viewer id,
    cancels the session, and removes only that entry from the viewer registry. Other tabs
    keep their connections. Only one approval handshake may be in flight at a time because

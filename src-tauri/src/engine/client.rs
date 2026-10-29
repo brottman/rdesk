@@ -597,7 +597,7 @@ pub async fn run(
 
     let (mut ws_sink, mut ws_stream) = ws.split();
     let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<WsOut>();
-    let (frame_tx, mut frame_rx) = mpsc::channel::<Vec<u8>>(1);
+    let (frame_tx, mut frame_rx) = mpsc::channel::<Vec<u8>>(8);
     let (fail_tx, mut fail_rx) = mpsc::unbounded_channel::<String>();
 
     // `read_record` is not cancellation safe. Keeping it in the select loop
