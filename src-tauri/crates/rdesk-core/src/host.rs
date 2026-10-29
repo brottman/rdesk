@@ -469,6 +469,15 @@ pub async fn session(
     let writer_task = tokio::spawn(async move {
         let mut ctrl_rx = ctrl_rx;
         let mut frame_rx = frame_rx;
+        // Diagnostic capture: drop a marker file and the next session writes
+        // the exact H.264 payloads it sends, with their frame headers.
+        let mut dump = if std::path::Path::new(r"C:\ProgramData\rDesk\h264-dump.enable").exists()
+        {
+            std::fs::File::create(r"C:\ProgramData\rDesk\h264-dump.bin").ok()
+        } else {
+            None
+        };
+        let mut dump_bytes = 0usize;
         loop {
             tokio::select! {
                 biased;
@@ -479,11 +488,21 @@ pub async fn session(
                     }
                 }
                 Some(frame) = frame_rx.recv() => {
-                    let (kind, payload) = if frame.video {
+                    let is_video = frame.video;
+                    let (kind, payload) = if is_video {
                         (KIND_VIDEO, std::borrow::Cow::Owned(frame.video_payload()))
                     } else {
                         (KIND_FRAME, frame.payload(writer_partial))
                     };
+                    if is_video && dump_bytes < 512 * 1024 * 1024 {
+                        if let Some(file) = dump.as_mut() {
+                            use std::io::Write;
+                            let bytes = payload.as_ref();
+                            let _ = file.write_all(&(bytes.len() as u32).to_le_bytes());
+                            let _ = file.write_all(bytes);
+                            dump_bytes += bytes.len() + 4;
+                        }
+                    }
                     if crypto::write_record(&mut writer, &writer_crypto, kind, payload.as_ref()).await.is_err() {
                         break;
                     }
@@ -599,13 +618,14 @@ pub async fn session(
                     events.log(format!(
                         "capture {capture_ms:.1} ms, encode {encode_ms:.1} ms, {frames} fps, \
                          video {} frames/{} keys/{} idr, max {} B, {} nals, {} slices, \
-                         drops {}, held {}",
+                         pts back {}, drops {}, held {}",
                         video.frames,
                         video.keyframes,
                         video.idrs,
                         video.max_bytes,
                         video.max_nals,
                         video.max_slices,
+                        video.pts_regressions,
                         video.drops,
                         video.discards
                     ));

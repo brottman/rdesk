@@ -131,7 +131,9 @@ export function ViewerPage({
   const videoRequestedRef = useRef(true);
   const awaitingKeyframeRef = useRef(true);
   const lastVideoPtsRef = useRef(0);
+  const lastRawPtsRef = useRef(0);
   const videoChainRef = useRef<Promise<void>>(Promise.resolve());
+  const videoStatsRef = useRef({ rx: 0, dec: 0, out: 0, skip: 0, back: 0 });
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pointerRafRef = useRef<number | null>(null);
   const pressedKeysRef = useRef(new Map<string, { key: string }>());
@@ -326,6 +328,7 @@ export function ViewerPage({
       try {
         const decoder = new VideoDecoder({
           output: (frame) => {
+            videoStatsRef.current.out += 1;
             const canvas = canvasRef.current;
             if (canvas && aliveRef.current) {
               if (canvas.width !== frame.displayWidth) {
@@ -364,6 +367,7 @@ export function ViewerPage({
         videoModeRef.current = true;
         awaitingKeyframeRef.current = true;
         lastVideoPtsRef.current = 0;
+        lastRawPtsRef.current = 0;
         reportVideoIssue(`H.264 decoder started (${videoAccelerationRef.current})`, true);
         setVideoCodec(codec);
       } catch (error) {
@@ -581,7 +585,12 @@ export function ViewerPage({
       }
       const keyframe = (header.getUint8(4) & 1) !== 0;
       const ptsMs = header.getUint32(6, false);
+      if (ptsMs < lastRawPtsRef.current) {
+        videoStatsRef.current.back += 1;
+      }
+      lastRawPtsRef.current = ptsMs;
       if (awaitingKeyframeRef.current && !keyframe) {
+        videoStatsRef.current.skip += 1;
         reportVideoIssue(`H.264 delta arrived before the keyframe (pts ${ptsMs} ms)`);
         return;
       }
@@ -589,6 +598,7 @@ export function ViewerPage({
       const data = await blob.slice(VIDEO_HEADER_LEN).arrayBuffer();
       const timestamp = Math.max(ptsMs * 1000, lastVideoPtsRef.current + 1);
       lastVideoPtsRef.current = timestamp;
+      videoStatsRef.current.dec += 1;
       try {
         decoder.decode(
           new EncodedVideoChunk({
@@ -646,6 +656,7 @@ export function ViewerPage({
           return;
         }
         if (videoModeRef.current) {
+          videoStatsRef.current.rx += 1;
           void handleVideoFrame(event.data);
         } else {
           enqueueFrame(event.data);
@@ -790,6 +801,23 @@ export function ViewerPage({
     awaitingKeyframeRef.current = true;
     sendJson({ t: "request_keyframe" });
   }, [active, sendJson]);
+
+  // Periodic H.264 pipeline counters: received chunks at the webview, chunks
+  // actually fed to the decoder, decoded output frames, held deltas, and
+  // backward presentation timestamps. A gap between rx/dec/out means frames
+  // are being lost somewhere in transit.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!videoModeRef.current) return;
+      const stats = videoStatsRef.current;
+      reportVideoIssue(
+        `h264 rx ${stats.rx}, dec ${stats.dec}, out ${stats.out}, held ${stats.skip}, ` +
+          `pts back ${stats.back}, last pts ${lastRawPtsRef.current} ms`,
+        true,
+      );
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [reportVideoIssue]);
 
   useEffect(() => {
     if (!ended) return;

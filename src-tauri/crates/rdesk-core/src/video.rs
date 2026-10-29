@@ -69,6 +69,10 @@ struct EncoderInner {
     /// sample shows which framing it uses; AVCC samples need converting on
     /// every frame, not just the first.
     annex_b: Option<bool>,
+    /// Last presentation timestamp and how often the encoder emitted samples
+    /// out of presentation order (a sign that it is using B-frames).
+    last_pts: i64,
+    pts_regressions: u64,
     frames: Vec<EncodedFrame>,
     closed: bool,
 }
@@ -185,6 +189,10 @@ impl EncoderInner {
         let (nals, idr, slices) = nal_summary(&data);
         let keyframe = clean || idr;
         let time = unsafe { sample.GetSampleTime() }.unwrap_or(0);
+        if time < self.last_pts {
+            self.pts_regressions = self.pts_regressions.saturating_add(1);
+        }
+        self.last_pts = time;
         Ok(Some(EncodedFrame {
             data,
             keyframe,
@@ -324,7 +332,8 @@ impl H264Encoder {
             }
         }
 
-        configure_types(&transform, config)?;
+        let (profile, level) = configure_types(&transform, config)?;
+        let backend = format!("{backend} (profile {profile}, level {level})");
         unsafe {
             transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
@@ -342,6 +351,8 @@ impl H264Encoder {
             events: None,
             output_buffer_size,
             annex_b: None,
+            last_pts: 0,
+            pts_regressions: 0,
             frames: Vec::new(),
             closed: false,
         }));
@@ -390,6 +401,14 @@ impl H264Encoder {
 
     pub fn backend_name(&self) -> &str {
         &self.backend
+    }
+
+    /// How often the encoder returned samples in non-presentation order.
+    pub fn pts_regressions(&self) -> u64 {
+        self.inner
+            .lock()
+            .map(|inner| inner.pts_regressions)
+            .unwrap_or(0)
     }
 
     pub fn is_hardware(&self) -> bool {
@@ -589,7 +608,7 @@ fn activate_name(activate: &IMFActivate) -> String {
     "Hardware H.264 encoder".to_string()
 }
 
-fn configure_types(transform: &IMFTransform, config: &H264Config) -> Result<(), String> {
+fn configure_types(transform: &IMFTransform, config: &H264Config) -> Result<(u32, u32), String> {
     let width = config.width;
     let height = config.height;
     let fps = config.fps.max(1);
@@ -693,7 +712,16 @@ fn configure_types(transform: &IMFTransform, config: &H264Config) -> Result<(), 
 
     unsafe { transform.SetInputType(0, &input, 0) }
         .map_err(|err| format!("Could not set the encoder input type: {err}"))?;
-    Ok(())
+    let current = unsafe { transform.GetOutputCurrentType(0) }.ok();
+    let profile = current
+        .as_ref()
+        .and_then(|kind| unsafe { kind.GetUINT32(&MF_MT_MPEG2_PROFILE) }.ok())
+        .unwrap_or(0);
+    let level = current
+        .as_ref()
+        .and_then(|kind| unsafe { kind.GetUINT32(&MF_MT_MPEG2_LEVEL) }.ok())
+        .unwrap_or(0);
+    Ok((profile, level))
 }
 
 fn bgra_to_nv12(bgra: &[u8], width: usize, height: usize, output: &mut [u8]) {
