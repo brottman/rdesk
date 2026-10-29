@@ -56,6 +56,9 @@ const MOUSE_BUTTONS: Record<number, string> = {
 /** Dirty-region frames start with this fixed-size header. */
 const FRAME_MAGIC = 0x52444631;
 const FRAME_HEADER_LEN = 18;
+/** Hardware H.264 frames start with this header. */
+const VIDEO_MAGIC = 0x52445631;
+const VIDEO_HEADER_LEN = 16;
 /** Bound the crop backlog so a slow decoder can never grow latency forever. */
 const MAX_PENDING_FRAMES = 24;
 
@@ -100,6 +103,7 @@ export function ViewerPage({
   const [rememberLogin, setRememberLogin] = useState(true);
   const [sasFirst, setSasFirst] = useState(false);
   const [loginStatus, setLoginStatus] = useState<string | null>(null);
+  const [videoCodec, setVideoCodec] = useState("");
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -113,12 +117,19 @@ export function ViewerPage({
   const pendingFramesRef = useRef<Blob[]>([]);
   const partialModeRef = useRef(false);
   const decodingRef = useRef(false);
+  const videoDecoderRef = useRef<VideoDecoder | null>(null);
+  const videoModeRef = useRef(false);
+  const videoRequestedRef = useRef(true);
+  const awaitingKeyframeRef = useRef(true);
+  const lastVideoPtsRef = useRef(0);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pointerRafRef = useRef<number | null>(null);
   const pressedKeysRef = useRef(new Map<string, { key: string }>());
   const pressedButtonsRef = useRef(new Set<string>());
   const inputAllowedRef = useRef(false);
   const autoPresetRef = useRef<PresetId>(presetId(session.preset));
+  const qualityRef = useRef<QualityChoice>("auto");
+  qualityRef.current = quality;
   // Highest rung Adaptive may climb back to after it has had to step down for
   // host-side speed. Prevents a step-up/step-down oscillation every 15 s.
   const autoCeilingRef = useRef(PRESET_ORDER.length - 1);
@@ -150,9 +161,8 @@ export function ViewerPage({
     }
   }, []);
 
-  /** Ask the host to re-tune the encoder for one of the fixed presets. */
-  const applyPreset = useCallback(
-    (next: PresetId) => {
+  const sendPresetStart = useCallback(
+    (next: PresetId, video: boolean) => {
       const preset = PRESETS[next];
       sendJson({
         t: "start",
@@ -162,9 +172,18 @@ export function ViewerPage({
         name: "",
         cursor: true,
         partial: true,
+        video,
       });
     },
     [sendJson],
+  );
+
+  /** Ask the host to re-tune the encoder for one of the fixed presets. */
+  const applyPreset = useCallback(
+    (next: PresetId) => {
+      sendPresetStart(next, videoRequestedRef.current);
+    },
+    [sendPresetStart],
   );
 
   // Tells the host how much room the remote screen actually has, so it can
@@ -245,6 +264,79 @@ export function ViewerPage({
     canvas.style.width = `${Math.max(1, Math.round(width * scale))}px`;
     canvas.style.height = `${Math.max(1, Math.round(height * scale))}px`;
   }, []);
+
+  const stopVideoDecoder = useCallback(() => {
+    const decoder = videoDecoderRef.current;
+    videoDecoderRef.current = null;
+    videoModeRef.current = false;
+    awaitingKeyframeRef.current = true;
+    if (decoder && decoder.state !== "closed") {
+      try {
+        decoder.close();
+      } catch {
+        // The decoder is already torn down.
+      }
+    }
+  }, []);
+
+  /** The decoder cannot continue; ask the host for JPEG crops again. */
+  const sendJpegFallback = useCallback(() => {
+    videoRequestedRef.current = false;
+    stopVideoDecoder();
+    setVideoCodec("");
+    const next =
+      qualityRef.current === "auto" ? autoPresetRef.current : qualityRef.current;
+    sendPresetStart(next, false);
+  }, [sendPresetStart, stopVideoDecoder]);
+
+  const startVideoDecoder = useCallback(
+    (codec: string) => {
+      stopVideoDecoder();
+      if (typeof VideoDecoder === "undefined") {
+        sendJpegFallback();
+        return;
+      }
+      try {
+        const decoder = new VideoDecoder({
+          output: (frame) => {
+            const canvas = canvasRef.current;
+            if (canvas && aliveRef.current) {
+              if (canvas.width !== frame.displayWidth) {
+                canvas.width = frame.displayWidth;
+              }
+              if (canvas.height !== frame.displayHeight) {
+                canvas.height = frame.displayHeight;
+              }
+              const context = canvas.getContext("2d", { alpha: false });
+              context?.drawImage(frame, 0, 0);
+              if (!frameReadyRef.current) {
+                frameReadyRef.current = true;
+                setFrameReady(true);
+              }
+              fitCanvas();
+            }
+            frame.close();
+          },
+          error: () => {
+            sendJpegFallback();
+          },
+        });
+        decoder.configure({
+          codec,
+          optimizeForLatency: true,
+          hardwareAcceleration: "prefer-hardware",
+        });
+        videoDecoderRef.current = decoder;
+        videoModeRef.current = true;
+        awaitingKeyframeRef.current = true;
+        lastVideoPtsRef.current = 0;
+        setVideoCodec(codec);
+      } catch {
+        sendJpegFallback();
+      }
+    },
+    [fitCanvas, sendJpegFallback, stopVideoDecoder],
+  );
 
   const drawFullFrame = useCallback((bitmap: ImageBitmap) => {
     const canvas = canvasRef.current;
@@ -394,6 +486,48 @@ export function ViewerPage({
     [decodeNext],
   );
 
+  /** Decode one Annex B H.264 access unit from the host. */
+  const handleVideoFrame = useCallback(
+    async (blob: Blob) => {
+      const decoder = videoDecoderRef.current;
+      if (
+        !decoder ||
+        decoder.state !== "configured" ||
+        blob.size < VIDEO_HEADER_LEN ||
+        typeof EncodedVideoChunk === "undefined"
+      ) {
+        return;
+      }
+      const header = new DataView(
+        await blob.slice(0, VIDEO_HEADER_LEN).arrayBuffer(),
+      );
+      if (header.getUint32(0, false) !== VIDEO_MAGIC) {
+        // A JPEG frame raced the mode switch; the JPEG queue handles it.
+        enqueueFrame(blob);
+        return;
+      }
+      const keyframe = (header.getUint8(4) & 1) !== 0;
+      const ptsMs = header.getUint32(6, false);
+      if (awaitingKeyframeRef.current && !keyframe) return;
+      if (keyframe) awaitingKeyframeRef.current = false;
+      const data = await blob.slice(VIDEO_HEADER_LEN).arrayBuffer();
+      const timestamp = Math.max(ptsMs * 1000, lastVideoPtsRef.current + 1);
+      lastVideoPtsRef.current = timestamp;
+      try {
+        decoder.decode(
+          new EncodedVideoChunk({
+            type: keyframe ? "key" : "delta",
+            timestamp,
+            data,
+          }),
+        );
+      } catch {
+        // The decoder's error callback asks the host for JPEG again.
+      }
+    },
+    [enqueueFrame],
+  );
+
   useEffect(() => {
     aliveRef.current = true;
     const ws = new WebSocket(session.wsUrl);
@@ -410,7 +544,11 @@ export function ViewerPage({
       if (event.data instanceof Blob) {
         // Background tabs stay connected and only skip JPEG decoding.
         if (!activeRef.current) return;
-        enqueueFrame(event.data);
+        if (videoModeRef.current) {
+          void handleVideoFrame(event.data);
+        } else {
+          enqueueFrame(event.data);
+        }
         return;
       }
       if (typeof event.data !== "string") return;
@@ -423,6 +561,7 @@ export function ViewerPage({
           inputEnabled?: boolean;
           enabled?: boolean;
           partial?: boolean;
+          codec?: string;
           fitDisplay?: boolean;
           secureLogin?: boolean;
           sas?: boolean;
@@ -469,6 +608,17 @@ export function ViewerPage({
             break;
           case "stream_mode":
             partialModeRef.current = !!message.partial;
+            break;
+          case "video_mode":
+            if (message.enabled) {
+              videoRequestedRef.current = true;
+              pendingFramesRef.current = [];
+              startVideoDecoder(message.codec || "avc1.42E028");
+            } else {
+              videoRequestedRef.current = false;
+              stopVideoDecoder();
+              setVideoCodec("");
+            }
             break;
           case "cursor":
             setCursorShape(message.shape || "default");
@@ -519,13 +669,16 @@ export function ViewerPage({
       ws.close();
       wsRef.current = null;
     };
-  }, [enqueueFrame, releaseRemoteInput, session.wsUrl]);
+  }, [enqueueFrame, handleVideoFrame, releaseRemoteInput, session.wsUrl, startVideoDecoder, stopVideoDecoder]);
 
   useEffect(() => {
     if (!ended) return;
+    stopVideoDecoder();
     releaseRemoteInput();
     wsRef.current?.close();
-  }, [ended, releaseRemoteInput]);
+  }, [ended, releaseRemoteInput, stopVideoDecoder]);
+
+  useEffect(() => () => stopVideoDecoder(), [stopVideoDecoder]);
 
   // The Windows sign-in fields are filled from the DPAPI store for this host
   // only when the panel opens, so the plaintext password is not kept in the
@@ -1166,6 +1319,12 @@ export function ViewerPage({
           <span>
             {quality === "auto" ? `Adaptive · ${qualityMeta.label}` : qualityMeta.label} stream
           </span>
+          {videoCodec && (
+            <>
+              <span className="dot-sep">·</span>
+              <span title="Hardware H.264 decode">H.264</span>
+            </>
+          )}
           <span className="dot-sep">·</span>
           <span
             title={`Host capture ${Math.round(stats.captureMs)} ms · encode ${Math.round(stats.encodeMs)} ms`}

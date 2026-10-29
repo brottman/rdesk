@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk"
-version = "0.1.44"
+version = "0.1.45"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-agent"
-version = "0.1.44"
+version = "0.1.45"
 dependencies = [
  "rdesk-core",
  "serde",
@@ -2802,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-core"
-version = "0.1.44"
+version = "0.1.45"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2824,13 +2824,14 @@ dependencies = [
  "tokio-util",
  "windows",
  "windows-capture",
+ "windows-core",
  "windows-sys 0.61.2",
  "x25519-dalek",
 ]
 
 [[package]]
 name = "rdesk-probe"
-version = "0.1.44"
+version = "0.1.45"
 dependencies = [
  "rdesk-core",
  "serde_json",
@@ -2840,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-service"
-version = "0.1.44"
+version = "0.1.45"
 dependencies = [
  "base64 0.22.1",
  "rdesk-core",

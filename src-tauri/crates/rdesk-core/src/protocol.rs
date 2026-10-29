@@ -39,6 +39,9 @@ pub enum ClientMsg {
         /// the crop position followed by the JPEG.
         #[serde(default)]
         partial: bool,
+        /// The viewer can decode hardware H.264 video frames.
+        #[serde(default)]
+        video: bool,
     },
     Pointer {
         x: f32,
@@ -104,6 +107,8 @@ pub enum ClientMsg {
     },
     /// Brings up the Windows secure attention sequence (Ctrl+Alt+Del).
     SendSas,
+    /// The viewer dropped a video frame; ask the host for a fresh keyframe.
+    RequestKeyframe,
     Bye,
     /// Commands added by newer viewers are ignored by older hosts instead of
     /// ending the session. Serde requires this to be the last variant.
@@ -164,6 +169,17 @@ pub enum ServerMsg {
     /// Sent once after `Start` when the viewer understands dirty-region frames.
     StreamMode {
         partial: bool,
+    },
+    /// Sent when the host starts or stops a hardware H.264 stream. The codec
+    /// string is for WebCodecs (`avc1.…`).
+    VideoMode {
+        enabled: bool,
+        #[serde(default)]
+        codec: String,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
     },
     Pong {
         t: u64,
@@ -231,6 +247,10 @@ pub struct Frame {
     pub screen_width: u32,
     pub screen_height: u32,
     pub partial: bool,
+    /// True when `jpeg` holds an Annex B H.264 access unit instead.
+    pub video: bool,
+    pub keyframe: bool,
+    pub pts_ms: u64,
 }
 
 pub struct FrameRegion {
@@ -251,7 +271,36 @@ pub const FRAME_FLAG_MULTI: u8 = 1 << 1;
 /// self-describing and old peers keep working.
 pub const FRAME_HEADER_LEN: usize = 18;
 
+/// Magic for a hardware H.264 access unit.
+pub const VIDEO_MAGIC: u32 = 0x5244_5631; // "RDV1"
+pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 0;
+/// `magic u32 | flags u8 | reserved u8 | pts_ms u32 | width u16 | height u16 |
+/// reserved u16`, followed by Annex B data.
+pub const VIDEO_HEADER_LEN: usize = 16;
+
 impl Frame {
+    /// Binary record payload for a hardware H.264 access unit.
+    pub fn video_payload(&self) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(VIDEO_HEADER_LEN + self.jpeg.len());
+        payload.extend_from_slice(&VIDEO_MAGIC.to_be_bytes());
+        payload.push(if self.keyframe {
+            VIDEO_FLAG_KEYFRAME
+        } else {
+            0
+        });
+        payload.push(0);
+        payload.extend_from_slice(&(self.pts_ms.min(u32::MAX as u64) as u32).to_be_bytes());
+        payload.extend_from_slice(
+            &(self.width.min(u16::MAX as u32) as u16).to_be_bytes(),
+        );
+        payload.extend_from_slice(
+            &(self.height.min(u16::MAX as u32) as u16).to_be_bytes(),
+        );
+        payload.extend_from_slice(&0u16.to_be_bytes());
+        payload.extend_from_slice(&self.jpeg);
+        payload
+    }
+
     /// Binary record payload: the optional header followed by the JPEG bytes.
     pub fn payload(&self, with_header: bool) -> std::borrow::Cow<'_, [u8]> {
         if !with_header {
@@ -427,6 +476,9 @@ mod tests {
             screen_width: 1920,
             screen_height: 1080,
             partial: true,
+            video: false,
+            keyframe: false,
+            pts_ms: 0,
         };
         let payload = frame.payload(true);
         assert_eq!(payload.len(), FRAME_HEADER_LEN + frame.jpeg.len());
@@ -453,6 +505,9 @@ mod tests {
             screen_width: 10,
             screen_height: 10,
             partial: false,
+            video: false,
+            keyframe: false,
+            pts_ms: 0,
         };
         assert_eq!(&frame.payload(false)[..], &frame.jpeg[..]);
     }
@@ -475,6 +530,9 @@ mod tests {
             screen_width: 1920,
             screen_height: 1080,
             partial: true,
+            video: false,
+            keyframe: false,
+            pts_ms: 0,
         };
         let payload = frame.payload(true);
         assert_eq!(&payload[..4], &FRAME_MAGIC.to_be_bytes());
@@ -490,5 +548,33 @@ mod tests {
             2
         );
         assert_eq!(&payload[32..], &[0xAA, 0xBB]);
+    }
+
+    #[test]
+    fn video_frame_header_carries_keyframe_and_pts() {
+        let frame = Frame {
+            jpeg: vec![0x00, 0x00, 0x00, 0x01, 0x65],
+            regions: Vec::new(),
+            width: 1280,
+            height: 720,
+            x: 0,
+            y: 0,
+            screen_width: 1920,
+            screen_height: 1080,
+            partial: false,
+            video: true,
+            keyframe: true,
+            pts_ms: 1234,
+        };
+        let payload = frame.video_payload();
+        assert_eq!(&payload[..4], &VIDEO_MAGIC.to_be_bytes());
+        assert_eq!(payload[4] & VIDEO_FLAG_KEYFRAME, VIDEO_FLAG_KEYFRAME);
+        assert_eq!(
+            u32::from_be_bytes([payload[6], payload[7], payload[8], payload[9]]),
+            1234
+        );
+        assert_eq!(u16::from_be_bytes([payload[10], payload[11]]), 1280);
+        assert_eq!(u16::from_be_bytes([payload[12], payload[13]]), 720);
+        assert_eq!(&payload[VIDEO_HEADER_LEN..], &frame.jpeg[..]);
     }
 }

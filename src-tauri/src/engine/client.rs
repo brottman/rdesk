@@ -17,7 +17,7 @@ use tokio_tungstenite::accept_hdr_async;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::DEFAULT_HOST_PORT;
-use crate::engine::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON};
+use crate::engine::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON, KIND_VIDEO};
 use crate::engine::protocol::{CaptureSettings, ClientMsg, ServerMsg};
 use crate::engine::relay::{self, RelayConfig};
 use crate::engine::BoxedIo;
@@ -647,6 +647,7 @@ pub async fn run(
         name: util::sanitize_label(&local_hostname, 64),
         cursor: true,
         partial: true,
+        video: true,
     };
     send_client_message(&mut write, &channel, &start).await?;
 
@@ -735,6 +736,18 @@ pub async fn run(
                     Some(Ok((KIND_FRAME, jpeg))) => {
                         let _ = frame_tx.try_send(jpeg);
                     }
+                    Some(Ok((KIND_VIDEO, video))) => {
+                        if frame_tx.try_send(video).is_err() {
+                            // Dropping an encoded frame breaks the H.264
+                            // reference chain; ask the host for an IDR.
+                            let _ = send_client_message(
+                                &mut write,
+                                &channel,
+                                &ClientMsg::RequestKeyframe,
+                            )
+                            .await;
+                        }
+                    }
                     Some(Ok((KIND_JSON, data))) => {
                         match serde_json::from_slice::<ServerMsg>(&data) {
                             Ok(ServerMsg::Stats { fps, kbps, width, height, input_enabled, capture_ms, encode_ms }) => {
@@ -765,6 +778,15 @@ pub async fn run(
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "stream_mode",
                                     "partial": partial,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::VideoMode { enabled, codec, width, height }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "video_mode",
+                                    "enabled": enabled,
+                                    "codec": codec,
+                                    "width": width,
+                                    "height": height,
                                 }).to_string()));
                             }
                             Ok(ServerMsg::Cursor { shape }) => {
@@ -866,6 +888,7 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::InputState { .. } => "input state",
         ServerMsg::CursorMode { .. } => "cursor mode",
         ServerMsg::StreamMode { .. } => "stream mode",
+        ServerMsg::VideoMode { .. } => "video mode",
         ServerMsg::Cursor { .. } => "cursor",
         ServerMsg::Pong { .. } => "pong",
         ServerMsg::AccessDecision { .. } => "access decision",

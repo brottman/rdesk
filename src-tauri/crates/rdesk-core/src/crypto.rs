@@ -18,6 +18,7 @@ pub const MODE_PASSWORD: u8 = 0;
 pub const MODE_APPROVAL: u8 = 1;
 pub const KIND_JSON: u8 = 1;
 pub const KIND_FRAME: u8 = 2;
+pub const KIND_VIDEO: u8 = 3;
 pub const MAX_RECORD: usize = 32 * 1024 * 1024;
 const PBKDF2_ROUNDS: u32 = 120_000;
 // Frozen pre-rename wire constants. They are part of the protocol, not

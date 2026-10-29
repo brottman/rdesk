@@ -14,7 +14,7 @@ use tokio::time::{interval_at, timeout, Instant as TokioInstant, MissedTickBehav
 use tokio_util::sync::CancellationToken;
 
 use crate::capture::{self, Monitor};
-use crate::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON};
+use crate::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON, KIND_VIDEO};
 use crate::display;
 use crate::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
 use crate::input::{InputState, InputWorker};
@@ -296,11 +296,13 @@ pub async fn session(
             name,
             cursor,
             partial,
+            video,
         }))) => (
             CaptureSettings::clamped(fps, quality, max_width),
             name,
             cursor,
             partial,
+            video,
         ),
         Ok(Some(ViewerInput::Message(_))) => {
             return Err("Viewer sent an unexpected first message".to_string())
@@ -344,6 +346,7 @@ pub async fn session(
     let live = Arc::new(capture::LiveSettings::new(settings));
     live.set_draw_cursor(!overlay_cursor || !cfg.allow_input.load(Ordering::Relaxed));
     live.set_partial(start.3);
+    live.set_video(start.4);
     let (frame_tx, frame_rx) = mpsc::channel::<Frame>(1);
     let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<ServerMsg>();
     if start.2 {
@@ -356,6 +359,18 @@ pub async fn session(
     // older viewer would fail to parse it and drop the session.
     if start.3 {
         let _ = ctrl_tx.send(ServerMsg::StreamMode { partial: true });
+    } else if start.4 {
+        // A newer viewer that asked for H.264 still understands this message.
+        let _ = ctrl_tx.send(ServerMsg::StreamMode { partial: false });
+    }
+    if start.4 && !cfg.desktop_following {
+        // The portable Windows Graphics Capture host has no H.264 path yet.
+        let _ = ctrl_tx.send(ServerMsg::VideoMode {
+            enabled: false,
+            codec: String::new(),
+            width: 0,
+            height: 0,
+        });
     }
     let (capture_error_tx, mut capture_error_rx) = mpsc::unbounded_channel::<String>();
     let frames_sent = Arc::new(AtomicU64::new(0));
@@ -364,7 +379,11 @@ pub async fn session(
     let frame_height = Arc::new(AtomicU32::new(0));
 
     let mut capture_session = match if cfg.desktop_following {
-        capture::CaptureSession::start_desktop(&cfg.monitor, live.clone())
+        capture::CaptureSession::start_desktop(
+            &cfg.monitor,
+            live.clone(),
+            Some(ctrl_tx.clone()),
+        )
     } else {
         capture::CaptureSession::start(&cfg.monitor, live.clone())
     } {
@@ -447,8 +466,12 @@ pub async fn session(
                     }
                 }
                 Some(frame) = frame_rx.recv() => {
-                    let payload = frame.payload(writer_partial);
-                    if crypto::write_record(&mut writer, &writer_crypto, KIND_FRAME, payload.as_ref()).await.is_err() {
+                    let (kind, payload) = if frame.video {
+                        (KIND_VIDEO, std::borrow::Cow::Owned(frame.video_payload()))
+                    } else {
+                        (KIND_FRAME, frame.payload(writer_partial))
+                    };
+                    if crypto::write_record(&mut writer, &writer_crypto, kind, payload.as_ref()).await.is_err() {
                         break;
                     }
                     writer_frames.fetch_add(1, Ordering::Relaxed);
@@ -614,9 +637,13 @@ pub async fn session(
                             let _ = ctrl_tx.send(ServerMsg::Info { message });
                         }
                     }
+                    Some(ViewerInput::Message(ClientMsg::RequestKeyframe)) => {
+                        live.request_keyframe();
+                    }
                     Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
-                    Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name, .. })) => {
+                    Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name, video, .. })) => {
                         live.set(CaptureSettings::clamped(fps, quality, max_width));
+                        live.set_video(video);
                         live.set_draw_cursor(!overlay_cursor || !last_allowed);
                         if !name.trim().is_empty() {
                             events.status(HostStatusUpdate::Peer {

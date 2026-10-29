@@ -111,6 +111,10 @@ pub struct LiveSettings {
     draw_cursor: AtomicBool,
     /// Both ends understand dirty-region frames.
     partial: AtomicBool,
+    /// The viewer can decode hardware H.264 frames.
+    video: AtomicBool,
+    /// Set by the viewer when it drops a video frame.
+    force_keyframe: AtomicBool,
     cursor_shape: Mutex<&'static str>,
     capture_ms: AtomicU32,
     encode_ms: AtomicU32,
@@ -125,6 +129,8 @@ impl LiveSettings {
             max_width: AtomicU16::new(settings.max_width),
             draw_cursor: AtomicBool::new(true),
             partial: AtomicBool::new(false),
+            video: AtomicBool::new(false),
+            force_keyframe: AtomicBool::new(false),
             cursor_shape: Mutex::new("default"),
             capture_ms: AtomicU32::new(0),
             encode_ms: AtomicU32::new(0),
@@ -160,6 +166,22 @@ impl LiveSettings {
 
     pub fn partial(&self) -> bool {
         self.partial.load(Ordering::Relaxed)
+    }
+
+    pub fn set_video(&self, video: bool) {
+        self.video.store(video, Ordering::Relaxed);
+    }
+
+    pub fn video(&self) -> bool {
+        self.video.load(Ordering::Relaxed)
+    }
+
+    pub fn request_keyframe(&self) {
+        self.force_keyframe.store(true, Ordering::Relaxed);
+    }
+
+    pub fn take_keyframe(&self) -> bool {
+        self.force_keyframe.swap(false, Ordering::Relaxed)
     }
 
     pub fn set_cursor_shape(&self, shape: &'static str) {
@@ -251,8 +273,47 @@ mod stream_impl {
     };
 
     use crate::desktop;
+    use crate::video::{EncodedFrame, H264Config, H264Encoder};
 
     type CaptureError = Box<dyn Error + Send + Sync>;
+    type VideoTx = Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerMsg>>;
+
+    fn send_video_mode(video_tx: &VideoTx, enabled: bool, codec: &str, width: u32, height: u32) {
+        if let Some(tx) = video_tx {
+            let _ = tx.send(crate::protocol::ServerMsg::VideoMode {
+                enabled,
+                codec: codec.to_string(),
+                width,
+                height,
+            });
+        }
+    }
+
+    fn push_video_frame(
+        frame_tx: &SyncSender<crate::protocol::Frame>,
+        item: EncodedFrame,
+        width: u32,
+        height: u32,
+        screen_width: u32,
+        screen_height: u32,
+    ) -> bool {
+        frame_tx
+            .try_send(crate::protocol::Frame {
+                jpeg: item.data,
+                regions: Vec::new(),
+                width,
+                height,
+                x: 0,
+                y: 0,
+                screen_width,
+                screen_height,
+                partial: false,
+                video: true,
+                keyframe: item.keyframe,
+                pts_ms: item.pts_ms,
+            })
+            .is_ok()
+    }
 
     pub struct CaptureSession {
         backend: Backend,
@@ -316,12 +377,19 @@ mod stream_impl {
         pub fn start_desktop(
             monitor: &Monitor,
             settings: Arc<LiveSettings>,
+            video_tx: VideoTx,
         ) -> Result<Self, String> {
             let (frame_tx, frame_rx) = sync_channel(1);
             let error = Arc::new(Mutex::new(None));
             let stop = Arc::new(AtomicBool::new(false));
-            let thread =
-                start_desktop_hybrid(monitor, settings, frame_tx, error.clone(), stop.clone())?;
+            let thread = start_desktop_hybrid(
+                monitor,
+                settings,
+                frame_tx,
+                error.clone(),
+                stop.clone(),
+                video_tx,
+            )?;
             Ok(Self {
                 backend: Backend::Desktop(GdiCapture {
                     stop,
@@ -523,6 +591,9 @@ mod stream_impl {
                 screen_width: width,
                 screen_height: height,
                 partial: false,
+                video: false,
+                keyframe: false,
+                pts_ms: 0,
             };
             let _ = tx.try_send(frame);
         } else {
@@ -560,6 +631,9 @@ mod stream_impl {
                 screen_width: width,
                 screen_height: height,
                 partial: false,
+                video: false,
+                keyframe: false,
+                pts_ms: 0,
             };
             let _ = tx.try_send(frame);
         }
@@ -755,6 +829,7 @@ mod stream_impl {
         frame_tx: SyncSender<crate::protocol::Frame>,
         _error: Arc<Mutex<Option<String>>>,
         stop: Arc<AtomicBool>,
+        video_tx: VideoTx,
     ) -> Result<(JoinHandle<()>, Arc<AtomicBool>), String> {
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
         let monitor = monitor.clone();
@@ -776,7 +851,7 @@ mod stream_impl {
                 };
                 settings.note("capture backend: DXGI");
                 let _ = ready_tx.send(Ok(()));
-                dxgi_loop(session, settings, frame_tx, stop);
+                dxgi_loop(session, settings, frame_tx, stop, video_tx);
                 alive_thread.store(false, Ordering::Relaxed);
             })
             .map_err(|err| format!("Could not start the DXGI capture thread: {err}"))?;
@@ -1067,14 +1142,30 @@ mod stream_impl {
         settings: Arc<LiveSettings>,
         frame_tx: SyncSender<crate::protocol::Frame>,
         stop: Arc<AtomicBool>,
+        video_tx: VideoTx,
     ) {
         let mut last = Instant::now() - Duration::from_secs(1);
         let mut last_full: Option<(u32, u32, u32)> = None;
         let mut frames_since_full = 0u32;
         let mut last_full_at = Instant::now() - Duration::from_secs(10);
         let mut last_report = Instant::now() - Duration::from_secs(10);
+        let mut video_encoder: Option<H264Encoder> = None;
+        let mut video_width = 0u32;
+        let mut video_height = 0u32;
+        let mut video_announced = false;
+        let mut last_video_setting = settings.video();
+        let mut send_drop = false;
         while !stop.load(Ordering::Relaxed) {
             let current = settings.get();
+            let want_video = settings.video() && !settings.draw_cursor();
+            if want_video != last_video_setting {
+                last_video_setting = want_video;
+                video_announced = false;
+            }
+            if !want_video && video_encoder.is_some() {
+                video_encoder = None;
+                send_video_mode(&video_tx, false, "", 0, 0);
+            }
             let interval = Duration::from_millis(1000 / current.fps.max(5) as u64);
             if last.elapsed() < interval {
                 std::thread::sleep(Duration::from_millis(5));
@@ -1120,6 +1211,39 @@ mod stream_impl {
                 break;
             }
 
+            if want_video && video_encoder.is_none() && !video_announced {
+                video_announced = true;
+                if desc.Width % 2 == 0 && desc.Height % 2 == 0 {
+                    let config = H264Config::for_preset(
+                        desc.Width,
+                        desc.Height,
+                        current.fps as u32,
+                        current.quality,
+                    );
+                    match H264Encoder::new(config) {
+                        Ok(encoder) => {
+                            video_width = desc.Width;
+                            video_height = desc.Height;
+                            let codec = if video_height > 720 {
+                                "avc1.42E028"
+                            } else {
+                                "avc1.42E01F"
+                            };
+                            send_video_mode(&video_tx, true, codec, video_width, video_height);
+                            settings.note(format!("video encoder: {}", encoder.backend_name()));
+                            video_encoder = Some(encoder);
+                        }
+                        Err(err) => {
+                            settings.note(format!("video encoder unavailable: {err}"));
+                            send_video_mode(&video_tx, false, "", 0, 0);
+                        }
+                    }
+                } else {
+                    settings.note("video encoder disabled: odd display size");
+                    send_video_mode(&video_tx, false, "", 0, 0);
+                }
+            }
+
             // Dirty rectangles are only valid while the frame is acquired.
             let dirty = dxgi_dirty_region(
                 &session.duplication,
@@ -1152,6 +1276,22 @@ mod stream_impl {
                 "dirty"
             };
             if dirty.is_none() && !full_needed && last_full.is_some() {
+                if let Some(encoder) = video_encoder.as_mut() {
+                    if let Ok(pending) = encoder.poll() {
+                        for item in pending {
+                            if !push_video_frame(
+                                &frame_tx,
+                                item,
+                                video_width,
+                                video_height,
+                                desc.Width,
+                                desc.Height,
+                            ) {
+                                send_drop = true;
+                            }
+                        }
+                    }
+                }
                 // Only the pointer moved; the viewer draws it locally.
                 if !settings.draw_cursor() {
                     settings.set_cursor_shape(current_cursor_shape());
@@ -1243,6 +1383,46 @@ mod stream_impl {
                 settings.set_cursor_shape(current_cursor_shape());
             }
 
+            if video_encoder.is_some() {
+                let force = send_drop || settings.take_keyframe();
+                send_drop = false;
+                let encode_started = Instant::now();
+                let mut encoder_failed = false;
+                if let Some(encoder) = video_encoder.as_mut() {
+                    match encoder.encode(&session.scratch, force) {
+                        Ok(encoded) => {
+                            for item in encoded {
+                                if !push_video_frame(
+                                    &frame_tx,
+                                    item,
+                                    video_width,
+                                    video_height,
+                                    desc.Width,
+                                    desc.Height,
+                                ) {
+                                    send_drop = true;
+                                }
+                            }
+                            settings.set_timings(
+                                capture_ms,
+                                encode_started.elapsed().as_secs_f32() * 1000.0,
+                            );
+                        }
+                        Err(err) => {
+                            settings.note(format!("video encoder stopped: {err}"));
+                            encoder_failed = true;
+                        }
+                    }
+                }
+                if encoder_failed {
+                    video_encoder = None;
+                    send_video_mode(&video_tx, false, "", 0, 0);
+                    send_drop = true;
+                }
+                last = Instant::now();
+                continue;
+            }
+
             let mut encoded_partial = false;
             if !full_needed {
                 if let Some(dirty) = dirty.as_ref() {
@@ -1295,6 +1475,9 @@ mod stream_impl {
                                         screen_width: desc.Width,
                                         screen_height: desc.Height,
                                         partial: true,
+                                        video: false,
+                                        keyframe: false,
+                                        pts_ms: 0,
                                     }
                                 } else {
                                     crate::protocol::Frame {
@@ -1307,6 +1490,9 @@ mod stream_impl {
                                         screen_width: desc.Width,
                                         screen_height: desc.Height,
                                         partial: true,
+                                        video: false,
+                                        keyframe: false,
+                                        pts_ms: 0,
                                     }
                                 };
                                 let _ = frame_tx.try_send(frame);
@@ -1379,6 +1565,7 @@ mod stream_impl {
         frame_tx: SyncSender<crate::protocol::Frame>,
         error: Arc<Mutex<Option<String>>>,
         stop: Arc<AtomicBool>,
+        video_tx: VideoTx,
     ) -> Result<JoinHandle<()>, String> {
         let monitor = monitor.clone();
         std::thread::Builder::new()
@@ -1425,6 +1612,7 @@ mod stream_impl {
                             frame_tx.clone(),
                             error.clone(),
                             dxgi_stop.clone(),
+                            video_tx.clone(),
                         ) {
                             Ok((handle, alive)) => {
                                 dxgi = Some((dxgi_stop, handle, alive));
@@ -1434,6 +1622,9 @@ mod stream_impl {
                                 settings.note(format!(
                                     "capture backend: DXGI failed ({err}); using GDI"
                                 ));
+                                if settings.video() {
+                                    send_video_mode(&video_tx, false, "", 0, 0);
+                                }
                                 dxgi_available = false;
                                 mode = "none";
                             }
@@ -1447,6 +1638,9 @@ mod stream_impl {
                         if let Some((dxgi_stop, handle, _)) = dxgi.take() {
                             dxgi_stop.store(true, Ordering::Relaxed);
                             let _ = handle.join();
+                        }
+                        if settings.video() {
+                            send_video_mode(&video_tx, false, "", 0, 0);
                         }
                         let gdi_stop = Arc::new(AtomicBool::new(false));
                         match start_desktop_gdi(

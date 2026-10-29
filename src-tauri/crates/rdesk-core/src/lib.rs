@@ -23,3 +23,5 @@ pub mod protocol;
 pub mod relay;
 pub mod sas;
 pub mod util;
+#[cfg(windows)]
+pub mod video;

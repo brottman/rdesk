@@ -423,6 +423,12 @@ fn unprotect(_ciphertext: &[u8]) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    // Throwaway fixtures for the DPAPI round-trip tests below -- not real
+    // credentials. Tagged so secret scanners skip them.
+    const TEST_HOST_SECRET: &str = "s3cret-password"; // ggignore
+    const TEST_LOGIN_USER: &str = "CORP\\alice"; // ggignore
+    const TEST_LOGIN_PASSWORD: &str = "windows-pw"; // ggignore
+
     #[test]
     fn dpapi_store_roundtrip_never_writes_plaintext() {
         let dir = std::env::temp_dir().join(format!("rdesk-secrets-{}", util::random_hex(6)));
@@ -434,19 +440,19 @@ mod tests {
             "123456789",
             "Lab PC",
             "192.168.1.20:47100",
-            "s3cret-password",
+            TEST_HOST_SECRET,
         )
         .expect("save");
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].host_id, "123456789");
 
         let raw = fs::read_to_string(&path).expect("store");
-        assert!(!raw.contains("s3cret-password"));
+        assert!(!raw.contains(TEST_HOST_SECRET));
         assert!(raw.contains("\"secret\""));
 
         assert_eq!(
             get_at(&path, "123456789").expect("get").as_deref(),
-            Some("s3cret-password")
+            Some(TEST_HOST_SECRET)
         );
         assert!(forget_at(&path, "123456789").expect("forget").is_empty());
         assert_eq!(get_at(&path, "123456789").expect("missing"), None);
@@ -460,14 +466,14 @@ mod tests {
         fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join(LOGIN_FILE);
 
-        save_login_at(&path, "123456789", "CORP\\alice", "windows-pw").expect("save");
+        save_login_at(&path, "123456789", TEST_LOGIN_USER, TEST_LOGIN_PASSWORD).expect("save");
         let raw = fs::read_to_string(&path).expect("store");
-        assert!(!raw.contains("windows-pw"));
+        assert!(!raw.contains(TEST_LOGIN_PASSWORD));
         assert!(!raw.contains("alice"));
 
         let login = get_login_at(&path, "123456789").expect("get").expect("present");
-        assert_eq!(login.username, "CORP\\alice");
-        assert_eq!(login.password, "windows-pw");
+        assert_eq!(login.username, TEST_LOGIN_USER);
+        assert_eq!(login.password, TEST_LOGIN_PASSWORD);
         assert_eq!(get_login_at(&path, "987654321").expect("missing"), None);
         let listed = list_logins_at(&path);
         assert_eq!(listed.len(), 1);
