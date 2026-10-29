@@ -147,6 +147,7 @@ enum ControlCommand {
         height: u32,
         allow_input: bool,
     },
+    SendSas,
 }
 
 fn spawn_control(
@@ -205,17 +206,32 @@ fn spawn_control(
                                 break;
                             }
                         }
+                        ControlCommand::SendSas => {
+                            if write_agent_control(&mut write, &AgentControl::SendSas)
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
                     }
                 }
                 line = lines.next_line() => {
                     match line {
                         Ok(Some(line)) => {
-                            if let Ok(ServiceControl::ApprovalDecision { request_id, accepted }) =
-                                serde_json::from_str::<ServiceControl>(&line)
-                            {
-                                if let Some(decision) = pending.remove(&request_id) {
-                                    let _ = decision.send(accepted);
+                            match serde_json::from_str::<ServiceControl>(&line) {
+                                Ok(ServiceControl::ApprovalDecision { request_id, accepted }) => {
+                                    if let Some(decision) = pending.remove(&request_id) {
+                                        let _ = decision.send(accepted);
+                                    }
                                 }
+                                Ok(ServiceControl::SasResult { ok, message }) => {
+                                    log(
+                                        &log_path,
+                                        format!("service SAS result ({ok}): {message}"),
+                                    );
+                                }
+                                Err(_) => {}
                             }
                         }
                         _ => break,
@@ -310,6 +326,15 @@ impl HostEvents for AgentEvents {
                 request_id: request_id.to_string(),
             });
         }
+    }
+
+    fn send_sas(&self) -> Result<(), String> {
+        let Some(control) = &self.control else {
+            return Err("the service control pipe is unavailable".to_string());
+        };
+        control
+            .send(ControlCommand::SendSas)
+            .map_err(|_| "the service control pipe is gone".to_string())
     }
 }
 

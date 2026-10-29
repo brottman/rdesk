@@ -136,6 +136,26 @@ pub async fn serve(
                         Ok(AgentControl::ApprovalClosed { request_id }) => {
                             hub.close_approval(&request_id);
                         }
+                        Ok(AgentControl::SendSas) => {
+                            // The service process is a real Windows service, so
+                            // it can generate SAS under the services-only
+                            // SoftwareSASGeneration policy. The session agent
+                            // is a child process and cannot.
+                            let result = if !rdesk_core::sas::allowed() {
+                                Err("SoftwareSASGeneration is disabled".to_string())
+                            } else {
+                                rdesk_core::sas::send()
+                            };
+                            let message = match &result {
+                                Ok(()) => "Ctrl+Alt+Del sent by the service".to_string(),
+                                Err(err) => format!("Could not send Ctrl+Alt+Del: {err}"),
+                            };
+                            log::write(format!("service SAS: {message}"));
+                            let _ = reply_tx.send(ServiceControl::SasResult {
+                                ok: result.is_ok(),
+                                message,
+                            });
+                        }
                         Err(err) => {
                             log::write(format!("invalid agent control message: {err}"));
                         }

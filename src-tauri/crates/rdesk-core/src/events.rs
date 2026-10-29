@@ -51,4 +51,11 @@ pub trait HostEvents: Send + Sync + 'static {
     /// Removes a prompt that is no longer relevant: accepted by password,
     /// timed out, or the viewer disconnected.
     fn close_approval(&self, request_id: &str);
+
+    /// Generates Ctrl+Alt+Del. The desktop app sends it directly (policy 3);
+    /// the service agent overrides this and routes it through the service,
+    /// which is allowed under the services-only policy (1).
+    fn send_sas(&self) -> Result<(), String> {
+        crate::sas::send()
+    }
 }

@@ -635,10 +635,11 @@ pub async fn session(
                     Some(ViewerInput::Message(ClientMsg::SendSas)) => {
                         if cfg.allow_input.load(Ordering::Relaxed) {
                             events.log("viewer sent Ctrl+Alt+Del".to_string());
-                            let message = match crate::sas::send() {
+                            let message = match events.send_sas() {
                                 Ok(()) => "Ctrl+Alt+Del sent".to_string(),
                                 Err(err) => format!("Could not send Ctrl+Alt+Del: {err}"),
                             };
+                            events.log(message.clone());
                             let _ = ctrl_tx.send(ServerMsg::Info { message });
                         }
                     }

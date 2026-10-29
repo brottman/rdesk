@@ -113,6 +113,9 @@ pub enum AgentControl {
     ApprovalClosed {
         request_id: String,
     },
+    /// The viewer requested Ctrl+Alt+Del. The service process can generate SAS
+    /// under the services-only policy; the session agent cannot.
+    SendSas,
 }
 
 /// Messages from the service back to the agent.
@@ -120,6 +123,7 @@ pub enum AgentControl {
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum ServiceControl {
     ApprovalDecision { request_id: String, accepted: bool },
+    SasResult { ok: bool, message: String },
 }
 
 /// Reads a newline-terminated JSON line from a pipe. Only used for the short
