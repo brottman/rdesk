@@ -95,7 +95,23 @@ impl InputState {
                     // The lock-screen curtain swallows the first keystrokes.
                     // Swipe it away, focus the password field, and clear any
                     // stale attempt before typing.
-                    self.dismiss_lock_screen(username.is_empty())?;
+                    let skip_account = !username.is_empty()
+                        && account_is_console_user(username)
+                        && (!password.is_empty() || *submit);
+                    if skip_account {
+                        eprintln!(
+                            "sign-in: account matches the console user; typing password only"
+                        );
+                    }
+                    self.dismiss_lock_screen(
+                        username.is_empty() || skip_account,
+                        !username.is_empty() && !skip_account,
+                    )?;
+                    return self.login(
+                        if skip_account { "" } else { username },
+                        password,
+                        *submit,
+                    );
                 }
                 self.login(username, password, *submit)
             }
@@ -119,12 +135,18 @@ impl InputState {
     /// The Winlogon lock screen shows a curtain until it is swiped up. Typing
     /// the password into the curtain loses the first characters. Swipe it away,
     /// then focus and clear the password field before the real login steps.
-    fn dismiss_lock_screen(&mut self, focus_password: bool) -> Result<(), String> {
+    fn dismiss_lock_screen(
+        &mut self,
+        focus_password: bool,
+        other_user: bool,
+    ) -> Result<(), String> {
         eprintln!("sign-in: dismissing the lock screen");
         self.swipe_up()?;
         if focus_password {
             self.click_password_field()?;
             self.clear_focused_field()?;
+        } else if other_user {
+            self.click_other_user()?;
         }
         Ok(())
     }
@@ -158,6 +180,18 @@ impl InputState {
         down?;
         up?;
         std::thread::sleep(Duration::from_millis(250));
+        Ok(())
+    }
+
+    /// The sign-in screen's "Other user" link sits at the bottom left. It is
+    /// needed when the requested account is not the console user.
+    fn click_other_user(&mut self) -> Result<(), String> {
+        self.move_abs(0.035, 0.955)?;
+        let down = self.send_button(MouseButton::Left, true);
+        let up = self.send_button(MouseButton::Left, false);
+        down?;
+        up?;
+        std::thread::sleep(Duration::from_millis(350));
         Ok(())
     }
 
@@ -464,6 +498,62 @@ fn login_steps(username: &str, password: &str, submit: bool) -> Vec<KeyAction> {
         steps.push(KeyAction::Virtual(KEY_ENTER));
     }
     steps
+}
+
+/// The lock screen already has the console user selected, so typing that
+/// account name into the focused password field corrupts the password. Compare
+/// the requested account with the active console user before deciding.
+#[cfg(windows)]
+fn account_is_console_user(username: &str) -> bool {
+    use windows::Win32::System::RemoteDesktop::{
+        WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSUserName,
+    };
+    use windows::core::PWSTR;
+
+    let normalize = |name: &str| {
+        let name = name.trim();
+        let name = name.rsplit('\\').next().unwrap_or(name);
+        let name = name.split('@').next().unwrap_or(name);
+        name.to_lowercase()
+    };
+    let wanted = normalize(username);
+    if wanted.is_empty() {
+        return false;
+    }
+
+    unsafe {
+        let session = WTSGetActiveConsoleSessionId();
+        if session == u32::MAX {
+            return false;
+        }
+        let mut buffer = PWSTR(std::ptr::null_mut());
+        let mut bytes = 0u32;
+        if WTSQuerySessionInformationW(
+            None,
+            session,
+            WTSUserName,
+            &mut buffer,
+            &mut bytes,
+        )
+        .is_err()
+            || buffer.0.is_null()
+        {
+            return false;
+        }
+        let units = (bytes as usize / 2).saturating_sub(1);
+        let current = if units == 0 {
+            String::new()
+        } else {
+            String::from_utf16_lossy(std::slice::from_raw_parts(buffer.0, units))
+        };
+        WTSFreeMemory(buffer.0 as *mut _);
+        normalize(&current) == wanted
+    }
+}
+
+#[cfg(not(windows))]
+fn account_is_console_user(_username: &str) -> bool {
+    false
 }
 
 fn send_steps(steps: &[KeyAction]) -> Result<(), String> {
