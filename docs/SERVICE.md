@@ -82,6 +82,14 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   the service drops the pending decision, and the UI removes the modal.
   Verified with a synthetic approval request: the prompt appeared and then
   disappeared on close.
+- Remote sign-in is implemented. The viewer advertises the sign-in panel only when the
+  agent reports `secureLogin` in `Hello`; the agent types the Windows account and password
+  with `SendInput` on the active desktop and can generate Ctrl+Alt+Del with `SendSAS` when
+  the machine policy allows it. The account and password are DPAPI-encrypted on the viewer
+  in `login_credentials.json`, sent only on an explicit button press, and never logged by
+  the host. The panel is available whenever the host allows input, but only the service
+  agent advertises `secureLogin`; the portable WGC host cannot reach Winlogon or the UAC
+  secure desktop, so there the panel only types into the current desktop.
 - Host settings are editable while the service is running. The app sends the
   full config; the service validates and persists it, and returns
   `restart_required` for port/relay/ID changes. Settings prompts before

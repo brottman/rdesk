@@ -39,6 +39,7 @@ on devices you own or are explicitly authorized to access.
 | Local bridge | `ws://127.0.0.1:<ephemeral>` with a 48-hex-character random token, one connection |
 | Relay transport | TLS (`wss`) to the relay; `Authorization: Bearer <RELAY_SECRET>`; single-use 24-byte session tokens; encrypted records are unchanged end to end |
 | Saved viewer passwords | Windows DPAPI current-user encryption; base64 ciphertext in `saved_devices.json` |
+| Saved Windows sign-ins | Windows DPAPI current-user encryption of the account and password together; base64 ciphertext in `login_credentials.json` |
 | Replay resistance | Fresh salt/ephemeral key per TCP connection; TCP and GCM tags protect records |
 
 ### Limitations
@@ -63,6 +64,14 @@ on devices you own or are explicitly authorized to access.
   session and the first frame is received; choosing “Not now” does not write anything.
   They cannot be decrypted by another Windows user or after a profile reset, and they are
   not synced. Remove them from Settings when no longer needed.
+- **Saved Windows sign-ins are as sensitive as the account.** The viewer stores the
+  Windows account and password with DPAPI and only sends them when the operator presses
+  **Sign in**. They travel inside the normal AES-GCM session and the host does not log
+  them, but the remote host (and the service agent's SYSTEM token) can observe typed
+  input. Save sign-ins only for machines you own, and uncheck **Remember on this PC** on
+  a shared viewer. The panel types into whatever field has focus on the remote screen;
+  confirm the screen shows the Windows sign-in before sending. Settings lists saved
+  sign-ins by host ID and can forget them without decrypting the account.
 - **Approval requests can be repeated.** A malicious viewer can trigger the host prompt
   again after a Deny; there is no IP lockout in this MVP. Deny unexpected requests and
   stop hosting when unattended. Password attempts pay a 120k-round PBKDF2 cost and a

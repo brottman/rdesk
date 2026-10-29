@@ -37,11 +37,11 @@ rDesk has two roles in one Tauri application:
 | `src/App.tsx` | Boot, config, host/viewer state, Tauri event wiring |
 | `src/pages/HomePage.tsx` | Device credentials, host control, connect form, nearby/recent |
 | `src/pages/SettingsPage.tsx` | Local configuration and security/network/streaming UI |
-| `src/pages/ViewerPage.tsx` | WebSocket, canvas rendering, input capture, session chrome |
+| `src/pages/ViewerPage.tsx` | WebSocket, canvas rendering, input capture, sign-in controls, session chrome |
 | `src/lib/api.ts` | Typed `invoke` wrappers |
 | `src-tauri/src/commands.rs` | Public command boundary and runtime lifecycle |
 | `src-tauri/src/config.rs` | Config file, validation, ID/password generation |
-| `src-tauri/src/secrets.rs` | DPAPI-encrypted saved viewer passwords and management |
+| `src-tauri/src/secrets.rs` | DPAPI-encrypted saved viewer passwords and Windows sign-ins |
 | `src-tauri/src/state.rs` | Shared runtime state, handles, event emitters |
 | `src-tauri/crates/rdesk-core/src/crypto.rs` | X25519/HKDF approval, password fallback, record framing |
 | `src-tauri/crates/rdesk-core/src/protocol.rs` | Versioned JSON messages, settings, frame type |
@@ -54,7 +54,8 @@ rDesk has two roles in one Tauri application:
 | `src-tauri/src/engine/client.rs` | Viewer TCP/relay connection and local WebSocket bridge |
 | `src-tauri/src/engine/relay.rs` | Relay URL handling, host registration, session tunnels |
 | `src-tauri/crates/rdesk-core/src/display.rs` | Host display-mode selection and restore |
-| `src-tauri/crates/rdesk-core/src/input.rs` | Win32 `SendInput` mapping and state |
+| `src-tauri/crates/rdesk-core/src/input.rs` | Win32 `SendInput` mapping, text/sign-in typing, and state |
+| `src-tauri/crates/rdesk-core/src/sas.rs` | `SendSAS` and the `SoftwareSASGeneration` policy check |
 | `relay/` | Standalone reverse-tunnel relay server (separate crate) |
 
 The protocol, crypto, capture, display, and input modules live in the Tauri-free
@@ -298,7 +299,40 @@ Windows' wheel direction and clamped.
 - Ctrl/Alt/Meta combinations use virtual keys so shortcuts work.
 - Pressed keys and buttons are tracked and released on blur, session end, input-disable,
   or viewer unmount to avoid sticky input.
-- Dead keys, IME composition, and Ctrl+Alt+Delete are not supported.
+- Dead keys, IME composition, and Ctrl+Alt+Delete through normal key events are not
+  supported. Ctrl+Alt+Del uses the secure attention sequence instead (see below).
+
+### Remote sign-in
+
+The viewer can type a Windows account and password into the remote sign-in or lock
+screen. This uses the existing encrypted record channel; no new transport is involved.
+
+- The viewer offers the **Sign in** panel whenever remote input is enabled. The host's
+  `Hello` advertises `secureLogin`, which tells the viewer whether the host can follow the
+  Winlogon and UAC secure desktops. That is true only for the service agent
+  (`desktop_following`); on a portable host the panel warns that it can only type into the
+  current desktop.
+- The panel sends `Login { username, password, submit, sas }`. The host types the account
+  (if any), Tab, the password, and Enter, using `KEYEVENTF_UNICODE` key events. An empty
+  account skips the account field and Tab, for screens that only show a password prompt.
+  `TypeText` sends arbitrary text for an account-only or password-only step.
+- `SendSas` generates Ctrl+Alt+Del with `SendSAS(FALSE)` from `sas.dll`. The service agent
+  runs as SYSTEM, so the services-only `SoftwareSASGeneration` policy (1) is enough. The
+  host advertises `sas` only when that policy is enabled. `Login` can request SAS first
+  and waits 900 ms for the desktop switch before typing.
+- All three commands are gated by the host's `allow_input`. The host logs that a viewer
+  typed text or requested sign-in, but never logs the account or password.
+- The viewer stores Windows sign-ins in `%APPDATA%\com.rdesk.desktop\login_credentials.json`,
+  keyed by host ID. The account and password are serialized together and encrypted with
+  Windows DPAPI (current-user scope); the file contains only the host ID and ciphertext.
+  This store is separate from `saved_devices.json`, so the rDesk host password and the
+  Windows sign-in are saved independently. Credentials are sent only after the operator
+  presses a panel button. Settings lists the saved host IDs (metadata only, without
+  decrypting anything) and can forget them.
+- The sign-in screen layout varies. If the machine shows a user tile with only a password
+  field, use **Password only**; if it shows an account field, **Sign in** fills both. The
+  portable host cannot reach the secure desktop, so there the panel only types into the
+  focused field on the current desktop.
 
 ## LAN discovery
 
@@ -341,6 +375,10 @@ The `connect-src` CSP allows only `ws://127.0.0.1:*` (plus the Vite dev origin).
   targets, and **DPAPI-encrypted** viewer passwords, keyed by the host's 9-digit ID. The
   host includes its ID in the encrypted `Hello` message so saved credentials follow the
   machine even when the viewer connects by IP address.
+- `%APPDATA%\com.rdesk.desktop\login_credentials.json` stores **DPAPI-encrypted** Windows
+  sign-ins (account and password in one ciphertext), keyed by the same host ID. This is
+  separate from the rDesk password store and is only read when the viewer opens the
+  sign-in panel.
 - Saving is user-initiated: the viewer prompts only after authentication succeeds and the
   first decoded frame arrives (`onReady` from the viewer), never from the pre-connect
   form. Declining writes nothing and suppresses the prompt for that host for the current

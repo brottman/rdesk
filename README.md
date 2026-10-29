@@ -39,6 +39,10 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
   has, and the host switches the shared display to the closest supported resolution for the
   viewer's window (and back to the previous mode when the session ends).
 - **Mouse and keyboard control** through Win32 `SendInput`.
+- **Remote Windows sign-in** — the service host follows the lock and sign-in screens, and
+  the viewer can type a saved account and password into them, optionally pressing
+  Ctrl+Alt+Del first. The credentials are encrypted with Windows DPAPI on the viewer and
+  sent only on the explicit **Sign in** action.
 - **Host-controlled view-only mode** — turn remote input off without ending the session.
 - **Adaptive / Speed / Balanced / Quality presets** — Adaptive starts from your default
   preset and steps between them as frames are dropped, decode is slow, or the host cannot
@@ -70,7 +74,7 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 | H.264/VP9/AV1 or hardware video encoding | Not implemented; JPEG frames are used |
 | File transfer, clipboard sync, audio, chat | Not implemented |
 | Terminal, port forwarding, camera view | Navigation placeholders only |
-| UAC secure desktop and SendSAS validation | Pending; the console agent covers pre-login and lock-screen sessions |
+| UAC secure desktop and SendSAS validation | SendSAS is implemented and policy-gated; end-to-end UAC/SAS validation is still pending. The console agent covers pre-login and lock-screen sessions |
 | Mobile / macOS / Linux host | Not implemented; Windows is the only validated host |
 | RustDesk protocol compatibility | Not attempted; rDesk uses its own protocol |
 
@@ -305,14 +309,19 @@ to write — the file name *is* the manifest. nginx serves the folder read-only 
 directory listing, keeps the names that start with `rdesk-` and a dotted version, and compares
 the highest one with the running build.
 
-Bump `version` in `src-tauri/tauri.conf.json` (the About card shows it at runtime), then build
-and publish in one go:
+Bump every version field and publish in one go:
 
 ```powershell
-npm run publish:update
+npm run release patch
 ```
 
-That is `scripts/publish-update.ps1`, which:
+That is `scripts/release.ps1`, which updates `src-tauri/tauri.conf.json` (the About card shows it
+at runtime), `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and the app's entry in
+`src-tauri/Cargo.lock`, then builds and publishes through `scripts/publish-update.ps1`. Use
+`minor`, `major`, or an explicit version such as `0.2.0`; add `-- -BumpOnly`, `-- -NoPublish`,
+`-- -NoBuild`, or `-- -DryRun` as needed.
+
+The publisher itself is `scripts/publish-update.ps1`, which:
 
 1. runs `npm run tauri build` (NSIS bundle),
 2. renames `src-tauri\target\release\bundle\nsis\rDesk_<version>_x64-setup.exe` to
@@ -342,9 +351,11 @@ against the sidecar when it exists.
   punching. Run the included relay (`relay/`); it adds one network RTT and its bandwidth
   is the practical cost limit. LAN sessions never touch it.- **Windows Graphics Capture** only sends frames when the desktop changes, so an idle
   screen may report low FPS/bitrate. That is expected and saves bandwidth.
-- **UAC secure desktop, the lock screen, and some protected content cannot be captured.**
+- **UAC secure desktop, the lock screen, and some protected content cannot be captured by
+  the portable host.** The installed service agent (desktop-following GDI) can capture them.
 - **Ctrl+Alt+Delete and elevated windows** are not injectable from a normal-integrity
-  process. Run rDesk at the same integrity level as the apps you need to control.
+  process. The service agent can send Ctrl+Alt+Del with `SendSAS` when the machine policy
+  allows it; otherwise run rDesk at the same integrity level as the apps you control.
 - **Self-connect** (`127.0.0.1` on the same machine) works for diagnostics but creates a
   mirror and a pointer feedback loop. Use two machines for a real test.
 - **JPEG is bandwidth-heavy** compared with H.264/VP9. Balanced mode typically uses
