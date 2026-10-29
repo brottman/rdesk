@@ -223,6 +223,11 @@ back to JPEG if `VideoDecoder` is unavailable.
      H.264 MFT, pumps its async events, converts BGRA→NV12, and sends `KIND_VIDEO` access
      units at the native display size; an idle desktop gets one duplicate input to flush
      the encoder's one-frame delay,
+   - feeds the encoder a wall-clock sample timestamp instead of a fixed 30 fps grid, so
+     the rate controller gets a full second's bit budget when the desktop only changes a
+     few times per second,
+   - forces an IDR when more than half the screen changed at once (window switch or large
+     scroll), because a P-frame cannot represent a scene change without smearing text,
    - resizes with `fast_image_resize` when the JPEG frame exceeds the width cap,
    - encodes JPEG with `jpeg-encoder`,
    - pushes into a small `sync_channel` (capacity 8 with H.264, 1 otherwise); the JPEG

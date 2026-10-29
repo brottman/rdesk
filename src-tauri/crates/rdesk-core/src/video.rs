@@ -260,6 +260,9 @@ pub struct H264Encoder {
     height: u32,
     fps: u32,
     frame_index: u64,
+    /// Wall-clock start so sample timestamps follow the real capture cadence.
+    started: std::time::Instant,
+    last_sample_time: i64,
     nv12: Vec<u8>,
     backend: String,
     hardware: bool,
@@ -393,6 +396,8 @@ impl H264Encoder {
             height: config.height,
             fps: config.fps,
             frame_index: 0,
+            started: std::time::Instant::now(),
+            last_sample_time: 0,
             nv12: vec![0u8; (config.width * config.height * 3 / 2) as usize],
             backend,
             hardware: true,
@@ -481,14 +486,25 @@ impl H264Encoder {
         unsafe { sample.AddBuffer(&buffer) }
             .map_err(|err| format!("Could not attach the encoder buffer: {err}"))?;
 
+        // Use the real capture cadence rather than a fixed 30 fps grid. A
+        // desktop that only changes a few times per second otherwise starves
+        // the rate controller: it budgets one 30 fps frame's worth of bits for
+        // a picture that is hundreds of milliseconds old, which smears text.
         let unit = 10_000_000i64 / self.fps.max(1) as i64;
-        let sample_time = self.frame_index as i64 * unit;
+        let elapsed = self.started.elapsed().as_nanos().min(i64::MAX as u128) as i64 / 100;
+        let sample_time = elapsed.max(self.last_sample_time + 1);
+        let duration = if self.last_sample_time == 0 {
+            unit
+        } else {
+            (sample_time - self.last_sample_time).max(1)
+        };
+        self.last_sample_time = sample_time;
         unsafe {
             sample
                 .SetSampleTime(sample_time)
                 .map_err(|err| format!("Could not set the encoder timestamp: {err}"))?;
             sample
-                .SetSampleDuration(unit)
+                .SetSampleDuration(duration)
                 .map_err(|err| format!("Could not set the encoder duration: {err}"))?;
         }
         if force_keyframe || self.frame_index == 0 {

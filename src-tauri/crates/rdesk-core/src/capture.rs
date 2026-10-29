@@ -1462,6 +1462,15 @@ mod stream_impl {
                 || frames_since_full >= 150
                 || last_full_at.elapsed() >= Duration::from_secs(5)
                 || (info.LastPresentTime != 0 && dirty.is_none());
+            // A window switch or a large scroll changes most of the screen at
+            // once. Coding that as a P-frame smears it badly; start a new IDR.
+            let big_change = dirty
+                .as_ref()
+                .map(|region| {
+                    region.area * 100
+                        >= desc.Width as u64 * desc.Height as u64 * 50
+                })
+                .unwrap_or(false);
             let route_reason = if !settings.partial() {
                 "partial-off"
             } else if last_full != Some((desc.Width, desc.Height, target_width)) {
@@ -1600,7 +1609,7 @@ mod stream_impl {
             }
 
             if video_encoder.is_some() {
-                let force = send_drop || settings.take_keyframe();
+                let force = send_drop || settings.take_keyframe() || big_change;
                 if force {
                     // An encoded frame was dropped (or the viewer lost one).
                     // The encoder may still emit a delayed P-frame that refers
