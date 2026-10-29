@@ -8,9 +8,9 @@
 
 rDesk is an independent recreation of the RustDesk remote-control experience for
 trusted Windows PCs, on a local network or through a relay you host yourself. It
-captures a Windows desktop on the GPU with DXGI Desktop Duplication, streams JPEG frames
-over an AES-256-GCM encrypted channel, and injects mouse and keyboard input with Win32
-`SendInput`.
+captures a Windows desktop on the GPU with DXGI Desktop Duplication, streams JPEG crops
+or hardware H.264 over an AES-256-GCM encrypted channel, and injects mouse and keyboard
+input with Win32 `SendInput`.
 
 This is a **working MVP**, not a drop-in RustDesk replacement. Internet sessions work
 through the optional self-hosted relay (`relay/`), but there is no hosted service, NAT
@@ -35,8 +35,9 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
   machines can reach each other directly.
 - **Live screen streaming** at up to 30 fps. The service host captures with DXGI Desktop
   Duplication and sends only the changed regions as cropped JPEG updates, which the viewer
-  paints onto a persistent canvas. The pointer is drawn locally from the host's cursor
-  shape so it never waits for a frame.
+  paints onto a persistent canvas. When the host has a hardware H.264 encoder, it offers a
+  Media Foundation H.264 stream instead and the WebView2 viewer decodes it with WebCodecs.
+  The pointer is drawn locally from the host's cursor shape so it never waits for a frame.
 - **Automatic display fitting** — the viewer tells the host how much room the remote screen
   has, and the host switches the shared display to the closest supported resolution for the
   viewer's window (and back to the previous mode when the session ends).
@@ -46,6 +47,10 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
   Ctrl+Alt+Del first. The credentials are encrypted with Windows DPAPI on the viewer and
   sent only on the explicit **Sign in** action.
 - **Host-controlled view-only mode** — turn remote input off without ending the session.
+- **Hardware H.264** — on machines with an NVENC/AMF/Quick Sync Media Foundation encoder,
+  the host streams H.264 at the native display size and the viewer decodes it in WebView2.
+  Hosts without a hardware encoder (for example the QXL VM) and viewers without WebCodecs
+  automatically stay on the JPEG crop path.
 - **Adaptive / Speed / Balanced / Quality presets** — Adaptive starts from your default
   preset and steps between them as frames are dropped, decode is slow, or the host cannot
   keep up; the fixed presets update the live stream immediately.
@@ -73,7 +78,7 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 | --- | --- |
 | NAT traversal / hole punching / P2P | Not implemented; a self-hosted relay covers the internet case |
 | Hosted relay / accounts | Not implemented; you run your own relay with a shared secret |
-| H.264/VP9/AV1 or hardware video encoding | Not implemented; JPEG frames are used |
+| H.264/VP9/AV1 or hardware video encoding | Hardware H.264 via Media Foundation (NVENC/AMF/Quick Sync) with WebCodecs decode; JPEG crops remain the fallback. VP9/AV1 are not implemented |
 | File transfer, clipboard sync, audio, chat | Not implemented |
 | Terminal, port forwarding, camera view | Navigation placeholders only |
 | UAC secure desktop and SendSAS validation | SendSAS is implemented and policy-gated; end-to-end UAC/SAS validation is still pending. The console agent covers pre-login and lock-screen sessions |
@@ -281,6 +286,7 @@ src-tauri/
     protocol.rs            Versioned control messages and capture settings
     discovery.rs           UDP LAN announcements and scanning
     capture.rs             Monitor enumeration, DXGI/WGC/GDI capture, dirty crops
+    video.rs               Media Foundation H.264 encoder, NV12 conversion, event pump
     host.rs                Listener, session, capture pipeline, input handling
     client.rs              Viewer connections and the local WebSocket bridge
     input.rs               Win32 SendInput mouse/keyboard injection
@@ -357,7 +363,13 @@ against the sidecar when it exists.
 - **DXGI and Windows Graphics Capture only produce frames when the desktop changes**, so an
   idle screen may report low FPS/bitrate. That is expected and saves bandwidth.
 - **Dirty-region updates are crops, not a video codec.** Large full-screen changes (video,
-  games, a maximized terminal repainting) fall back to full JPEG frames.
+  games, a maximized terminal repainting) fall back to full JPEG frames unless hardware
+  H.264 is active.
+- **Hardware H.264 uses the native display size and the session's starting quality.** The
+  quality menu is disabled while H.264 is active; Adaptive does not retune the video
+  stream. Machines without a hardware encoder (including the QXL VM) stay on JPEG crops.
+- **H.264 decode runs in WebView2.** A current WebView2 runtime is required; the viewer
+  automatically falls back to JPEG if `VideoDecoder` is unavailable or rejects the stream.
 - **UAC secure desktop, the lock screen, and some protected content cannot be captured by
   the portable host.** The installed service agent (desktop-following DXGI/GDI) can capture
   them.
@@ -366,11 +378,13 @@ against the sidecar when it exists.
   allows it; otherwise run rDesk at the same integrity level as the apps you control.
 - **Self-connect** (`127.0.0.1` on the same machine) works for diagnostics but creates a
   mirror and a pointer feedback loop. Use two machines for a real test.
-- **JPEG is bandwidth-heavy** compared with H.264/VP9. Balanced mode typically uses
-  several Mbps to ~20 Mbps depending on motion and content.
+- **JPEG is bandwidth-heavy** compared with H.264/VP9. Hardware H.264 is used when the host
+  has an encoder; otherwise Balanced mode typically uses several Mbps to ~20 Mbps depending
+  on motion and content.
 - **Single viewer per host** in this MVP.
 - The viewer quality menu changes the live capture path; the next session starts from the
-  saved starting quality, and Adaptive adapts from there.
+  saved starting quality, and Adaptive adapts from there. Hardware H.264 keeps the session's
+  starting quality for the life of the stream.
 
 ## License and attribution
 

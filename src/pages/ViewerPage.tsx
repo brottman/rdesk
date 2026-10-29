@@ -762,7 +762,7 @@ export function ViewerPage({
   // never past a rung that already failed to keep up. Idle screens send too
   // few frames to judge, so those intervals are skipped.
   useEffect(() => {
-    if (phase !== "live" || quality !== "auto") return;
+    if (phase !== "live" || quality !== "auto" || videoCodec) return;
     const auto = autoStatsRef.current;
     if (!auto.lastChange) auto.lastChange = performance.now();
 
@@ -806,7 +806,7 @@ export function ViewerPage({
     }, 2000);
 
     return () => window.clearInterval(timer);
-  }, [applyPreset, phase, quality]);
+  }, [applyPreset, phase, quality, videoCodec]);
 
   useEffect(() => {
     if (active) return;
@@ -1140,11 +1140,14 @@ export function ViewerPage({
             <select
               id="viewer-quality-select"
               value={quality}
+              disabled={!!videoCodec}
               onChange={(event) => chooseQuality(event.target.value as QualityChoice)}
               title={
-                quality === "auto"
-                  ? `Adaptive is using ${qualityMeta.label.toLowerCase()} right now`
-                  : qualityMeta.hint
+                videoCodec
+                  ? "Hardware H.264 uses the native display size and the session's starting quality"
+                  : quality === "auto"
+                    ? `Adaptive is using ${qualityMeta.label.toLowerCase()} right now`
+                    : qualityMeta.hint
               }
             >
               <option value="auto">Adaptive — {PRESETS[autoPreset].label}</option>
@@ -1317,14 +1320,12 @@ export function ViewerPage({
           <span>{formatResolution(stats.width, stats.height)}</span>
           <span className="dot-sep">·</span>
           <span>
-            {quality === "auto" ? `Adaptive · ${qualityMeta.label}` : qualityMeta.label} stream
+            {videoCodec
+              ? "H.264 stream"
+              : quality === "auto"
+                ? `Adaptive · ${qualityMeta.label} stream`
+                : `${qualityMeta.label} stream`}
           </span>
-          {videoCodec && (
-            <>
-              <span className="dot-sep">·</span>
-              <span title="Hardware H.264 decode">H.264</span>
-            </>
-          )}
           <span className="dot-sep">·</span>
           <span
             title={`Host capture ${Math.round(stats.captureMs)} ms · encode ${Math.round(stats.encodeMs)} ms`}

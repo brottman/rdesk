@@ -47,6 +47,7 @@ rDesk has two roles in one Tauri application:
 | `src-tauri/crates/rdesk-core/src/protocol.rs` | Versioned JSON messages, settings, frame and dirty-region types |
 | `src-tauri/src/engine/discovery.rs` | UDP announcements and peer scans |
 | `src-tauri/crates/rdesk-core/src/capture.rs` | Monitor enumeration, DXGI/WGC/GDI capture, dirty-region crops |
+| `src-tauri/crates/rdesk-core/src/video.rs` | Media Foundation H.264 encoder, NV12 conversion, async MFT event pump |
 | `src-tauri/crates/rdesk-core/src/host.rs` | Host session engine: handshake, capture, stream, input |
 | `src-tauri/crates/rdesk-core/src/events.rs` | Host status/approval boundary implemented by the app or agent |
 | `src-tauri/crates/rdesk-core/src/io.rs` | Transport-agnostic session stream (`BoxedIo`) |
@@ -191,6 +192,11 @@ self-describing, so a viewer can still parse full frames from a host that declin
 partial updates. Multi-crop frames carry a crop count and one `x, y, w, h, length`
 record per JPEG. Sessions without partial support carry raw JPEG records.
 
+Hardware video uses `kind = 3` (`KIND_VIDEO`). The payload is a 16-byte header
+(`magic "RDV1" | flags | pts_ms | width | height`) followed by an Annex B H.264 access
+unit. The viewer configures WebCodecs from the preceding `VideoMode` message and falls
+back to JPEG if `VideoDecoder` is unavailable.
+
 ## Host pipeline
 
 1. `host::run` binds the listener and starts the UDP announcement task.
@@ -205,13 +211,19 @@ record per JPEG. Sessions without partial support carry raw JPEG records.
    service's normal desktop, Windows Graphics Capture in the portable host, and GDI for
    Winlogon/UAC and view-only sessions.
 7. The capture loop:
-   - reads the current `LiveSettings` atomics (fps, JPEG quality, max width, partial),
+   - reads the current `LiveSettings` atomics (fps, JPEG quality, max width, partial, video),
    - throttles to the requested frame interval,
    - copies the BGRA desktop image once per presented frame,
+   - seeds the viewer with one GDI frame so an idle desktop is visible before DXGI
+     delivers its first change,
    - for DXGI, collects dirty and moved rectangles, marks a 64 px grid, and merges runs
      into up to 12 crops; the first frame, preset/resolution changes, coverage above 60%,
      and a 5-second refresh use a full frame,
-   - resizes with `fast_image_resize` when the frame exceeds the width cap,
+   - when video is requested and a hardware encoder exists, creates a Media Foundation
+     H.264 MFT, pumps its async events, converts BGRA→NV12, and sends `KIND_VIDEO` access
+     units at the native display size; an idle desktop gets one duplicate input to flush
+     the encoder's one-frame delay,
+   - resizes with `fast_image_resize` when the JPEG frame exceeds the width cap,
    - encodes JPEG with `jpeg-encoder`,
    - pushes into a small `sync_channel` (capacity 1), keeping only the newest frame so
      latency cannot build up behind a slow link.
@@ -238,6 +250,11 @@ restarting capture. The viewer's **Adaptive** option picks one of the three from
 frame pipeline (dropped frames, decode time, and the host's measured frame rate) and
 re-sends the preset only when it changes. Once it has stepped down because the host could
 not sustain a rung, it does not climb back to that rung for the rest of the session.
+
+With hardware H.264, the encoder is created at the native display size and the session's
+starting quality (4/8/12 Mbps for Speed/Balanced/Quality). The quality menu is disabled
+while H.264 is active and Adaptive does not retune the live video stream. A host without a
+hardware encoder MFT keeps the JPEG crop path and all preset behavior.
 
 The installed service agent captures the normal desktop with DXGI Desktop Duplication
 (GPU) and switches to GDI for Winlogon/UAC and view-only sessions, where the pointer must
@@ -276,6 +293,10 @@ behavior.
    crops are queued (up to 24) and painted at the scaled crop coordinates instead of
    replacing the whole image. In full-frame mode the webview keeps only the latest pending
    frame while decoding, so a slow UI drops work instead of growing latency.
+7. When the host sends `VideoMode { enabled: true }`, the webview creates a WebCodecs
+   `VideoDecoder`, draws decoded `VideoFrame`s to the canvas, and requests a keyframe when
+   the backend frame channel drops an encoded frame. A decoder error sends `Start` with
+   `video: false`, and the host returns to JPEG crops.
 7. On exit, the backend sends a close message, emits `viewer-closed` with its viewer id,
    cancels the session, and removes only that entry from the viewer registry. Other tabs
    keep their connections. Only one approval handshake may be in flight at a time because
@@ -430,8 +451,12 @@ Measured on the development machines (Windows 11, 1920×1080 host):
   5-second refresh.
 - JPEG payload: ~70–140 KB for a full frame depending on content; crops are proportional
   to the changed area.
-- CPU use is dominated by JPEG encoding. The current design prioritizes simplicity and
-  compatibility over H.264/H.265 efficiency.
+- Hardware H.264 (Media Foundation, 30 fps): ~1.8–3.3 ms per 720p frame and ~6.2 ms per
+  1080p frame including BGRA→NV12 conversion. Idle video sessions settle around a few
+  hundred Kbps; motion stays near the session's starting bitrate (4/8/12 Mbps).
+- CPU use is dominated by JPEG encoding when H.264 is unavailable; hardware H.264 moves the
+  encode to the GPU. The current design prioritizes simplicity and compatibility over a
+  fully adaptive video pipeline.
 
-Future work: GPU-side scaling, a hardware encoder, and a lower-bandwidth codec would be the
-next major performance step.
+Future work: GPU-side scaling for preset resolution changes, a lower-bandwidth codec
+(HEVC/AV1), and a fully adaptive bitrate controller.

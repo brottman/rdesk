@@ -2226,7 +2226,7 @@ mod tests {
         let monitors = list_monitors().expect("monitors");
         let live = Arc::new(LiveSettings::new(CaptureSettings::clamped(5, 72, 1600)));
         let mut session =
-            CaptureSession::start_desktop(&monitors[0], live).expect("desktop capture session");
+            CaptureSession::start_desktop(&monitors[0], live, None).expect("desktop capture session");
         let frames = session.take_frames().expect("frame receiver");
         let frame = frames
             .recv_timeout(Duration::from_secs(10))
