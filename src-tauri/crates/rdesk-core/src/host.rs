@@ -347,7 +347,7 @@ pub async fn session(
     live.set_draw_cursor(!overlay_cursor || !cfg.allow_input.load(Ordering::Relaxed));
     live.set_partial(start.3);
     live.set_video(start.4);
-    let (frame_tx, frame_rx) = mpsc::channel::<Frame>(1);
+    let (frame_tx, frame_rx) = mpsc::channel::<Frame>(if start.4 { 8 } else { 1 });
     let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<ServerMsg>();
     if start.2 {
         let _ = ctrl_tx.send(ServerMsg::CursorMode {

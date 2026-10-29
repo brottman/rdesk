@@ -379,7 +379,7 @@ mod stream_impl {
             settings: Arc<LiveSettings>,
             video_tx: VideoTx,
         ) -> Result<Self, String> {
-            let (frame_tx, frame_rx) = sync_channel(1);
+            let (frame_tx, frame_rx) = sync_channel(if settings.video() { 8 } else { 1 });
             let error = Arc::new(Mutex::new(None));
             let stop = Arc::new(AtomicBool::new(false));
             let thread = start_desktop_hybrid(
@@ -1175,6 +1175,7 @@ mod stream_impl {
         let mut last_video_setting = settings.video();
         let mut send_drop = false;
         let mut video_needs_flush = false;
+        let mut discard_until_keyframe = false;
         while !stop.load(Ordering::Relaxed) {
             let current = settings.get();
             let want_video = settings.video() && !settings.draw_cursor();
@@ -1184,6 +1185,7 @@ mod stream_impl {
             }
             if !want_video && video_encoder.is_some() {
                 video_encoder = None;
+                discard_until_keyframe = false;
                 send_video_mode(&video_tx, false, "", 0, 0);
             }
             let interval = Duration::from_millis(1000 / current.fps.max(5) as u64);
@@ -1212,6 +1214,13 @@ mod stream_impl {
                             }
                         }
                         for item in pending {
+                            if discard_until_keyframe {
+                                if item.keyframe {
+                                    discard_until_keyframe = false;
+                                } else {
+                                    continue;
+                                }
+                            }
                             if !push_video_frame(
                                 &frame_tx,
                                 item,
@@ -1221,6 +1230,7 @@ mod stream_impl {
                                 video_height,
                             ) {
                                 send_drop = true;
+                                discard_until_keyframe = true;
                             }
                         }
                     }
@@ -1240,6 +1250,13 @@ mod stream_impl {
                 if let Some(encoder) = video_encoder.as_mut() {
                     if let Ok(pending) = encoder.poll() {
                         for item in pending {
+                            if discard_until_keyframe {
+                                if item.keyframe {
+                                    discard_until_keyframe = false;
+                                } else {
+                                    continue;
+                                }
+                            }
                             if !push_video_frame(
                                 &frame_tx,
                                 item,
@@ -1249,6 +1266,7 @@ mod stream_impl {
                                 video_height,
                             ) {
                                 send_drop = true;
+                                discard_until_keyframe = true;
                             }
                         }
                     }
@@ -1361,6 +1379,13 @@ mod stream_impl {
                         }
                     }
                     for item in pending {
+                        if discard_until_keyframe {
+                            if item.keyframe {
+                                discard_until_keyframe = false;
+                            } else {
+                                continue;
+                            }
+                        }
                         if !push_video_frame(
                             &frame_tx,
                             item,
@@ -1370,6 +1395,7 @@ mod stream_impl {
                             desc.Height,
                         ) {
                             send_drop = true;
+                            discard_until_keyframe = true;
                         }
                     }
                 }
@@ -1466,6 +1492,12 @@ mod stream_impl {
 
             if video_encoder.is_some() {
                 let force = send_drop || settings.take_keyframe();
+                if force {
+                    // An encoded frame was dropped (or the viewer lost one).
+                    // The encoder may still emit a delayed P-frame that refers
+                    // to it; hold it back until the next keyframe.
+                    discard_until_keyframe = true;
+                }
                 send_drop = false;
                 let encode_started = Instant::now();
                 let mut encoder_failed = false;
@@ -1505,6 +1537,13 @@ mod stream_impl {
                         Ok(encoded) => {
                             video_needs_flush = encoded.is_empty();
                             for item in encoded {
+                                if discard_until_keyframe {
+                                    if item.keyframe {
+                                        discard_until_keyframe = false;
+                                    } else {
+                                        continue;
+                                    }
+                                }
                                 if !push_video_frame(
                                     &frame_tx,
                                     item,
@@ -1514,6 +1553,7 @@ mod stream_impl {
                                     desc.Height,
                                 ) {
                                     send_drop = true;
+                                    discard_until_keyframe = true;
                                 }
                             }
                             settings.set_timings(
@@ -1531,6 +1571,7 @@ mod stream_impl {
                     video_encoder = None;
                     video_image = None;
                     video_needs_flush = false;
+                    discard_until_keyframe = false;
                     send_video_mode(&video_tx, false, "", 0, 0);
                     send_drop = true;
                 }
