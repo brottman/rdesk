@@ -306,8 +306,11 @@ behavior.
    fed after a later P-frame. A bridge drop sends `video_gap`, and the webview discards
    deltas until the next keyframe instead of painting a corrupted one. A decoder error
    sends `Start` with `video: false`, and the host returns to JPEG crops. The viewer
-   toolbar toggles between H.264 and JPEG for codec isolation, and decoder errors and
-   codec switches are reported with `ViewerLog` to the host log.
+   toolbar toggles between H.264 and JPEG for codec isolation, and a second toggle
+   restarts H.264 with hardware or software decoding. Decoder starts, decoder errors,
+   codec switches, and keyframe gaps are reported with `ViewerLog` to the host log.
+   The host's periodic line reports encoded frames/keys/IDRs, the largest access unit,
+   NAL and slice counts, refused frames, and held deltas.
 7. On exit, the backend sends a close message, emits `viewer-closed` with its viewer id,
    cancels the session, and removes only that entry from the viewer registry. Other tabs
    keep their connections. Only one approval handshake may be in flight at a time because

@@ -50,6 +50,13 @@ pub struct EncodedFrame {
     /// Annex B H.264 access unit.
     pub data: Vec<u8>,
     pub keyframe: bool,
+    /// The encoder marked the sample as a clean point.
+    pub clean: bool,
+    /// The access unit actually contains an IDR slice.
+    pub idr: bool,
+    /// NAL units and coded slices in the access unit, for diagnostics.
+    pub nals: u16,
+    pub slices: u16,
     /// Presentation timestamp in milliseconds, monotonically increasing.
     pub pts_ms: u64,
 }
@@ -58,7 +65,10 @@ struct EncoderInner {
     transform: Option<IMFTransform>,
     events: Option<IMFMediaEventGenerator>,
     output_buffer_size: u32,
-    annex_b: bool,
+    /// Whether the encoder emits Annex B natively. `None` until the first
+    /// sample shows which framing it uses; AVCC samples need converting on
+    /// every frame, not just the first.
+    annex_b: Option<bool>,
     frames: Vec<EncodedFrame>,
     closed: bool,
 }
@@ -145,24 +155,43 @@ impl EncoderInner {
             return Ok(None);
         }
 
-        let data = if self.annex_b {
-            data
-        } else {
-            let converted = avcc_to_annexb(&data);
-            if converted.starts_with(&[0, 0, 0, 1]) || converted.starts_with(&[0, 0, 1]) {
-                self.annex_b = true;
+        let data = match self.annex_b {
+            // The encoder already emits Annex B start codes.
+            Some(true) => data,
+            // AVCC length prefixes must be rewritten on every sample.
+            Some(false) => avcc_to_annexb(&data),
+            None => {
+                if starts_annex_b(&data) {
+                    self.annex_b = Some(true);
+                    data
+                } else {
+                    let converted = avcc_to_annexb(&data);
+                    if starts_annex_b(&converted) {
+                        self.annex_b = Some(false);
+                        converted
+                    } else {
+                        // Unknown framing: pass it through and let the viewer
+                        // decide rather than corrupting a valid stream.
+                        self.annex_b = Some(true);
+                        data
+                    }
+                }
             }
-            converted
         };
 
         let clean = unsafe { sample.GetUINT32(&MFSampleExtension_CleanPoint) }
             .map(|value| value != 0)
             .unwrap_or(false);
-        let keyframe = clean || contains_idr(&data);
+        let (nals, idr, slices) = nal_summary(&data);
+        let keyframe = clean || idr;
         let time = unsafe { sample.GetSampleTime() }.unwrap_or(0);
         Ok(Some(EncodedFrame {
             data,
             keyframe,
+            clean,
+            idr,
+            nals,
+            slices,
             pts_ms: (time.max(0) as u64) * 1000 / 10_000_000,
         }))
     }
@@ -312,7 +341,7 @@ impl H264Encoder {
             transform: Some(transform.clone()),
             events: None,
             output_buffer_size,
-            annex_b: false,
+            annex_b: None,
             frames: Vec::new(),
             closed: false,
         }));
@@ -706,8 +735,12 @@ fn bgra_to_nv12(bgra: &[u8], width: usize, height: usize, output: &mut [u8]) {
     }
 }
 
+fn starts_annex_b(data: &[u8]) -> bool {
+    data.starts_with(&[0, 0, 0, 1]) || data.starts_with(&[0, 0, 1])
+}
+
 fn avcc_to_annexb(data: &[u8]) -> Vec<u8> {
-    if data.starts_with(&[0, 0, 0, 1]) || data.starts_with(&[0, 0, 1]) {
+    if starts_annex_b(data) {
         return data.to_vec();
     }
     let mut output = Vec::with_capacity(data.len() + 16);
@@ -734,7 +767,10 @@ fn avcc_to_annexb(data: &[u8]) -> Vec<u8> {
     }
 }
 
-fn contains_idr(data: &[u8]) -> bool {
+fn nal_summary(data: &[u8]) -> (u16, bool, u16) {
+    let mut nals = 0u16;
+    let mut idr = false;
+    let mut slices = 0u16;
     let mut index = 0;
     while index + 3 < data.len() {
         if data[index] == 0 && data[index + 1] == 0 {
@@ -746,13 +782,36 @@ fn contains_idr(data: &[u8]) -> bool {
                 index += 1;
                 continue;
             };
-            if start < data.len() && data[start] & 0x1f == 5 {
-                return true;
+            if start < data.len() {
+                let nal_type = data[start] & 0x1f;
+                nals = nals.saturating_add(1);
+                if nal_type == 5 {
+                    idr = true;
+                }
+                if nal_type == 1 || nal_type == 5 {
+                    slices = slices.saturating_add(1);
+                }
             }
             index = start;
         } else {
             index += 1;
         }
     }
-    false
+    (nals, idr, slices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avcc_is_converted_every_time() {
+        // Two AVCC length-prefixed NALs: an IDR slice and an SEI.
+        let avcc = [0, 0, 0, 3, 0x65, 0x88, 0x84, 0, 0, 0, 2, 0x06, 0x05];
+        let annex = avcc_to_annexb(&avcc);
+        assert!(starts_annex_b(&annex));
+        assert_eq!(nal_summary(&annex), (2, true, 1));
+        // The same conversion applied to a second sample must also succeed.
+        assert_eq!(avcc_to_annexb(&avcc), annex);
+    }
 }

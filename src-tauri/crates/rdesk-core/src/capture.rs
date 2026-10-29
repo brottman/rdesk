@@ -122,7 +122,28 @@ pub struct LiveSettings {
     video_drops: AtomicU32,
     /// H.264 deltas held back after a lost reference until the next keyframe.
     video_discards: AtomicU32,
+    /// Encoded frames handed to the session writer, and how many were IDRs.
+    video_frames: AtomicU32,
+    video_keyframes: AtomicU32,
+    video_idrs: AtomicU32,
+    /// Largest encoded access unit seen, for buffer/allocation diagnostics.
+    video_max_bytes: AtomicU32,
+    video_max_nals: AtomicU32,
+    video_max_slices: AtomicU32,
     notes: Mutex<Vec<String>>,
+}
+
+/// Counters for the periodic H.264 diagnostic line.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VideoDiagnostics {
+    pub drops: u32,
+    pub discards: u32,
+    pub frames: u32,
+    pub keyframes: u32,
+    pub idrs: u32,
+    pub max_bytes: u32,
+    pub max_nals: u16,
+    pub max_slices: u16,
 }
 
 impl LiveSettings {
@@ -140,6 +161,12 @@ impl LiveSettings {
             encode_ms: AtomicU32::new(0),
             video_drops: AtomicU32::new(0),
             video_discards: AtomicU32::new(0),
+            video_frames: AtomicU32::new(0),
+            video_keyframes: AtomicU32::new(0),
+            video_idrs: AtomicU32::new(0),
+            video_max_bytes: AtomicU32::new(0),
+            video_max_nals: AtomicU32::new(0),
+            video_max_slices: AtomicU32::new(0),
             notes: Mutex::new(Vec::new()),
         }
     }
@@ -224,13 +251,46 @@ impl LiveSettings {
         self.video_discards.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Total encoded frames the viewer's channel refused, and deltas held
-    /// back to protect the decoder's reference chain.
-    pub fn video_diagnostics(&self) -> (u32, u32) {
-        (
-            self.video_drops.load(Ordering::Relaxed),
-            self.video_discards.load(Ordering::Relaxed),
-        )
+    pub fn note_video_frame(
+        &self,
+        keyframe: bool,
+        idr: bool,
+        bytes: usize,
+        nals: u16,
+        slices: u16,
+    ) {
+        self.video_frames.fetch_add(1, Ordering::Relaxed);
+        if keyframe {
+            self.video_keyframes.fetch_add(1, Ordering::Relaxed);
+        }
+        if idr {
+            self.video_idrs.fetch_add(1, Ordering::Relaxed);
+        }
+        self.video_max_bytes
+            .fetch_max(bytes.min(u32::MAX as usize) as u32, Ordering::Relaxed);
+        self.video_max_nals
+            .fetch_max(nals as u32, Ordering::Relaxed);
+        self.video_max_slices
+            .fetch_max(slices as u32, Ordering::Relaxed);
+    }
+
+    /// Forwarded frames, IDRs, largest access unit, refused frames, and held
+    /// deltas. The keyframe ratio tells whether the encoder is really emitting
+    /// a delta chain or marking most samples as clean points.
+    pub fn video_diagnostics(&self) -> VideoDiagnostics {
+        VideoDiagnostics {
+            drops: self.video_drops.load(Ordering::Relaxed),
+            discards: self.video_discards.load(Ordering::Relaxed),
+            frames: self.video_frames.load(Ordering::Relaxed),
+            keyframes: self.video_keyframes.load(Ordering::Relaxed),
+            idrs: self.video_idrs.load(Ordering::Relaxed),
+            max_bytes: self.video_max_bytes.load(Ordering::Relaxed),
+            max_nals: self.video_max_nals.load(Ordering::Relaxed).min(u16::MAX as u32) as u16,
+            max_slices: self
+                .video_max_slices
+                .load(Ordering::Relaxed)
+                .min(u16::MAX as u32) as u16,
+        }
     }
 
     /// One-shot diagnostics from the capture supervisor, surfaced in the
@@ -314,12 +374,20 @@ mod stream_impl {
 
     fn push_video_frame(
         frame_tx: &SyncSender<crate::protocol::Frame>,
+        settings: &LiveSettings,
         item: EncodedFrame,
         width: u32,
         height: u32,
         screen_width: u32,
         screen_height: u32,
     ) -> bool {
+        settings.note_video_frame(
+            item.keyframe,
+            item.idr,
+            item.data.len(),
+            item.nals,
+            item.slices,
+        );
         frame_tx
             .try_send(crate::protocol::Frame {
                 jpeg: item.data,
@@ -1247,6 +1315,7 @@ mod stream_impl {
                             }
                             if !push_video_frame(
                                 &frame_tx,
+                                &settings,
                                 item,
                                 video_width,
                                 video_height,
@@ -1285,6 +1354,7 @@ mod stream_impl {
                             }
                             if !push_video_frame(
                                 &frame_tx,
+                                &settings,
                                 item,
                                 video_width,
                                 video_height,
@@ -1416,6 +1486,7 @@ mod stream_impl {
                         }
                         if !push_video_frame(
                             &frame_tx,
+                            &settings,
                             item,
                             video_width,
                             video_height,
@@ -1576,6 +1647,7 @@ mod stream_impl {
                                 }
                                 if !push_video_frame(
                                     &frame_tx,
+                                    &settings,
                                     item,
                                     video_width,
                                     video_height,

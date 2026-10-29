@@ -109,6 +109,10 @@ export function ViewerPage({
   const [loginStatus, setLoginStatus] = useState<string | null>(null);
   const [unlockFirst, setUnlockFirst] = useState(true);
   const [videoCodec, setVideoCodec] = useState("");
+  const [videoAcceleration, setVideoAcceleration] = useState<"hardware" | "software">(
+    "hardware",
+  );
+  const videoAccelerationRef = useRef<"hardware" | "software">("hardware");
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -351,12 +355,16 @@ export function ViewerPage({
         decoder.configure({
           codec,
           optimizeForLatency: true,
-          hardwareAcceleration: "prefer-hardware",
+          hardwareAcceleration:
+            videoAccelerationRef.current === "hardware"
+              ? "prefer-hardware"
+              : "prefer-software",
         });
         videoDecoderRef.current = decoder;
         videoModeRef.current = true;
         awaitingKeyframeRef.current = true;
         lastVideoPtsRef.current = 0;
+        reportVideoIssue(`H.264 decoder started (${videoAccelerationRef.current})`, true);
         setVideoCodec(codec);
       } catch (error) {
         reportVideoIssue(
@@ -386,6 +394,21 @@ export function ViewerPage({
       qualityRef.current === "auto" ? autoPresetRef.current : qualityRef.current;
     sendPresetStart(next, true);
   }, [reportVideoIssue, sendJpegFallback, sendPresetStart]);
+
+  /**
+   * Restarts the H.264 decoder with the other acceleration mode and asks the
+   * host for a keyframe. Software decode isolates a GPU decoder bug from a
+   * corrupt encoded stream.
+   */
+  const toggleVideoAcceleration = useCallback(() => {
+    const next = videoAccelerationRef.current === "hardware" ? "software" : "hardware";
+    videoAccelerationRef.current = next;
+    setVideoAcceleration(next);
+    if (!videoCodec || !videoModeRef.current) return;
+    startVideoDecoder(videoCodec);
+    pendingFramesRef.current = [];
+    sendJson({ t: "request_keyframe" });
+  }, [sendJson, startVideoDecoder, videoCodec]);
 
   const drawFullFrame = useCallback((bitmap: ImageBitmap) => {
     const canvas = canvasRef.current;
@@ -616,7 +639,12 @@ export function ViewerPage({
       if (!aliveRef.current) return;
       if (event.data instanceof Blob) {
         // Background tabs stay connected and only skip JPEG decoding.
-        if (!activeRef.current) return;
+        if (!activeRef.current) {
+          // Skipped H.264 frames break the decoder's reference chain, so hold
+          // the picture until a keyframe when this pane becomes active again.
+          if (videoModeRef.current) awaitingKeyframeRef.current = true;
+          return;
+        }
         if (videoModeRef.current) {
           void handleVideoFrame(event.data);
         } else {
@@ -754,6 +782,14 @@ export function ViewerPage({
       wsRef.current = null;
     };
   }, [enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, session.wsUrl, startVideoDecoder, stopVideoDecoder]);
+
+  // Coming back to this pane after another session may have skipped H.264
+  // frames, so wait for a fresh keyframe instead of decoding orphaned deltas.
+  useEffect(() => {
+    if (!active || !videoModeRef.current) return;
+    awaitingKeyframeRef.current = true;
+    sendJson({ t: "request_keyframe" });
+  }, [active, sendJson]);
 
   useEffect(() => {
     if (!ended) return;
@@ -1270,6 +1306,21 @@ export function ViewerPage({
             <Video size={14} />
             {videoCodec ? "H.264" : "JPEG"}
           </button>
+          {videoCodec && (
+            <button
+              type="button"
+              className="viewer-tool"
+              onClick={toggleVideoAcceleration}
+              disabled={!!ended}
+              title={
+                videoAcceleration === "hardware"
+                  ? "H.264 is decoding on the GPU. Switch to software decode to test the decoder against the encoded stream."
+                  : "H.264 is decoding in software. Switch back to the GPU decoder."
+              }
+            >
+              {videoAcceleration === "hardware" ? "HW decode" : "SW decode"}
+            </button>
+          )}
         </div>
 
         {signInOpen && !ended && (
