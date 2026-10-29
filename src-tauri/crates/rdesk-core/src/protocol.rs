@@ -215,7 +215,10 @@ impl CaptureSettings {
 
 pub struct Frame {
     pub jpeg: Vec<u8>,
-    /// Encoded image size (full frame) or crop size (partial frame).
+    /// One or more dirty-region crops. Empty for full frames and for the
+    /// single-crop form, which keeps the first partial release compatible.
+    pub regions: Vec<FrameRegion>,
+    /// Encoded image size (full frame) or crop size (single partial frame).
     pub width: u32,
     pub height: u32,
     /// Crop origin and screen size. Full frames use 0,0 and the screen size.
@@ -226,9 +229,18 @@ pub struct Frame {
     pub partial: bool,
 }
 
+pub struct FrameRegion {
+    pub jpeg: Vec<u8>,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Magic that starts the per-frame header in a partial-capable session.
 pub const FRAME_MAGIC: u32 = 0x5244_4631; // "RDF1"
 pub const FRAME_FLAG_PARTIAL: u8 = 1 << 0;
+pub const FRAME_FLAG_MULTI: u8 = 1 << 1;
 /// `magic u32 | flags u8 | reserved u8 | x u16 | y u16 | w u16 | h u16 |
 /// screen_w u16 | screen_h u16`, all big-endian. A viewer that never asked for
 /// partial frames gets raw JPEG records without this header, so the format is
@@ -241,21 +253,43 @@ impl Frame {
         if !with_header {
             return std::borrow::Cow::Borrowed(&self.jpeg);
         }
-        let mut payload = Vec::with_capacity(FRAME_HEADER_LEN + self.jpeg.len());
+        let multi = !self.regions.is_empty();
+        let mut flags = if self.partial { FRAME_FLAG_PARTIAL } else { 0 };
+        if multi {
+            flags |= FRAME_FLAG_MULTI;
+        }
+        let mut payload = Vec::with_capacity(FRAME_HEADER_LEN + self.jpeg.len() + 2);
         payload.extend_from_slice(&FRAME_MAGIC.to_be_bytes());
-        payload.push(if self.partial { FRAME_FLAG_PARTIAL } else { 0 });
+        payload.push(flags);
         payload.push(0);
+        let header_rect = if multi {
+            (0, 0, 0, 0)
+        } else {
+            (self.x, self.y, self.width, self.height)
+        };
         for value in [
-            self.x,
-            self.y,
-            self.width,
-            self.height,
+            header_rect.0,
+            header_rect.1,
+            header_rect.2,
+            header_rect.3,
             self.screen_width,
             self.screen_height,
         ] {
             payload.extend_from_slice(&(value.min(u16::MAX as u32) as u16).to_be_bytes());
         }
-        payload.extend_from_slice(&self.jpeg);
+        if multi {
+            payload.extend_from_slice(&(self.regions.len().min(u16::MAX as usize) as u16).to_be_bytes());
+            for region in &self.regions {
+                for value in [region.x, region.y, region.width, region.height] {
+                    payload
+                        .extend_from_slice(&(value.min(u16::MAX as u32) as u16).to_be_bytes());
+                }
+                payload.extend_from_slice(&(region.jpeg.len() as u32).to_be_bytes());
+                payload.extend_from_slice(&region.jpeg);
+            }
+        } else {
+            payload.extend_from_slice(&self.jpeg);
+        }
         std::borrow::Cow::Owned(payload)
     }
 }
@@ -375,6 +409,7 @@ mod tests {
     fn frame_header_is_self_describing() {
         let frame = Frame {
             jpeg: vec![0xFF, 0xD8, 0xFF],
+            regions: Vec::new(),
             width: 320,
             height: 180,
             x: 40,
@@ -400,6 +435,7 @@ mod tests {
     fn sessions_without_partial_frames_keep_raw_jpeg() {
         let frame = Frame {
             jpeg: vec![0xFF, 0xD8],
+            regions: Vec::new(),
             width: 10,
             height: 10,
             x: 0,
@@ -409,5 +445,40 @@ mod tests {
             partial: false,
         };
         assert_eq!(&frame.payload(false)[..], &frame.jpeg[..]);
+    }
+
+    #[test]
+    fn multi_region_frame_lists_each_crop() {
+        let frame = Frame {
+            jpeg: Vec::new(),
+            regions: vec![FrameRegion {
+                jpeg: vec![0xAA, 0xBB],
+                x: 10,
+                y: 20,
+                width: 30,
+                height: 40,
+            }],
+            width: 0,
+            height: 0,
+            x: 0,
+            y: 0,
+            screen_width: 1920,
+            screen_height: 1080,
+            partial: true,
+        };
+        let payload = frame.payload(true);
+        assert_eq!(&payload[..4], &FRAME_MAGIC.to_be_bytes());
+        assert_eq!(payload[4] & FRAME_FLAG_PARTIAL, FRAME_FLAG_PARTIAL);
+        assert_eq!(payload[4] & FRAME_FLAG_MULTI, FRAME_FLAG_MULTI);
+        assert_eq!(u16::from_be_bytes([payload[18], payload[19]]), 1);
+        assert_eq!(u16::from_be_bytes([payload[20], payload[21]]), 10);
+        assert_eq!(u16::from_be_bytes([payload[22], payload[23]]), 20);
+        assert_eq!(u16::from_be_bytes([payload[24], payload[25]]), 30);
+        assert_eq!(u16::from_be_bytes([payload[26], payload[27]]), 40);
+        assert_eq!(
+            u32::from_be_bytes([payload[28], payload[29], payload[30], payload[31]]),
+            2
+        );
+        assert_eq!(&payload[32..], &[0xAA, 0xBB]);
     }
 }

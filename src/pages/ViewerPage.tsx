@@ -246,6 +246,39 @@ export function ViewerPage({
     canvas.style.height = `${Math.max(1, Math.round(height * scale))}px`;
   }, []);
 
+  const drawFullFrame = useCallback((bitmap: ImageBitmap) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !aliveRef.current) return;
+    if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+    if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+    // Resizing the canvas clears it, which is exactly what a full frame wants.
+    const context = canvas.getContext("2d", { alpha: false });
+    context?.drawImage(bitmap, 0, 0);
+    if (!frameReadyRef.current) {
+      frameReadyRef.current = true;
+      setFrameReady(true);
+    }
+  }, []);
+
+  /** Paint a dirty crop at the same scale as the persistent canvas. */
+  const drawCrop = useCallback(
+    (bitmap: ImageBitmap, x: number, y: number, screenWidth: number, screenHeight: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas || !aliveRef.current) return;
+      const context = canvas.getContext("2d", { alpha: false });
+      const scaleX = canvas.width / screenWidth;
+      const scaleY = canvas.height / screenHeight;
+      context?.drawImage(
+        bitmap,
+        Math.round(x * scaleX),
+        Math.round(y * scaleY),
+        bitmap.width,
+        bitmap.height,
+      );
+    },
+    [],
+  );
+
   const decodeNext = useCallback(async () => {
     if (decodingRef.current) return;
     decodingRef.current = true;
@@ -255,55 +288,69 @@ export function ViewerPage({
         if (!blob) break;
         const startedAt = performance.now();
         try {
-          let image = blob;
-          let partial = false;
-          let originX = 0;
-          let originY = 0;
-          let screenWidth = 0;
-          let screenHeight = 0;
-          if (blob.size > FRAME_HEADER_LEN) {
-            const header = new DataView(
+          let header: DataView | null = null;
+          if (blob.size >= FRAME_HEADER_LEN) {
+            const view = new DataView(
               await blob.slice(0, FRAME_HEADER_LEN).arrayBuffer(),
             );
-            if (header.getUint32(0, false) === FRAME_MAGIC) {
-              partial = (header.getUint8(4) & 1) !== 0;
-              originX = header.getUint16(6, false);
-              originY = header.getUint16(8, false);
-              screenWidth = header.getUint16(14, false);
-              screenHeight = header.getUint16(16, false);
-              image = blob.slice(FRAME_HEADER_LEN);
-            }
+            if (view.getUint32(0, false) === FRAME_MAGIC) header = view;
           }
-          if (partial && (!frameReadyRef.current || screenWidth === 0 || screenHeight === 0)) {
-            // The host always sends a full frame first; ignore strays.
-            continue;
-          }
-          const bitmap = await createImageBitmap(image);
-          const canvas = canvasRef.current;
-          if (canvas && aliveRef.current) {
-            const context = canvas.getContext("2d", { alpha: false });
-            if (partial) {
-              // Paint the crop at the same scale as the persistent canvas.
-              const scaleX = canvas.width / screenWidth;
-              const scaleY = canvas.height / screenHeight;
-              context?.drawImage(
-                bitmap,
-                Math.round(originX * scaleX),
-                Math.round(originY * scaleY),
-                bitmap.width,
-                bitmap.height,
-              );
-            } else {
-              if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
-              if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
-              context?.drawImage(bitmap, 0, 0);
-              if (!frameReadyRef.current) {
-                frameReadyRef.current = true;
-                setFrameReady(true);
+
+          if (!header) {
+            // An older host, or a session that never negotiated partial frames.
+            const bitmap = await createImageBitmap(blob);
+            drawFullFrame(bitmap);
+            bitmap.close();
+          } else {
+            const flags = header.getUint8(4);
+            const partial = (flags & 1) !== 0;
+            const multi = (flags & 2) !== 0;
+            const screenWidth = header.getUint16(14, false);
+            const screenHeight = header.getUint16(16, false);
+
+            if (multi) {
+              if (frameReadyRef.current && screenWidth > 0 && screenHeight > 0) {
+                const countView = new DataView(
+                  await blob.slice(FRAME_HEADER_LEN, FRAME_HEADER_LEN + 2).arrayBuffer(),
+                );
+                const count = countView.getUint16(0, false);
+                let offset = FRAME_HEADER_LEN + 2;
+                for (let i = 0; i < count && offset + 12 <= blob.size; i += 1) {
+                  const meta = new DataView(
+                    await blob.slice(offset, offset + 12).arrayBuffer(),
+                  );
+                  const cropX = meta.getUint16(0, false);
+                  const cropY = meta.getUint16(2, false);
+                  const length = meta.getUint32(8, false);
+                  offset += 12;
+                  if (length === 0 || offset + length > blob.size) break;
+                  const bitmap = await createImageBitmap(
+                    blob.slice(offset, offset + length),
+                  );
+                  drawCrop(bitmap, cropX, cropY, screenWidth, screenHeight);
+                  bitmap.close();
+                  offset += length;
+                }
               }
+            } else {
+              const bitmap = await createImageBitmap(blob.slice(FRAME_HEADER_LEN));
+              if (partial) {
+                if (frameReadyRef.current && screenWidth > 0 && screenHeight > 0) {
+                  drawCrop(
+                    bitmap,
+                    header.getUint16(6, false),
+                    header.getUint16(8, false),
+                    screenWidth,
+                    screenHeight,
+                  );
+                }
+              } else {
+                drawFullFrame(bitmap);
+              }
+              bitmap.close();
             }
           }
-          bitmap.close();
+
           const elapsed = performance.now() - startedAt;
           const auto = autoStatsRef.current;
           auto.decodeMs = auto.decodeMs === 0 ? elapsed : auto.decodeMs * 0.8 + elapsed * 0.2;
@@ -316,7 +363,7 @@ export function ViewerPage({
       fitCanvas();
       if (pendingFramesRef.current.length) void decodeNext();
     }
-  }, [fitCanvas]);
+  }, [drawCrop, drawFullFrame, fitCanvas]);
 
   const enqueueFrame = useCallback(
     (blob: Blob) => {

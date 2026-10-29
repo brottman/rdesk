@@ -515,6 +515,7 @@ mod stream_impl {
                 .map_err(|e| format!("JPEG encode failed: {e}"))?;
             let frame = crate::protocol::Frame {
                 jpeg,
+                regions: Vec::new(),
                 width,
                 height,
                 x: 0,
@@ -551,6 +552,7 @@ mod stream_impl {
                 .map_err(|e| format!("JPEG encode failed: {e}"))?;
             let frame = crate::protocol::Frame {
                 jpeg,
+                regions: Vec::new(),
                 width: target_width,
                 height: target_height,
                 x: 0,
@@ -573,14 +575,13 @@ mod stream_impl {
         screen_height: u32,
         rect: (u32, u32, u32, u32),
         settings: CaptureSettings,
-        tx: &SyncSender<crate::protocol::Frame>,
         scratch: &mut Vec<u8>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<crate::protocol::FrameRegion>, String> {
         let (x, y, w, h) = rect;
         let x2 = (x + w).min(screen_width);
         let y2 = (y + h).min(screen_height);
         if screen_width == 0 || screen_height == 0 || x >= x2 || y >= y2 {
-            return Ok(());
+            return Ok(None);
         }
 
         let target_screen_width = screen_width.min(settings.max_width as u32).max(1);
@@ -644,18 +645,14 @@ mod stream_impl {
                 .map_err(|e| format!("JPEG encode failed: {e}"))?;
         }
 
-        let frame = crate::protocol::Frame {
+        let frame = crate::protocol::FrameRegion {
             jpeg,
             width: target_width,
             height: target_height,
             x,
             y,
-            screen_width,
-            screen_height,
-            partial: true,
         };
-        let _ = tx.try_send(frame);
-        Ok(())
+        Ok(Some(frame))
     }
 
     /// BitBlt fallback for desktops where Windows Graphics Capture cannot start
@@ -874,36 +871,33 @@ mod stream_impl {
         })
     }
 
-    fn merge_bounds(
-        bounds: &mut Option<(i32, i32, i32, i32)>,
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-        width: u32,
-        height: u32,
-    ) {
-        let left = left.max(0);
-        let top = top.max(0);
-        let right = right.min(width as i32);
-        let bottom = bottom.min(height as i32);
-        if right <= left || bottom <= top {
-            return;
-        }
-        *bounds = Some(match *bounds {
-            Some((l, t, r, b)) => (l.min(left), t.min(top), r.max(right), b.max(bottom)),
-            None => (left, top, right, bottom),
-        });
+    const DIRTY_TILE: u32 = 64;
+    const MAX_CROPS: usize = 12;
+
+    struct DirtyRegion {
+        rects: Vec<(u32, u32, u32, u32)>,
+        area: u64,
+        bbox: (u32, u32, u32, u32),
     }
 
-    /// Union of the dirty and moved rectangles reported for the frame, in
-    /// screen coordinates. `None` means the desktop pixels did not change.
+    /// Dirty and moved rectangles, coalesced on a coarse grid so a frame with
+    /// many scattered changes still becomes a handful of crops. `None` means
+    /// the desktop pixels did not change.
     fn dxgi_dirty_region(
         duplication: &IDXGIOutputDuplication,
         width: u32,
         height: u32,
-    ) -> Option<(u32, u32, u32, u32)> {
-        let mut bounds: Option<(i32, i32, i32, i32)> = None;
+    ) -> Option<DirtyRegion> {
+        let mut raw: Vec<(i32, i32, i32, i32)> = Vec::new();
+        let mut push = |left: i32, top: i32, right: i32, bottom: i32| {
+            let left = left.max(0);
+            let top = top.max(0);
+            let right = right.min(width as i32);
+            let bottom = bottom.min(height as i32);
+            if right > left && bottom > top {
+                raw.push((left, top, right, bottom));
+            }
+        };
 
         let rect_size = std::mem::size_of::<RECT>() as u32;
         let mut bytes = 0u32;
@@ -920,15 +914,7 @@ mod stream_impl {
             .is_ok()
             {
                 for rect in &rects {
-                    merge_bounds(
-                        &mut bounds,
-                        rect.left,
-                        rect.top,
-                        rect.right,
-                        rect.bottom,
-                        width,
-                        height,
-                    );
+                    push(rect.left, rect.top, rect.right, rect.bottom);
                 }
             }
         }
@@ -949,26 +935,109 @@ mod stream_impl {
             {
                 for rect in &rects {
                     let destination = rect.DestinationRect;
-                    merge_bounds(
-                        &mut bounds,
+                    push(
                         destination.left,
                         destination.top,
                         destination.right,
                         destination.bottom,
-                        width,
-                        height,
                     );
                 }
             }
         }
+        drop(push);
 
-        bounds.map(|(left, top, right, bottom)| {
-            (
-                left as u32,
-                top as u32,
-                (right - left) as u32,
-                (bottom - top) as u32,
-            )
+        if raw.is_empty() || width == 0 || height == 0 {
+            return None;
+        }
+
+        let cols = width.div_ceil(DIRTY_TILE) as usize;
+        let rows = height.div_ceil(DIRTY_TILE) as usize;
+        let mut marked = vec![false; cols * rows];
+        for (left, top, right, bottom) in &raw {
+            let c0 = (*left as u32 / DIRTY_TILE) as usize;
+            let c1 = ((*right - 1) as u32 / DIRTY_TILE) as usize;
+            let r0 = (*top as u32 / DIRTY_TILE) as usize;
+            let r1 = ((*bottom - 1) as u32 / DIRTY_TILE) as usize;
+            for row in r0..=r1 {
+                for col in c0..=c1 {
+                    marked[row * cols + col] = true;
+                }
+            }
+        }
+
+        // Build horizontal runs per row, then extend runs that stay identical
+        // into a single rectangle.
+        let mut merged: Vec<(usize, usize, usize, usize)> = Vec::new();
+        let mut active: Vec<(usize, usize, usize)> = Vec::new();
+        for row in 0..rows {
+            let mut runs = Vec::new();
+            let mut col = 0;
+            while col < cols {
+                if !marked[row * cols + col] {
+                    col += 1;
+                    continue;
+                }
+                let start = col;
+                while col < cols && marked[row * cols + col] {
+                    col += 1;
+                }
+                runs.push((start, col));
+            }
+            let mut next_active = Vec::new();
+            for (start, end) in runs {
+                if let Some(pos) = active
+                    .iter()
+                    .position(|(s, e, _)| *s == start && *e == end)
+                {
+                    let (_, _, start_row) = active.remove(pos);
+                    next_active.push((start, end, start_row));
+                } else {
+                    next_active.push((start, end, row));
+                }
+            }
+            for (start, end, start_row) in active.drain(..) {
+                merged.push((start, end, start_row, row));
+            }
+            active = next_active;
+        }
+        for (start, end, start_row) in active.drain(..) {
+            merged.push((start, end, start_row, rows));
+        }
+
+        let rects: Vec<(u32, u32, u32, u32)> = merged
+            .into_iter()
+            .map(|(start, end, start_row, end_row)| {
+                let x = (start as u32 * DIRTY_TILE).min(width);
+                let y = (start_row as u32 * DIRTY_TILE).min(height);
+                let x2 = (end as u32 * DIRTY_TILE).min(width);
+                let y2 = (end_row as u32 * DIRTY_TILE).min(height);
+                (x, y, x2 - x, y2 - y)
+            })
+            .filter(|(_, _, w, h)| *w > 0 && *h > 0)
+            .collect();
+        if rects.is_empty() {
+            return None;
+        }
+
+        let area = rects
+            .iter()
+            .map(|(_, _, w, h)| *w as u64 * *h as u64)
+            .sum();
+        let bbox = rects.iter().fold(
+            (u32::MAX, u32::MAX, 0, 0),
+            |(left, top, right, bottom), (x, y, w, h)| {
+                (
+                    left.min(*x),
+                    top.min(*y),
+                    right.max(x + w),
+                    bottom.max(y + h),
+                )
+            },
+        );
+        Some(DirtyRegion {
+            rects,
+            area,
+            bbox: (bbox.0, bbox.1, bbox.2 - bbox.0, bbox.3 - bbox.1),
         })
     }
 
@@ -1136,30 +1205,78 @@ mod stream_impl {
 
             let mut encoded_partial = false;
             if !full_needed {
-                if let Some((x, y, w, h)) = dirty {
-                    let changed = w as u64 * h as u64 * 100;
+                if let Some(dirty) = dirty.as_ref() {
                     let screen = desc.Width as u64 * desc.Height as u64;
-                    if changed <= screen * 60 {
-                        let encode_started = Instant::now();
-                        if let Err(err) = encode_region(
-                            &session.scratch,
-                            desc.Width,
-                            desc.Height,
-                            (x, y, w, h),
-                            current,
-                            &frame_tx,
-                            &mut session.crop_scratch,
-                        ) {
-                            settings.note(format!(
-                                "capture backend: DXGI region encode failed ({err})"
-                            ));
-                            break;
+                    if dirty.area * 100 <= screen * 60 {
+                        // Too many crops costs more in JPEG headers than it
+                        // saves, so collapse to the shared bounding box.
+                        let crops: Vec<(u32, u32, u32, u32)> = if dirty.rects.len() > MAX_CROPS {
+                            let (x, y, w, h) = dirty.bbox;
+                            if w as u64 * h as u64 * 100 > screen * 60 {
+                                Vec::new()
+                            } else {
+                                vec![(x, y, w, h)]
+                            }
+                        } else {
+                            dirty.rects.clone()
+                        };
+                        if !crops.is_empty() {
+                            let encode_started = Instant::now();
+                            let mut regions = Vec::with_capacity(crops.len());
+                            for (x, y, w, h) in crops {
+                                match encode_region(
+                                    &session.scratch,
+                                    desc.Width,
+                                    desc.Height,
+                                    (x, y, w, h),
+                                    current,
+                                    &mut session.crop_scratch,
+                                ) {
+                                    Ok(Some(region)) => regions.push(region),
+                                    Ok(None) => {}
+                                    Err(err) => {
+                                        settings.note(format!(
+                                            "capture backend: DXGI region encode failed ({err})"
+                                        ));
+                                        break;
+                                    }
+                                }
+                            }
+                            if !regions.is_empty() {
+                                let frame = if regions.len() == 1 {
+                                    let region = regions.pop().unwrap();
+                                    crate::protocol::Frame {
+                                        jpeg: region.jpeg,
+                                        regions: Vec::new(),
+                                        width: region.width,
+                                        height: region.height,
+                                        x: region.x,
+                                        y: region.y,
+                                        screen_width: desc.Width,
+                                        screen_height: desc.Height,
+                                        partial: true,
+                                    }
+                                } else {
+                                    crate::protocol::Frame {
+                                        jpeg: Vec::new(),
+                                        regions,
+                                        width: 0,
+                                        height: 0,
+                                        x: 0,
+                                        y: 0,
+                                        screen_width: desc.Width,
+                                        screen_height: desc.Height,
+                                        partial: true,
+                                    }
+                                };
+                                let _ = frame_tx.try_send(frame);
+                                settings.set_timings(
+                                    capture_ms,
+                                    encode_started.elapsed().as_secs_f32() * 1000.0,
+                                );
+                                encoded_partial = true;
+                            }
                         }
-                        settings.set_timings(
-                            capture_ms,
-                            encode_started.elapsed().as_secs_f32() * 1000.0,
-                        );
-                        encoded_partial = true;
                     }
                 }
             }
