@@ -359,10 +359,14 @@ screen. This uses the existing encrypted record channel; no new transport is inv
   because the secure attention sequence reveals the sign-in screen. The viewer exposes this
   as **Swipe up the lock screen first** (on by default) and routes **Password only** through
   `Login` so it submits the password and presses Enter.
+- The host reports the live secure-desktop state (`secure`) in `Stats`; the viewer closes the
+  sign-in panel automatically when the host leaves Winlogon after a successful unlock.
 - `SendSas` generates Ctrl+Alt+Del with `SendSAS(FALSE)` from `sas.dll`. The service agent
   runs as SYSTEM, so the services-only `SoftwareSASGeneration` policy (1) is enough. The
   host advertises `sas` only when that policy is enabled. `Login` can request SAS first
-  and waits 900 ms for the desktop switch before typing.
+  and waits 900 ms for the desktop switch before typing. The toolbar **Ctrl+Alt+Del** button
+  sends the same SAS immediately; the panel’s **Press Ctrl+Alt+Del first** checkbox only
+  does it as part of the sign-in sequence.
 - All three commands are gated by the host's `allow_input`. The host logs that a viewer
   typed text or requested sign-in, but never logs the account or password.
 - The viewer stores Windows sign-ins in `%APPDATA%\com.rdesk.desktop\login_credentials.json`,

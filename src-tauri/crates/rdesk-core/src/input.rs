@@ -332,7 +332,9 @@ impl InputState {
 #[cfg(windows)]
 mod worker {
     use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+    use std::sync::Arc;
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -354,16 +356,27 @@ mod worker {
     pub struct InputWorker {
         tx: Sender<InputCommand>,
         thread: Option<JoinHandle<()>>,
+        secure: Arc<AtomicBool>,
     }
 
     impl InputWorker {
         pub fn start(monitor: Monitor) -> Self {
             let (tx, rx) = mpsc::channel();
+            let secure = Arc::new(AtomicBool::new(false));
+            let secure_thread = secure.clone();
             let thread = std::thread::Builder::new()
                 .name("rdesk-input".to_string())
-                .spawn(move || worker_loop(monitor, rx))
+                .spawn(move || worker_loop(monitor, rx, secure_thread))
                 .ok();
-            Self { tx, thread }
+            Self {
+                tx,
+                thread,
+                secure,
+            }
+        }
+
+        pub fn secure_desktop(&self) -> bool {
+            self.secure.load(Ordering::Relaxed)
         }
 
         pub fn apply(&self, message: ClientMsg) {
@@ -392,7 +405,7 @@ mod worker {
         }
     }
 
-    fn worker_loop(monitor: Monitor, rx: Receiver<InputCommand>) {
+    fn worker_loop(monitor: Monitor, rx: Receiver<InputCommand>, secure: Arc<AtomicBool>) {
         let mut state = InputState::new(monitor.clone());
         let mut configured = monitor;
         let mut current_name: Option<String> = None;
@@ -413,7 +426,9 @@ mod worker {
                             }
                             current_desktop = handle;
                             current_name = Some(name.clone());
-                            state.set_secure_desktop(name != "Default");
+                            let is_secure = name != "Default";
+                            state.set_secure_desktop(is_secure);
+                            secure.store(is_secure, Ordering::Relaxed);
                             configured = select_monitor(configured.index, &configured);
                             state.set_monitor(configured.clone());
                             eprintln!("input desktop: {name}");
@@ -432,7 +447,9 @@ mod worker {
                     // changes; use the live desktop name rather than waiting
                     // for the next 250 ms probe.
                     if matches!(&message, ClientMsg::Login { dismiss_lock: true, .. }) {
-                        state.set_secure_desktop(desktop::input_desktop_name() != "Default");
+                        let is_secure = desktop::input_desktop_name() != "Default";
+                        state.set_secure_desktop(is_secure);
+                        secure.store(is_secure, Ordering::Relaxed);
                     }
                     if let Err(err) = state.apply(&message) {
                         eprintln!("input injection warning: {err}");
@@ -479,6 +496,9 @@ impl InputWorker {
     pub fn apply(&self, _message: ClientMsg) {}
     pub fn release_all(&self) {}
     pub fn set_monitor(&self, _monitor: Monitor) {}
+    pub fn secure_desktop(&self) -> bool {
+        false
+    }
     pub fn stop(&mut self) {}
 }
 

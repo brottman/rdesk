@@ -561,6 +561,10 @@ pub async fn session(
                     let _ = ctrl_tx.send(ServerMsg::InputState { enabled: allowed });
                 }
                 let (capture_ms, encode_ms) = live.timings();
+                let secure = input_worker
+                    .as_ref()
+                    .map(|worker| worker.secure_desktop())
+                    .unwrap_or(false);
                 let stats = ServerMsg::Stats {
                     fps: frames as f32,
                     kbps: (bytes.saturating_mul(8) / 1000) as f32,
@@ -569,6 +573,7 @@ pub async fn session(
                     input_enabled: allowed,
                     capture_ms,
                     encode_ms,
+                    secure,
                 };
                 let _ = ctrl_tx.send(stats);
                 for note in live.take_notes() {

@@ -23,6 +23,8 @@ interface ViewerStats {
   width: number;
   height: number;
   inputEnabled: boolean;
+  /** The host is showing the Winlogon/UAC secure desktop. */
+  secure: boolean;
   fps: number;
   kbps: number;
   captureMs: number;
@@ -79,6 +81,7 @@ export function ViewerPage({
     width: session.width,
     height: session.height,
     inputEnabled: session.inputEnabled,
+    secure: false,
     fps: 0,
     kbps: 0,
     captureMs: 0,
@@ -136,6 +139,7 @@ export function ViewerPage({
   const autoCeilingRef = useRef(PRESET_ORDER.length - 1);
   const hostFpsRef = useRef(0);
   const savedLoginRef = useRef(false);
+  const wasSecureRef = useRef(false);
   const autoStatsRef = useRef<AutoStats>({
     received: 0,
     dropped: 0,
@@ -566,6 +570,7 @@ export function ViewerPage({
           fitDisplay?: boolean;
           secureLogin?: boolean;
           sas?: boolean;
+          secure?: boolean;
           fps?: number;
           kbps?: number;
           captureMs?: number;
@@ -595,6 +600,7 @@ export function ViewerPage({
               width: message.width ?? current.width,
               height: message.height ?? current.height,
               inputEnabled: message.inputEnabled ?? current.inputEnabled,
+              secure: message.secure ?? current.secure,
               fps: message.fps ?? current.fps,
               kbps: message.kbps ?? current.kbps,
               captureMs: message.captureMs ?? current.captureMs,
@@ -678,6 +684,16 @@ export function ViewerPage({
     releaseRemoteInput();
     wsRef.current?.close();
   }, [ended, releaseRemoteInput, stopVideoDecoder]);
+
+  useEffect(() => {
+    if (wasSecureRef.current && !stats.secure && signInOpen) {
+      setSignInOpen(false);
+      setLoginPassword("");
+      setShowLoginPassword(false);
+      setLoginStatus(null);
+    }
+    wasSecureRef.current = stats.secure;
+  }, [signInOpen, stats.secure]);
 
   useEffect(() => () => stopVideoDecoder(), [stopVideoDecoder]);
 
@@ -1135,7 +1151,7 @@ export function ViewerPage({
               type="button"
               className="viewer-tool"
               onClick={sendSas}
-              title="Send Ctrl+Alt+Del to the remote desktop"
+              title="Send Ctrl+Alt+Del to the remote machine. At the lock screen this shows the sign-in/security options; on the desktop it opens the Ctrl+Alt+Del menu."
             >
               Ctrl+Alt+Del
             </button>

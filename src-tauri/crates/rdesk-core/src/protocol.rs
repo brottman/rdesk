@@ -156,6 +156,9 @@ pub enum ServerMsg {
         capture_ms: f32,
         #[serde(default)]
         encode_ms: f32,
+        /// The input worker is attached to the Winlogon/UAC desktop.
+        #[serde(default)]
+        secure: bool,
     },
     InputState {
         enabled: bool,

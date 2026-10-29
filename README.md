@@ -45,7 +45,8 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 - **Remote Windows sign-in** — the service host follows the lock and sign-in screens, swipes
   up the lock-screen curtain when needed, and the viewer can type a saved account and
   password into them, optionally pressing Ctrl+Alt+Del first. The credentials are encrypted
-  with Windows DPAPI on the viewer and sent only on the explicit **Sign in** action.
+  with Windows DPAPI on the viewer and sent only on the explicit **Sign in** action. The
+  panel closes automatically once the host leaves the secure desktop.
 - **Host-controlled view-only mode** — turn remote input off without ending the session.
 - **Hardware H.264** — on machines with an NVENC/AMF/Quick Sync Media Foundation encoder,
   the host streams H.264 at the preset width (1600 px for Speed/Balanced, 1920 for Quality)
