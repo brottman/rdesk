@@ -118,6 +118,10 @@ pub struct LiveSettings {
     cursor_shape: Mutex<&'static str>,
     capture_ms: AtomicU32,
     encode_ms: AtomicU32,
+    /// Encoded H.264 frames the viewer's frame channel refused.
+    video_drops: AtomicU32,
+    /// H.264 deltas held back after a lost reference until the next keyframe.
+    video_discards: AtomicU32,
     notes: Mutex<Vec<String>>,
 }
 
@@ -134,6 +138,8 @@ impl LiveSettings {
             cursor_shape: Mutex::new("default"),
             capture_ms: AtomicU32::new(0),
             encode_ms: AtomicU32::new(0),
+            video_drops: AtomicU32::new(0),
+            video_discards: AtomicU32::new(0),
             notes: Mutex::new(Vec::new()),
         }
     }
@@ -207,6 +213,23 @@ impl LiveSettings {
         (
             f32::from_bits(self.capture_ms.load(Ordering::Relaxed)),
             f32::from_bits(self.encode_ms.load(Ordering::Relaxed)),
+        )
+    }
+
+    pub fn note_video_drop(&self) {
+        self.video_drops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn note_video_discard(&self) {
+        self.video_discards.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Total encoded frames the viewer's channel refused, and deltas held
+    /// back to protect the decoder's reference chain.
+    pub fn video_diagnostics(&self) -> (u32, u32) {
+        (
+            self.video_drops.load(Ordering::Relaxed),
+            self.video_discards.load(Ordering::Relaxed),
         )
     }
 
@@ -1218,6 +1241,7 @@ mod stream_impl {
                                 if item.keyframe {
                                     discard_until_keyframe = false;
                                 } else {
+                                    settings.note_video_discard();
                                     continue;
                                 }
                             }
@@ -1229,6 +1253,7 @@ mod stream_impl {
                                 video_width,
                                 video_height,
                             ) {
+                                settings.note_video_drop();
                                 send_drop = true;
                                 discard_until_keyframe = true;
                             }
@@ -1254,6 +1279,7 @@ mod stream_impl {
                                 if item.keyframe {
                                     discard_until_keyframe = false;
                                 } else {
+                                    settings.note_video_discard();
                                     continue;
                                 }
                             }
@@ -1265,6 +1291,7 @@ mod stream_impl {
                                 video_width,
                                 video_height,
                             ) {
+                                settings.note_video_drop();
                                 send_drop = true;
                                 discard_until_keyframe = true;
                             }
@@ -1383,6 +1410,7 @@ mod stream_impl {
                             if item.keyframe {
                                 discard_until_keyframe = false;
                             } else {
+                                settings.note_video_discard();
                                 continue;
                             }
                         }
@@ -1394,6 +1422,7 @@ mod stream_impl {
                             desc.Width,
                             desc.Height,
                         ) {
+                            settings.note_video_drop();
                             send_drop = true;
                             discard_until_keyframe = true;
                         }
@@ -1541,6 +1570,7 @@ mod stream_impl {
                                     if item.keyframe {
                                         discard_until_keyframe = false;
                                     } else {
+                                        settings.note_video_discard();
                                         continue;
                                     }
                                 }
@@ -1552,6 +1582,7 @@ mod stream_impl {
                                     desc.Width,
                                     desc.Height,
                                 ) {
+                                    settings.note_video_drop();
                                     send_drop = true;
                                     discard_until_keyframe = true;
                                 }

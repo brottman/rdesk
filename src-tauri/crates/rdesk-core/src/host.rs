@@ -582,8 +582,10 @@ pub async fn session(
                 if last_perf_log.elapsed() >= Duration::from_secs(15) {
                     last_perf_log = TokioInstant::now();
                     let (capture_ms, encode_ms) = live.timings();
+                    let (video_drops, video_discards) = live.video_diagnostics();
                     events.log(format!(
-                        "capture {capture_ms:.1} ms, encode {encode_ms:.1} ms, {frames} fps"
+                        "capture {capture_ms:.1} ms, encode {encode_ms:.1} ms, {frames} fps, \
+                         video drops {video_drops}, held {video_discards}"
                     ));
                 }
                 events.status(HostStatusUpdate::Stats {
@@ -644,7 +646,11 @@ pub async fn session(
                         }
                     }
                     Some(ViewerInput::Message(ClientMsg::RequestKeyframe)) => {
+                        events.log("viewer requested a keyframe".to_string());
                         live.request_keyframe();
+                    }
+                    Some(ViewerInput::Message(ClientMsg::ViewerLog { message })) => {
+                        events.log(format!("viewer: {message}"));
                     }
                     Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
                     Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name, video, .. })) => {

@@ -6,6 +6,7 @@ import {
   Keyboard,
   Loader2,
   ShieldCheck,
+  Video,
   WifiOff,
   X,
 } from "lucide-react";
@@ -167,6 +168,21 @@ export function ViewerPage({
     }
   }, []);
 
+  const lastVideoLogRef = useRef(0);
+  /**
+   * Surfaces viewer-side failures in the host log. Repeated per-frame issues
+   * are rate-limited so a struggling decoder does not flood the log.
+   */
+  const reportVideoIssue = useCallback(
+    (message: string, force = false) => {
+      const now = performance.now();
+      if (!force && now - lastVideoLogRef.current < 5000) return;
+      lastVideoLogRef.current = now;
+      sendJson({ t: "viewer_log", message });
+    },
+    [sendJson],
+  );
+
   const sendPresetStart = useCallback(
     (next: PresetId, video: boolean) => {
       const preset = PRESETS[next];
@@ -299,6 +315,7 @@ export function ViewerPage({
     (codec: string) => {
       stopVideoDecoder();
       if (typeof VideoDecoder === "undefined") {
+        reportVideoIssue("WebCodecs VideoDecoder is unavailable", true);
         sendJpegFallback();
         return;
       }
@@ -323,7 +340,11 @@ export function ViewerPage({
             }
             frame.close();
           },
-          error: () => {
+          error: (error) => {
+            reportVideoIssue(
+              `H.264 decoder error: ${error instanceof Error ? error.message : String(error)}`,
+              true,
+            );
             sendJpegFallback();
           },
         });
@@ -337,12 +358,34 @@ export function ViewerPage({
         awaitingKeyframeRef.current = true;
         lastVideoPtsRef.current = 0;
         setVideoCodec(codec);
-      } catch {
+      } catch (error) {
+        reportVideoIssue(
+          `H.264 decoder setup failed for ${codec}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          true,
+        );
         sendJpegFallback();
       }
     },
-    [fitCanvas, sendJpegFallback, stopVideoDecoder],
+    [fitCanvas, reportVideoIssue, sendJpegFallback, stopVideoDecoder],
   );
+
+  /** Switches between the hardware H.264 stream and the JPEG crop stream. */
+  const toggleVideoCodec = useCallback(() => {
+    if (videoRequestedRef.current) {
+      reportVideoIssue("switched the codec to JPEG", true);
+      sendJpegFallback();
+      return;
+    }
+    reportVideoIssue("switched the codec to H.264", true);
+    videoRequestedRef.current = true;
+    pendingFramesRef.current = [];
+    lastVideoPtsRef.current = 0;
+    const next =
+      qualityRef.current === "auto" ? autoPresetRef.current : qualityRef.current;
+    sendPresetStart(next, true);
+  }, [reportVideoIssue, sendJpegFallback, sendPresetStart]);
 
   const drawFullFrame = useCallback((bitmap: ImageBitmap) => {
     const canvas = canvasRef.current;
@@ -515,7 +558,10 @@ export function ViewerPage({
       }
       const keyframe = (header.getUint8(4) & 1) !== 0;
       const ptsMs = header.getUint32(6, false);
-      if (awaitingKeyframeRef.current && !keyframe) return;
+      if (awaitingKeyframeRef.current && !keyframe) {
+        reportVideoIssue(`H.264 delta arrived before the keyframe (pts ${ptsMs} ms)`);
+        return;
+      }
       if (keyframe) awaitingKeyframeRef.current = false;
       const data = await blob.slice(VIDEO_HEADER_LEN).arrayBuffer();
       const timestamp = Math.max(ptsMs * 1000, lastVideoPtsRef.current + 1);
@@ -528,11 +574,16 @@ export function ViewerPage({
             data,
           }),
         );
-      } catch {
-        // The decoder's error callback asks the host for JPEG again.
+      } catch (error) {
+        reportVideoIssue(
+          `H.264 decode rejected at ${ptsMs} ms: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          true,
+        );
       }
     },
-    [enqueueFrame],
+    [enqueueFrame, reportVideoIssue],
   );
 
   /**
@@ -1196,6 +1247,20 @@ export function ViewerPage({
               ))}
             </select>
           </div>
+          <button
+            type="button"
+            className={`viewer-tool ${videoCodec ? "active" : ""}`}
+            onClick={toggleVideoCodec}
+            disabled={!!ended}
+            title={
+              videoCodec
+                ? "Hardware H.264 is active. Switch to JPEG to see whether an artifact is codec-specific."
+                : "Switch to the hardware H.264 stream."
+            }
+          >
+            <Video size={14} />
+            {videoCodec ? "H.264" : "JPEG"}
+          </button>
         </div>
 
         {signInOpen && !ended && (

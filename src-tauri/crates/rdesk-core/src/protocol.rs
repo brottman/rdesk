@@ -113,6 +113,11 @@ pub enum ClientMsg {
     SendSas,
     /// The viewer dropped a video frame; ask the host for a fresh keyframe.
     RequestKeyframe,
+    /// Viewer-side diagnostics surfaced in the host log.
+    ViewerLog {
+        #[serde(default)]
+        message: String,
+    },
     Bye,
     /// Commands added by newer viewers are ignored by older hosts instead of
     /// ending the session. Serde requires this to be the last variant.
