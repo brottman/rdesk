@@ -169,9 +169,9 @@ export const PRESETS: Record<
     label: "Speed",
     short: "Speed",
     fps: 30,
-    quality: 40,
-    maxWidth: 1280,
-    hint: "Lower bandwidth · 30 fps",
+    quality: 52,
+    maxWidth: 1600,
+    hint: "1600 px · fastest encode · 30 fps",
   },
   balanced: {
     label: "Balanced",

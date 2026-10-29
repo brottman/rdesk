@@ -1170,6 +1170,7 @@ mod stream_impl {
         let mut video_encoder: Option<H264Encoder> = None;
         let mut video_width = 0u32;
         let mut video_height = 0u32;
+        let mut video_image: Option<FirImage> = None;
         let mut video_announced = false;
         let mut last_video_setting = settings.video();
         let mut send_drop = false;
@@ -1273,17 +1274,31 @@ mod stream_impl {
 
             if want_video && video_encoder.is_none() && !video_announced {
                 video_announced = true;
-                if desc.Width % 2 == 0 && desc.Height % 2 == 0 {
+                let target_width = desc.Width.min(current.max_width as u32).max(2) & !1;
+                let target_height =
+                    (((desc.Height as u64 * target_width as u64) / desc.Width as u64) as u32).max(2)
+                        & !1;
+                if target_width % 2 == 0 && target_height % 2 == 0 {
                     let config = H264Config::for_preset(
-                        desc.Width,
-                        desc.Height,
+                        target_width,
+                        target_height,
                         current.fps as u32,
                         current.quality,
                     );
                     match H264Encoder::new(config) {
                         Ok(encoder) => {
-                            video_width = desc.Width;
-                            video_height = desc.Height;
+                            video_width = target_width;
+                            video_height = target_height;
+                            video_image = if video_width != desc.Width || video_height != desc.Height
+                            {
+                                Some(FirImage::new(
+                                    video_width,
+                                    video_height,
+                                    PixelType::U8x4,
+                                ))
+                            } else {
+                                None
+                            };
                             let codec = if video_height > 720 {
                                 "avc1.42E028"
                             } else {
@@ -1294,6 +1309,7 @@ mod stream_impl {
                             video_encoder = Some(encoder);
                         }
                         Err(err) => {
+                            video_image = None;
                             settings.note(format!("video encoder unavailable: {err}"));
                             send_video_mode(&video_tx, false, "", 0, 0);
                         }
@@ -1453,8 +1469,39 @@ mod stream_impl {
                 send_drop = false;
                 let encode_started = Instant::now();
                 let mut encoder_failed = false;
-                if let Some(encoder) = video_encoder.as_mut() {
-                    match encoder.encode(&session.scratch, force) {
+                let encoded_result = if video_width == desc.Width && video_height == desc.Height {
+                    video_encoder
+                        .as_mut()
+                        .map(|encoder| encoder.encode(&session.scratch, force))
+                } else if let Some(image) = video_image.as_mut() {
+                    let prepared = FirImage::from_slice_u8(
+                        desc.Width,
+                        desc.Height,
+                        &mut session.scratch,
+                        PixelType::U8x4,
+                    )
+                    .map_err(|err| format!("Could not prepare the video frame: {err}"))
+                    .and_then(|source| {
+                        let options = ResizeOptions {
+                            algorithm: ResizeAlg::Convolution(FilterType::Bilinear),
+                            mul_div_alpha: false,
+                            ..ResizeOptions::default()
+                        };
+                        Resizer::new()
+                            .resize(&source, image, Some(&options))
+                            .map_err(|err| format!("Could not resize the video frame: {err}"))
+                    });
+                    match prepared {
+                        Ok(()) => video_encoder
+                            .as_mut()
+                            .map(|encoder| encoder.encode(image.buffer(), force)),
+                        Err(err) => Some(Err(err)),
+                    }
+                } else {
+                    Some(Err("The video resize buffer is missing".to_string()))
+                };
+                if let Some(result) = encoded_result {
+                    match result {
                         Ok(encoded) => {
                             video_needs_flush = encoded.is_empty();
                             for item in encoded {
@@ -1482,6 +1529,7 @@ mod stream_impl {
                 }
                 if encoder_failed {
                     video_encoder = None;
+                    video_image = None;
                     video_needs_flush = false;
                     send_video_mode(&video_tx, false, "", 0, 0);
                     send_drop = true;

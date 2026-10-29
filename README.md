@@ -48,9 +48,9 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
   sent only on the explicit **Sign in** action.
 - **Host-controlled view-only mode** — turn remote input off without ending the session.
 - **Hardware H.264** — on machines with an NVENC/AMF/Quick Sync Media Foundation encoder,
-  the host streams H.264 at the native display size and the viewer decodes it in WebView2.
-  Hosts without a hardware encoder (for example the QXL VM) and viewers without WebCodecs
-  automatically stay on the JPEG crop path.
+  the host streams H.264 at the preset width (1600 px for Speed/Balanced, 1920 for Quality)
+  and the viewer decodes it in WebView2. Hosts without a hardware encoder (for example the
+  QXL VM) and viewers without WebCodecs automatically stay on the JPEG crop path.
 - **Adaptive / Speed / Balanced / Quality presets** — Adaptive starts from your default
   preset and steps between them as frames are dropped, decode is slow, or the host cannot
   keep up; the fixed presets update the live stream immediately.
@@ -365,9 +365,10 @@ against the sidecar when it exists.
 - **Dirty-region updates are crops, not a video codec.** Large full-screen changes (video,
   games, a maximized terminal repainting) fall back to full JPEG frames unless hardware
   H.264 is active.
-- **Hardware H.264 uses the native display size and the session's starting quality.** The
-  quality menu is disabled while H.264 is active; Adaptive does not retune the video
-  stream. Machines without a hardware encoder (including the QXL VM) stay on JPEG crops.
+- **Hardware H.264 uses the preset width and the session's starting bitrate** (1600 px at
+  8/12 Mbps for Speed/Balanced, 1920 px at 18 Mbps for Quality). The quality menu is
+  disabled while H.264 is active; Adaptive does not retune the video stream. Machines
+  without a hardware encoder (including the QXL VM) stay on JPEG crops.
 - **H.264 decode runs in WebView2.** A current WebView2 runtime is required; the viewer
   automatically falls back to JPEG if `VideoDecoder` is unavailable or rejects the stream.
 - **UAC secure desktop, the lock screen, and some protected content cannot be captured by

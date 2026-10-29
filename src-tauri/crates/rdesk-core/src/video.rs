@@ -28,10 +28,13 @@ pub struct H264Config {
 
 impl H264Config {
     pub fn for_preset(width: u32, height: u32, fps: u32, quality: u8) -> Self {
+        // Keep the H.264 tiers distinct even though the JPEG Speed preset now
+        // shares Balanced's 1600 px width. Desktop text benefits more from a
+        // higher bitrate than from a larger frame.
         let bitrate = match quality {
-            0..=45 => 4_000_000,
-            46..=70 => 8_000_000,
-            _ => 12_000_000,
+            0..=55 => 8_000_000,
+            56..=72 => 12_000_000,
+            _ => 18_000_000,
         };
         Self {
             width: width.max(2) & !1,

@@ -241,7 +241,7 @@ back to JPEG if `VideoDecoder` is unavailable.
 
 | Preset | FPS | JPEG quality | Max width |
 | --- | --- | --- | --- |
-| Speed | 30 | 40 | 1280 |
+| Speed | 30 | 52 | 1600 |
 | Balanced | 30 | 62 | 1600 |
 | Quality | 30 | 80 | 1920 |
 
@@ -251,10 +251,10 @@ frame pipeline (dropped frames, decode time, and the host's measured frame rate)
 re-sends the preset only when it changes. Once it has stepped down because the host could
 not sustain a rung, it does not climb back to that rung for the rest of the session.
 
-With hardware H.264, the encoder is created at the native display size and the session's
-starting quality (4/8/12 Mbps for Speed/Balanced/Quality). The quality menu is disabled
-while H.264 is active and Adaptive does not retune the live video stream. A host without a
-hardware encoder MFT keeps the JPEG crop path and all preset behavior.
+With hardware H.264, the encoder is created at the preset width (1600 px for Speed and
+Balanced, 1920 for Quality) and the session's starting bitrate (8/12/18 Mbps). The quality
+menu is disabled while H.264 is active and Adaptive does not retune the live video stream.
+A host without a hardware encoder MFT keeps the JPEG crop path and all preset behavior.
 
 The installed service agent captures the normal desktop with DXGI Desktop Duplication
 (GPU) and switches to GDI for Winlogon/UAC and view-only sessions, where the pointer must
@@ -452,8 +452,9 @@ Measured on the development machines (Windows 11, 1920×1080 host):
 - JPEG payload: ~70–140 KB for a full frame depending on content; crops are proportional
   to the changed area.
 - Hardware H.264 (Media Foundation, 30 fps): ~1.8–3.3 ms per 720p frame and ~6.2 ms per
-  1080p frame including BGRA→NV12 conversion. Idle video sessions settle around a few
-  hundred Kbps; motion stays near the session's starting bitrate (4/8/12 Mbps).
+  1080p frame including BGRA→NV12 conversion. At 1600×900 the resize plus hardware encode
+  is typically ~10–12 ms. Idle video sessions settle around a few hundred Kbps; motion
+  stays near the session's starting bitrate (8/12/18 Mbps).
 - CPU use is dominated by JPEG encoding when H.264 is unavailable; hardware H.264 moves the
   encode to the GPU. The current design prioritizes simplicity and compatibility over a
   fully adaptive video pipeline.
