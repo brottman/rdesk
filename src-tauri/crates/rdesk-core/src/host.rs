@@ -619,7 +619,7 @@ pub async fn session(
                     events.log(format!(
                         "capture {capture_ms:.1} ms, encode {encode_ms:.1} ms, {frames} fps, \
                          video {} frames/{} keys/{} idr, max {} B, {} nals, {} slices, \
-                         pts back {}, drops {}, held {}",
+                         pts back {}, in {}/{}, drops {}, held {}",
                         video.frames,
                         video.keyframes,
                         video.idrs,
@@ -627,6 +627,8 @@ pub async fn session(
                         video.max_nals,
                         video.max_slices,
                         video.pts_regressions,
+                        video.inputs,
+                        video.refused,
                         video.drops,
                         video.discards
                     ));

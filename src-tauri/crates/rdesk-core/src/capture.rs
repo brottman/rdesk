@@ -130,6 +130,9 @@ pub struct LiveSettings {
     video_max_bytes: AtomicU32,
     video_max_nals: AtomicU32,
     video_max_slices: AtomicU32,
+    /// Frames accepted by the encoder and frames it refused even after draining.
+    video_inputs: AtomicU32,
+    video_refused: AtomicU32,
     /// Samples the encoder returned out of presentation order (B-frames).
     video_pts_regressions: AtomicU64,
     notes: Mutex<Vec<String>>,
@@ -147,6 +150,8 @@ pub struct VideoDiagnostics {
     pub max_nals: u16,
     pub max_slices: u16,
     pub pts_regressions: u64,
+    pub inputs: u32,
+    pub refused: u32,
 }
 
 impl LiveSettings {
@@ -170,6 +175,8 @@ impl LiveSettings {
             video_max_bytes: AtomicU32::new(0),
             video_max_nals: AtomicU32::new(0),
             video_max_slices: AtomicU32::new(0),
+            video_inputs: AtomicU32::new(0),
+            video_refused: AtomicU32::new(0),
             video_pts_regressions: AtomicU64::new(0),
             notes: Mutex::new(Vec::new()),
         }
@@ -282,6 +289,13 @@ impl LiveSettings {
         self.video_pts_regressions.store(count, Ordering::Relaxed);
     }
 
+    pub fn set_video_input_stats(&self, inputs: u64, refused: u64) {
+        self.video_inputs
+            .store(inputs.min(u32::MAX as u64) as u32, Ordering::Relaxed);
+        self.video_refused
+            .store(refused.min(u32::MAX as u64) as u32, Ordering::Relaxed);
+    }
+
     /// Forwarded frames, IDRs, largest access unit, refused frames, and held
     /// deltas. The keyframe ratio tells whether the encoder is really emitting
     /// a delta chain or marking most samples as clean points.
@@ -299,6 +313,8 @@ impl LiveSettings {
                 .load(Ordering::Relaxed)
                 .min(u16::MAX as u32) as u16,
             pts_regressions: self.video_pts_regressions.load(Ordering::Relaxed),
+            inputs: self.video_inputs.load(Ordering::Relaxed),
+            refused: self.video_refused.load(Ordering::Relaxed),
         }
     }
 
@@ -1728,6 +1744,8 @@ mod stream_impl {
                     send_drop = true;
                 } else if let Some(encoder) = video_encoder.as_ref() {
                     settings.set_video_pts_regressions(encoder.pts_regressions());
+                    let (inputs, refused) = encoder.input_stats();
+                    settings.set_video_input_stats(inputs, refused);
                 }
                 last_video_at = Instant::now();
                 last = Instant::now();

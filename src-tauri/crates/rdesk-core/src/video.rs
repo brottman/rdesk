@@ -263,6 +263,8 @@ pub struct H264Encoder {
     /// Wall-clock start so sample timestamps follow the real capture cadence.
     started: std::time::Instant,
     last_sample_time: i64,
+    inputs: u64,
+    not_accepting: u64,
     nv12: Vec<u8>,
     backend: String,
     hardware: bool,
@@ -399,6 +401,8 @@ impl H264Encoder {
             frame_index: 0,
             started: std::time::Instant::now(),
             last_sample_time: 0,
+            inputs: 0,
+            not_accepting: 0,
             nv12: vec![0u8; (config.width * config.height * 3 / 2) as usize],
             backend,
             hardware: true,
@@ -415,6 +419,12 @@ impl H264Encoder {
             .lock()
             .map(|inner| inner.pts_regressions)
             .unwrap_or(0)
+    }
+
+    /// Frames accepted by the encoder and frames refused because its input
+    /// queue was full even after draining.
+    pub fn input_stats(&self) -> (u64, u64) {
+        (self.inputs, self.not_accepting)
     }
 
     pub fn is_hardware(&self) -> bool {
@@ -522,12 +532,35 @@ impl H264Encoder {
                 .clone()
                 .ok_or_else(|| "The encoder is closed".to_string())?
         };
-        if let Err(err) = unsafe { transform.ProcessInput(0, &sample, 0) } {
-            if err.code() == MF_E_NOTACCEPTING {
-                return Ok(frames);
+        let mut accepted = false;
+        for attempt in 0..3 {
+            match unsafe { transform.ProcessInput(0, &sample, 0) } {
+                Ok(()) => {
+                    accepted = true;
+                    break;
+                }
+                Err(err) if err.code() == MF_E_NOTACCEPTING => {
+                    // The input queue is full. Drain the pending output and
+                    // give the encoder a moment instead of silently dropping
+                    // this frame, which otherwise cuts the stream to a few fps.
+                    if let Ok(mut inner) = self.inner.lock() {
+                        let _ = inner.collect_output();
+                    }
+                    frames.extend(self.take_frames());
+                    if attempt < 2 {
+                        if let Some(rx) = self.signal_rx.as_ref() {
+                            let _ = rx.recv_timeout(Duration::from_millis(5));
+                        }
+                    }
+                }
+                Err(err) => return Err(format!("Encoder input failed: {err}")),
             }
-            return Err(format!("Encoder input failed: {err}"));
         }
+        if !accepted {
+            self.not_accepting = self.not_accepting.saturating_add(1);
+            return Ok(frames);
+        }
+        self.inputs = self.inputs.saturating_add(1);
         self.frame_index += 1;
 
         if let Some(rx) = self.signal_rx.as_ref() {
