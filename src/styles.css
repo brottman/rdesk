@@ -2838,23 +2838,6 @@ code,
   white-space: nowrap;
 }
 
-.control-indicator {
-  position: absolute;
-  right: 17px;
-  bottom: 16px;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  background: rgba(18, 20, 25, 0.9);
-  border: 1px solid rgba(50, 190, 166, 0.25);
-  color: #91d7ca;
-  border-radius: 999px;
-  padding: 6px 10px;
-  font-size: 9.5px;
-  z-index: 4;
-  pointer-events: none;
-}
-
 .viewer-statusbar {
   height: 28px;
   flex: none;

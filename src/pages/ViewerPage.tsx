@@ -1568,13 +1568,6 @@ export function ViewerPage({
             The host has disabled remote input. You are in view-only mode.
           </div>
         )}
-
-        {phase === "live" && focused && inputAllowed && (
-          <div className="control-indicator">
-            <span className="pulse-dot" />
-            Input captured
-          </div>
-        )}
       </div>
 
       <footer className="viewer-statusbar">
