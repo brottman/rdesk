@@ -121,15 +121,14 @@ record code is transport-agnostic. The WebSocket is bridged to a `DuplexStream` 
 
 ### Intro and authentication modes
 
-The first 58 bytes are plaintext:
-
-Protocol markers keep their pre-rename literals (`RTMNDESK`, the `-v3` context strings,
-and `ROTTMANDESK_DISCOVERY_V1`) so rDesk stays interoperable with earlier builds; they are
-wire constants, not branding.
+The first 58 bytes are plaintext. Protocol markers are wire constants, not branding:
+`RTMNDESK`, `ROTTMANDESK_DISCOVERY_V1`, and the `-v1` context strings. The handshake
+version was reset to 1 because no earlier protocol version was ever released, so
+there are no older builds to stay compatible with.
 
 ```text
 magic[8]      = "RTMNDESK"
-version       = u16 BE (3)
+version       = u16 BE (1)
 salt          = 16 random bytes
 host_public   = 32-byte X25519 ephemeral public key
 ```
@@ -140,14 +139,14 @@ The viewer sends a one-byte mode:
 
 ```text
 viewer_public  = 32-byte X25519 ephemeral public key
-viewer_confirm = HMAC-SHA256(key, "rottmandesk-confirm-v3" || "viewer" || host_public || viewer_public)
+viewer_confirm = HMAC-SHA256(key, "rottmandesk-confirm-v1" || "viewer" || host_public || viewer_public)
 ```
 
 Both sides derive:
 
 ```text
 shared = X25519(ephemeral_secret, peer_public)
-key    = HKDF-SHA256(shared, salt, "rottmandesk-approval-v3", 32 bytes)
+key    = HKDF-SHA256(shared, salt, "rottmandesk-approval-v1", 32 bytes)
 ```
 
 The host verifies `viewer_confirm` and replies with the corresponding host confirmation.
@@ -166,7 +165,7 @@ man-in-the-middle.
 
 ```text
 key   = PBKDF2-HMAC-SHA256(password, salt, 120000 rounds, 32 bytes)
-proof = HMAC-SHA256(key, "rottmandesk-password-v3" || host_public)
+proof = HMAC-SHA256(key, "rottmandesk-password-v1" || host_public)
 ```
 
 The viewer sends the 32-byte proof. The host verifies it in constant time with

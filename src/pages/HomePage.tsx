@@ -773,7 +773,9 @@ export function HomePage({
         <section className="card connect-card">
           <div className="card-topline">
             <span className="panel-kicker">New session</span>
-            <span className="protocol-chip">Protocol v3</span>
+            <span className="protocol-chip">
+              Protocol v{local?.protocolVersion ?? 1}
+            </span>
           </div>
 
           <h2>Connect to a remote device</h2>

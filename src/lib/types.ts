@@ -63,6 +63,7 @@ export interface LocalInfo {
   localIp: string;
   hostname: string;
   version: string;
+  protocolVersion: number;
   serviceMode: boolean;
 }
 

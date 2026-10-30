@@ -846,7 +846,7 @@ export function SettingsPage({
             </div>
             <div>
               <span>Protocol</span>
-              <strong>rDesk v3</strong>
+              <strong>rDesk v{local?.protocolVersion ?? 1}</strong>
             </div>
             <div>
               <span>Platform</span>

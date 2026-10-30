@@ -13,7 +13,7 @@ use crate::util;
 type HmacSha256 = Hmac<Sha256>;
 
 pub const MAGIC: &[u8; 8] = b"RTMNDESK";
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 1;
 pub const MODE_PASSWORD: u8 = 0;
 pub const MODE_APPROVAL: u8 = 1;
 pub const KIND_JSON: u8 = 1;
@@ -21,12 +21,13 @@ pub const KIND_FRAME: u8 = 2;
 pub const KIND_VIDEO: u8 = 3;
 pub const MAX_RECORD: usize = 32 * 1024 * 1024;
 const PBKDF2_ROUNDS: u32 = 120_000;
-// Frozen pre-rename wire constants. They are part of the protocol, not
-// branding: changing them would break compatibility with earlier builds.
-const AUTH_CONTEXT: &[u8] = b"rottmandesk-password-v3";
-const APPROVAL_INFO: &[u8] = b"rottmandesk-approval-v3";
-const CONFIRM_CONTEXT: &[u8] = b"rottmandesk-confirm-v3";
-const SAS_CONTEXT: &[u8] = b"rottmandesk-sas-v3";
+// Wire constants, not branding: these labels are part of the key derivation and
+// changing them breaks compatibility with builds that use a different protocol
+// version. They match `VERSION`.
+const AUTH_CONTEXT: &[u8] = b"rottmandesk-password-v1";
+const APPROVAL_INFO: &[u8] = b"rottmandesk-approval-v1";
+const CONFIRM_CONTEXT: &[u8] = b"rottmandesk-confirm-v1";
+const SAS_CONTEXT: &[u8] = b"rottmandesk-sas-v1";
 
 #[derive(Debug, Error)]
 pub enum CryptoError {
