@@ -126,23 +126,30 @@ impl InputState {
                     ));
                     self.dismiss_lock_screen(focus_password, other_user)?;
                     let account = if skip_account { "" } else { username };
-                    let result = self.login(account, password, *submit);
-                    if result.is_ok() && still_on_secure_desktop() {
+                    let mut result = self.login(account, password, *submit);
+                    let must_retry = result.is_err() || still_on_secure_desktop();
+                    if must_retry {
                         // The first attempt can reach the password prompt but
-                        // still miss the field while the sign-in UI settles.
+                        // still miss the field while the sign-in UI settles, or
+                        // a transient input error can abort the keystrokes.
                         // Retry once after a pause; the second pass sees a
                         // stable form.
-                        sign_in_note("first attempt left the secure desktop attached; retrying");
+                        sign_in_note(&format!(
+                            "first attempt needs a retry (result {result:?}, secure {})",
+                            still_on_secure_desktop()
+                        ));
                         std::thread::sleep(Duration::from_millis(900));
                         if still_on_secure_desktop() {
                             if focus_password {
-                                self.click_password_field()?;
-                                self.clear_focused_field()?;
+                                if let Err(err) = self.click_password_field() {
+                                    sign_in_note(&format!("retry password click failed: {err}"));
+                                }
+                                let _ = self.clear_focused_field();
                             } else if other_user {
-                                self.click_other_user()?;
+                                let _ = self.click_other_user();
                             }
-                            let retry = self.login(account, password, *submit);
-                            sign_in_note(&format!("retry result: {retry:?}"));
+                            result = self.login(account, password, *submit);
+                            sign_in_note(&format!("retry result: {result:?}"));
                         }
                     }
                     return result;
@@ -185,12 +192,26 @@ impl InputState {
         self.swipe_up()?;
         sign_in_note("swipe complete");
         if focus_password {
-            self.click_password_field()?;
-            self.clear_focused_field()?;
-            sign_in_note("password field focused and cleared");
+            match self.click_password_field() {
+                Ok(()) => {
+                    if let Err(err) = self.clear_focused_field() {
+                        sign_in_note(&format!("clear password field failed: {err}"));
+                    } else {
+                        sign_in_note("password field focused and cleared");
+                    }
+                }
+                Err(err) => {
+                    // The field is usually focused by the sign-in screen
+                    // itself. A failed click must not abort the typing.
+                    sign_in_note(&format!("password field click failed: {err}"));
+                }
+            }
         } else if other_user {
-            self.click_other_user()?;
-            sign_in_note("other-user link clicked");
+            if let Err(err) = self.click_other_user() {
+                sign_in_note(&format!("other-user link click failed: {err}"));
+            } else {
+                sign_in_note("other-user link clicked");
+            }
         }
         Ok(())
     }
