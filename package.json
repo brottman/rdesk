@@ -1,7 +1,7 @@
 {
   "name": "rdesk",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "A RustDesk-inspired remote desktop with LAN and self-hosted relay support.",
   "scripts": {

@@ -1731,6 +1731,10 @@ export function ViewerPage({
             role="dialog"
             aria-label="Remote files"
             onMouseDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.key === "Escape") setFilesOpen(false);
+            }}
           >
             <div className="file-head">
               <Folder size={15} />
