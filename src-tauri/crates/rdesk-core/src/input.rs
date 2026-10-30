@@ -129,7 +129,7 @@ impl InputState {
     /// Fills the Windows sign-in screen. An empty account skips the account
     /// field and Tab, which matches screens that only show a password field.
     fn login(&mut self, username: &str, password: &str, submit: bool) -> Result<(), String> {
-        send_steps(&login_steps(username, password, submit))
+        send_steps_slow(&login_steps(username, password, submit))
     }
 
     /// The Winlogon lock screen shows a curtain until it is swiped up. Typing
@@ -169,7 +169,7 @@ impl InputState {
         if let Some(err) = first_error {
             return Err(err);
         }
-        std::thread::sleep(Duration::from_millis(450));
+        std::thread::sleep(Duration::from_millis(900));
         Ok(())
     }
 
@@ -179,7 +179,7 @@ impl InputState {
         let up = self.send_button(MouseButton::Left, false);
         down?;
         up?;
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(350));
         Ok(())
     }
 
@@ -203,7 +203,7 @@ impl InputState {
         select_all?;
         send_key_action(KeyAction::Virtual(KEY_DELETE), false)?;
         send_key_action(KeyAction::Virtual(KEY_DELETE), true)?;
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(150));
         Ok(())
     }
 
@@ -587,6 +587,25 @@ fn send_steps(steps: &[KeyAction]) -> Result<(), String> {
         if let Err(err) = send_key_action(*step, true) {
             first_error.get_or_insert(err);
         }
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// Like [`send_steps`], but paced for the Windows sign-in screen, which drops
+/// characters when a password is injected faster than it repaints.
+fn send_steps_slow(steps: &[KeyAction]) -> Result<(), String> {
+    let mut first_error = None;
+    for step in steps {
+        if let Err(err) = send_key_action(*step, false) {
+            first_error.get_or_insert(err);
+        }
+        if let Err(err) = send_key_action(*step, true) {
+            first_error.get_or_insert(err);
+        }
+        std::thread::sleep(Duration::from_millis(3));
     }
     match first_error {
         Some(err) => Err(err),
