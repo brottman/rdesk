@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::capture::Monitor;
+use crate::desktop;
 use crate::protocol::{ClientMsg, Mods, MouseButton};
 use crate::sas;
 
@@ -14,6 +15,25 @@ const KEY_DELETE: u16 = 0x2E;
 /// generic text limit; oversized commands are rejected instead of injected.
 const MAX_TEXT_BYTES: usize = 4096;
 const MAX_CREDENTIAL_BYTES: usize = 256;
+
+fn still_on_secure_desktop() -> bool {
+    desktop::input_desktop_name() != "Default"
+}
+
+/// Diagnostic trail for the lock-screen sign-in. Kept small and separate from
+/// the session log so a failed attempt can be inspected after the fact.
+fn sign_in_note(message: &str) {
+    use std::io::Write;
+
+    let path = std::path::Path::new(r"C:\ProgramData\rDesk\logs\signin.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{} {message}", crate::util::now_ms());
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 enum KeyAction {
@@ -98,20 +118,33 @@ impl InputState {
                     let skip_account = !username.is_empty()
                         && account_is_console_user(username)
                         && (!password.is_empty() || *submit);
-                    if skip_account {
-                        eprintln!(
-                            "sign-in: account matches the console user; typing password only"
-                        );
+                    let focus_password = username.is_empty() || skip_account;
+                    let other_user = !username.is_empty() && !skip_account;
+                    sign_in_note(&format!(
+                        "swipe start: focus_password {focus_password}, other_user {other_user}, skip_account {skip_account}"
+                    ));
+                    self.dismiss_lock_screen(focus_password, other_user)?;
+                    let account = if skip_account { "" } else { username };
+                    let result = self.login(account, password, *submit);
+                    if result.is_ok() && still_on_secure_desktop() {
+                        // The first attempt can reach the password prompt but
+                        // still miss the field while the sign-in UI settles.
+                        // Retry once after a pause; the second pass sees a
+                        // stable form.
+                        sign_in_note("first attempt left the secure desktop attached; retrying");
+                        std::thread::sleep(Duration::from_millis(900));
+                        if still_on_secure_desktop() {
+                            if focus_password {
+                                self.click_password_field()?;
+                                self.clear_focused_field()?;
+                            } else if other_user {
+                                self.click_other_user()?;
+                            }
+                            let retry = self.login(account, password, *submit);
+                            sign_in_note(&format!("retry result: {retry:?}"));
+                        }
                     }
-                    self.dismiss_lock_screen(
-                        username.is_empty() || skip_account,
-                        !username.is_empty() && !skip_account,
-                    )?;
-                    return self.login(
-                        if skip_account { "" } else { username },
-                        password,
-                        *submit,
-                    );
+                    return result;
                 }
                 self.login(username, password, *submit)
             }
@@ -129,7 +162,14 @@ impl InputState {
     /// Fills the Windows sign-in screen. An empty account skips the account
     /// field and Tab, which matches screens that only show a password field.
     fn login(&mut self, username: &str, password: &str, submit: bool) -> Result<(), String> {
-        send_steps_slow(&login_steps(username, password, submit))
+        sign_in_note(&format!(
+            "typing {} account and {} password characters, submit {submit}",
+            username.len(),
+            password.len()
+        ));
+        let result = send_steps_slow(&login_steps(username, password, submit));
+        sign_in_note(&format!("typing done: {result:?}"));
+        result
     }
 
     /// The Winlogon lock screen shows a curtain until it is swiped up. Typing
@@ -140,13 +180,16 @@ impl InputState {
         focus_password: bool,
         other_user: bool,
     ) -> Result<(), String> {
-        eprintln!("sign-in: dismissing the lock screen");
+        sign_in_note("dismissing the lock screen");
         self.swipe_up()?;
+        sign_in_note("swipe complete");
         if focus_password {
             self.click_password_field()?;
             self.clear_focused_field()?;
+            sign_in_note("password field focused and cleared");
         } else if other_user {
             self.click_other_user()?;
+            sign_in_note("other-user link clicked");
         }
         Ok(())
     }
