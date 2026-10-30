@@ -2512,7 +2512,7 @@ mod tests {
             .expect("a captured frame");
         assert!(frame.width > 0 && frame.height > 0);
         assert!(frame.jpeg.len() > 1000);
-        let out = std::path::Path::new("D:\\rea-reference\\capture-smoke.jpg");
+        let out = std::path::Path::new("D:\\rdesk-reference\\capture-smoke.jpg");
         std::fs::write(out, &frame.jpeg).expect("write frame");
         eprintln!(
             "captured {}x{} jpeg {} bytes at {}",
