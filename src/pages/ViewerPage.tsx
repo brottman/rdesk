@@ -128,6 +128,7 @@ export function ViewerPage({
   const decodingRef = useRef(false);
   const videoDecoderRef = useRef<VideoDecoder | null>(null);
   const videoModeRef = useRef(false);
+  const videoGenerationRef = useRef(0);
   const videoRequestedRef = useRef(true);
   const awaitingKeyframeRef = useRef(true);
   const lastVideoPtsRef = useRef(0);
@@ -583,6 +584,10 @@ export function ViewerPage({
         enqueueFrame(blob);
         return;
       }
+      if (header.getUint16(14, false) !== videoGenerationRef.current) {
+        // Left over from the encoder that ran before the codec switch.
+        return;
+      }
       const keyframe = (header.getUint8(4) & 1) !== 0;
       const ptsMs = header.getUint32(6, false);
       if (ptsMs < lastRawPtsRef.current) {
@@ -674,6 +679,7 @@ export function ViewerPage({
           enabled?: boolean;
           partial?: boolean;
           codec?: string;
+          generation?: number;
           fitDisplay?: boolean;
           secureLogin?: boolean;
           sas?: boolean;
@@ -726,6 +732,7 @@ export function ViewerPage({
           case "video_mode":
             if (message.enabled) {
               videoRequestedRef.current = true;
+              videoGenerationRef.current = message.generation ?? 0;
               pendingFramesRef.current = [];
               startVideoDecoder(message.codec || "avc1.42E028");
             } else {

@@ -192,6 +192,8 @@ pub enum ServerMsg {
         width: u32,
         #[serde(default)]
         height: u32,
+        #[serde(default)]
+        generation: u16,
     },
     Pong {
         t: u64,
@@ -263,6 +265,9 @@ pub struct Frame {
     pub video: bool,
     pub keyframe: bool,
     pub pts_ms: u64,
+    /// Encoder generation. Frames from an older encoder are ignored after a
+    /// codec switch so a stale keyframe cannot seed the new decoder.
+    pub video_generation: u16,
 }
 
 pub struct FrameRegion {
@@ -287,7 +292,7 @@ pub const FRAME_HEADER_LEN: usize = 18;
 pub const VIDEO_MAGIC: u32 = 0x5244_5631; // "RDV1"
 pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 0;
 /// `magic u32 | flags u8 | reserved u8 | pts_ms u32 | width u16 | height u16 |
-/// reserved u16`, followed by Annex B data.
+/// generation u16`, followed by Annex B data.
 pub const VIDEO_HEADER_LEN: usize = 16;
 
 impl Frame {
@@ -302,13 +307,11 @@ impl Frame {
         });
         payload.push(0);
         payload.extend_from_slice(&(self.pts_ms.min(u32::MAX as u64) as u32).to_be_bytes());
-        payload.extend_from_slice(
-            &(self.width.min(u16::MAX as u32) as u16).to_be_bytes(),
-        );
+        payload.extend_from_slice(&(self.width.min(u16::MAX as u32) as u16).to_be_bytes());
         payload.extend_from_slice(
             &(self.height.min(u16::MAX as u32) as u16).to_be_bytes(),
         );
-        payload.extend_from_slice(&0u16.to_be_bytes());
+        payload.extend_from_slice(&self.video_generation.to_be_bytes());
         payload.extend_from_slice(&self.jpeg);
         payload
     }
@@ -495,6 +498,7 @@ mod tests {
             video: false,
             keyframe: false,
             pts_ms: 0,
+            video_generation: 0,
         };
         let payload = frame.payload(true);
         assert_eq!(payload.len(), FRAME_HEADER_LEN + frame.jpeg.len());
@@ -524,6 +528,7 @@ mod tests {
             video: false,
             keyframe: false,
             pts_ms: 0,
+            video_generation: 0,
         };
         assert_eq!(&frame.payload(false)[..], &frame.jpeg[..]);
     }
@@ -549,6 +554,7 @@ mod tests {
             video: false,
             keyframe: false,
             pts_ms: 0,
+            video_generation: 0,
         };
         let payload = frame.payload(true);
         assert_eq!(&payload[..4], &FRAME_MAGIC.to_be_bytes());
@@ -581,6 +587,7 @@ mod tests {
             video: true,
             keyframe: true,
             pts_ms: 1234,
+            video_generation: 7,
         };
         let payload = frame.video_payload();
         assert_eq!(&payload[..4], &VIDEO_MAGIC.to_be_bytes());
@@ -591,6 +598,7 @@ mod tests {
         );
         assert_eq!(u16::from_be_bytes([payload[10], payload[11]]), 1280);
         assert_eq!(u16::from_be_bytes([payload[12], payload[13]]), 720);
+        assert_eq!(u16::from_be_bytes([payload[14], payload[15]]), 7);
         assert_eq!(&payload[VIDEO_HEADER_LEN..], &frame.jpeg[..]);
     }
 }

@@ -370,6 +370,7 @@ pub async fn session(
             codec: String::new(),
             width: 0,
             height: 0,
+            generation: 0,
         });
     }
     let (capture_error_tx, mut capture_error_rx) = mpsc::unbounded_channel::<String>();

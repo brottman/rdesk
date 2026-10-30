@@ -234,11 +234,13 @@ back to JPEG if `VideoDecoder` is unavailable.
      path keeps only the newest frame so latency cannot build up behind a slow link,
    - with H.264, a refused frame marks a lost reference: the encoder is forced to a
      keyframe and deltas are held back until it arrives, so the viewer never displays a
-     delta whose reference went missing.
+     delta whose reference went missing. A viewer keyframe request or a scene-change IDR
+     does not discard deltas, because the reference chain is still intact.
 8. A forwarding thread moves frames into a Tokio channel consumed by the session writer.
    H.264 frames are forwarded with backpressure (`blocking_send`) because dropping one
    would corrupt every delta until the next keyframe; JPEG frames are still dropped when
-   the writer is busy.
+   the writer is busy. Every H.264 frame carries an encoder generation so a viewer can
+   discard frames left over from the stream that ran before a codec switch.
 9. The writer encrypts JSON and frames and writes them to the TCP socket. A control
    channel is prioritized over frames, and partial-negotiated frames carry the crop header.
 10. Once per second the host emits `Stats` (frames sent, kbps, output dimensions, input

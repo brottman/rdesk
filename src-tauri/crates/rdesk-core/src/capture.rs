@@ -370,13 +370,21 @@ mod stream_impl {
     type CaptureError = Box<dyn Error + Send + Sync>;
     type VideoTx = Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerMsg>>;
 
-    fn send_video_mode(video_tx: &VideoTx, enabled: bool, codec: &str, width: u32, height: u32) {
+    fn send_video_mode(
+        video_tx: &VideoTx,
+        enabled: bool,
+        codec: &str,
+        width: u32,
+        height: u32,
+        generation: u16,
+    ) {
         if let Some(tx) = video_tx {
             let _ = tx.send(crate::protocol::ServerMsg::VideoMode {
                 enabled,
                 codec: codec.to_string(),
                 width,
                 height,
+                generation,
             });
         }
     }
@@ -389,6 +397,7 @@ mod stream_impl {
         height: u32,
         screen_width: u32,
         screen_height: u32,
+        generation: u16,
     ) -> bool {
         settings.note_video_frame(
             item.keyframe,
@@ -411,6 +420,7 @@ mod stream_impl {
                 video: true,
                 keyframe: item.keyframe,
                 pts_ms: item.pts_ms,
+                video_generation: generation,
             })
             .is_ok()
     }
@@ -694,6 +704,7 @@ mod stream_impl {
                 video: false,
                 keyframe: false,
                 pts_ms: 0,
+                video_generation: 0,
             };
             let _ = tx.try_send(frame);
         } else {
@@ -734,6 +745,7 @@ mod stream_impl {
                 video: false,
                 keyframe: false,
                 pts_ms: 0,
+                video_generation: 0,
             };
             let _ = tx.try_send(frame);
         }
@@ -1276,6 +1288,8 @@ mod stream_impl {
         let mut send_drop = false;
         let mut video_needs_flush = false;
         let mut discard_until_keyframe = false;
+        let mut last_video_at = Instant::now() - Duration::from_secs(1);
+        let mut video_generation: u16 = 0;
         while !stop.load(Ordering::Relaxed) {
             let current = settings.get();
             let want_video = settings.video() && !settings.draw_cursor();
@@ -1286,7 +1300,7 @@ mod stream_impl {
             if !want_video && video_encoder.is_some() {
                 video_encoder = None;
                 discard_until_keyframe = false;
-                send_video_mode(&video_tx, false, "", 0, 0);
+                send_video_mode(&video_tx, false, "", 0, 0, video_generation);
             }
             let interval = Duration::from_millis(1000 / current.fps.max(5) as u64);
             if last.elapsed() < interval {
@@ -1330,6 +1344,7 @@ mod stream_impl {
                                 video_height,
                                 video_width,
                                 video_height,
+                                video_generation,
                             ) {
                                 settings.note_video_drop();
                                 send_drop = true;
@@ -1369,6 +1384,7 @@ mod stream_impl {
                                 video_height,
                                 video_width,
                                 video_height,
+                                video_generation,
                             ) {
                                 settings.note_video_drop();
                                 send_drop = true;
@@ -1428,19 +1444,27 @@ mod stream_impl {
                             } else {
                                 "avc1.42E01F"
                             };
-                            send_video_mode(&video_tx, true, codec, video_width, video_height);
+                            video_generation = video_generation.wrapping_add(1);
+                            send_video_mode(
+                                &video_tx,
+                                true,
+                                codec,
+                                video_width,
+                                video_height,
+                                video_generation,
+                            );
                             settings.note(format!("video encoder: {}", encoder.backend_name()));
                             video_encoder = Some(encoder);
                         }
                         Err(err) => {
                             video_image = None;
                             settings.note(format!("video encoder unavailable: {err}"));
-                            send_video_mode(&video_tx, false, "", 0, 0);
+                            send_video_mode(&video_tx, false, "", 0, 0, video_generation);
                         }
                     }
                 } else {
                     settings.note("video encoder disabled: odd display size");
-                    send_video_mode(&video_tx, false, "", 0, 0);
+                    send_video_mode(&video_tx, false, "", 0, 0, video_generation);
                 }
             }
 
@@ -1462,15 +1486,18 @@ mod stream_impl {
                 || frames_since_full >= 150
                 || last_full_at.elapsed() >= Duration::from_secs(5)
                 || (info.LastPresentTime != 0 && dirty.is_none());
-            // A window switch or a large scroll changes most of the screen at
-            // once. Coding that as a P-frame smears it badly; start a new IDR.
+            // A scene change after an idle period is expensive to code as a
+            // P-frame. Require both a nearly full-frame change and a pause
+            // since the previous video frame so continuous scrolling does not
+            // turn every frame into a keyframe.
             let big_change = dirty
                 .as_ref()
                 .map(|region| {
                     region.area * 100
-                        >= desc.Width as u64 * desc.Height as u64 * 50
+                        >= desc.Width as u64 * desc.Height as u64 * 85
                 })
-                .unwrap_or(false);
+                .unwrap_or(false)
+                && last_video_at.elapsed() >= Duration::from_millis(300);
             let route_reason = if !settings.partial() {
                 "partial-off"
             } else if last_full != Some((desc.Width, desc.Height, target_width)) {
@@ -1510,6 +1537,7 @@ mod stream_impl {
                             video_height,
                             desc.Width,
                             desc.Height,
+                            video_generation,
                         ) {
                             settings.note_video_drop();
                             send_drop = true;
@@ -1610,10 +1638,12 @@ mod stream_impl {
 
             if video_encoder.is_some() {
                 let force = send_drop || settings.take_keyframe() || big_change;
-                if force {
-                    // An encoded frame was dropped (or the viewer lost one).
-                    // The encoder may still emit a delayed P-frame that refers
-                    // to it; hold it back until the next keyframe.
+                // Only a frame the host actually dropped requires holding back
+                // deltas. A deliberate keyframe request (viewer restart, scene
+                // change) keeps a valid reference chain, so forwarding the
+                // deltas until the IDR avoids starving the viewer to a few
+                // keyframes per second.
+                if send_drop {
                     discard_until_keyframe = true;
                 }
                 send_drop = false;
@@ -1671,6 +1701,7 @@ mod stream_impl {
                                     video_height,
                                     desc.Width,
                                     desc.Height,
+                                    video_generation,
                                 ) {
                                     settings.note_video_drop();
                                     send_drop = true;
@@ -1693,11 +1724,12 @@ mod stream_impl {
                     video_image = None;
                     video_needs_flush = false;
                     discard_until_keyframe = false;
-                    send_video_mode(&video_tx, false, "", 0, 0);
+                    send_video_mode(&video_tx, false, "", 0, 0, video_generation);
                     send_drop = true;
                 } else if let Some(encoder) = video_encoder.as_ref() {
                     settings.set_video_pts_regressions(encoder.pts_regressions());
                 }
+                last_video_at = Instant::now();
                 last = Instant::now();
                 continue;
             }
@@ -1757,6 +1789,7 @@ mod stream_impl {
                                         video: false,
                                         keyframe: false,
                                         pts_ms: 0,
+                                        video_generation: 0,
                                     }
                                 } else {
                                     crate::protocol::Frame {
@@ -1772,6 +1805,7 @@ mod stream_impl {
                                         video: false,
                                         keyframe: false,
                                         pts_ms: 0,
+                                        video_generation: 0,
                                     }
                                 };
                                 let _ = frame_tx.try_send(frame);
@@ -1902,7 +1936,7 @@ mod stream_impl {
                                     "capture backend: DXGI failed ({err}); using GDI"
                                 ));
                                 if settings.video() {
-                                    send_video_mode(&video_tx, false, "", 0, 0);
+                                    send_video_mode(&video_tx, false, "", 0, 0, 0);
                                 }
                                 dxgi_available = false;
                                 mode = "none";
@@ -1919,7 +1953,7 @@ mod stream_impl {
                             let _ = handle.join();
                         }
                         if settings.video() {
-                            send_video_mode(&video_tx, false, "", 0, 0);
+                            send_video_mode(&video_tx, false, "", 0, 0, 0);
                         }
                         let gdi_stop = Arc::new(AtomicBool::new(false));
                         match start_desktop_gdi(

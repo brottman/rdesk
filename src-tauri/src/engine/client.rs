@@ -785,13 +785,14 @@ pub async fn run(
                                     "partial": partial,
                                 }).to_string()));
                             }
-                            Ok(ServerMsg::VideoMode { enabled, codec, width, height }) => {
+                            Ok(ServerMsg::VideoMode { enabled, codec, width, height, generation }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "video_mode",
                                     "enabled": enabled,
                                     "codec": codec,
                                     "width": width,
                                     "height": height,
+                                    "generation": generation,
                                 }).to_string()));
                             }
                             Ok(ServerMsg::Cursor { shape }) => {
