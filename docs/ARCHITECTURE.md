@@ -226,6 +226,9 @@ back to JPEG if `VideoDecoder` is unavailable.
    - feeds the encoder a wall-clock sample timestamp instead of a fixed 30 fps grid, so
      the rate controller gets a full second's bit budget when the desktop only changes a
      few times per second,
+   - configures peak-constrained VBR, a 300-frame GOP, and no B-pictures through
+     `ICodecAPI`, so periodic IDRs get a real bit budget instead of the MFT's hidden
+     quality default,
    - forces an IDR when more than half the screen changed at once (window switch or large
      scroll), because a P-frame cannot represent a scene change without smearing text,
    - resizes with `fast_image_resize` when the JPEG frame exceeds the width cap,
@@ -307,8 +310,10 @@ behavior.
    replacing the whole image. In full-frame mode the webview keeps only the latest pending
    frame while decoding, so a slow UI drops work instead of growing latency.
 7. When the host sends `VideoMode { enabled: true }`, the webview creates a WebCodecs
-   `VideoDecoder`, draws decoded `VideoFrame`s to the canvas, and requests a keyframe when
-   the backend frame channel drops an encoded frame. Access units are decoded strictly in
+   `VideoDecoder`, copies each decoded `VideoFrame` into an `ImageBitmap`, and draws that
+   to the canvas. Copying avoids a GPU texture-recycling race that shears the picture on
+   some drivers; the JPEG path already draws `ImageBitmap`s. Decoded frames are drawn in
+   order through a render chain. Access units are decoded strictly in
    arrival order; the asynchronous Blob reads are serialized so a large keyframe cannot be
    fed after a later P-frame. A bridge drop sends `video_gap`, and the webview discards
    deltas until the next keyframe instead of painting a corrupted one. A decoder error

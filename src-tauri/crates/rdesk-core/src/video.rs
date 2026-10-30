@@ -336,7 +336,8 @@ impl H264Encoder {
         }
 
         let (profile, level) = configure_types(&transform, config)?;
-        let backend = format!("{backend} (profile {profile}, level {level})");
+        let rate_control = configure_rate_control(&transform, config);
+        let backend = format!("{backend} (profile {profile}, level {level}, {rate_control})");
         unsafe {
             transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
@@ -624,6 +625,48 @@ fn activate_name(activate: &IMFActivate) -> String {
     "Hardware H.264 encoder".to_string()
 }
 
+fn set_codec_uint(transform: &IMFTransform, api: &windows::core::GUID, value: u32) -> bool {
+    use windows::Win32::System::Variant::{VARIANT, VT_UI4};
+
+    let Ok(codec) = transform.cast::<ICodecAPI>() else {
+        return false;
+    };
+    let mut variant = VARIANT::default();
+    unsafe {
+        let inner = &mut *variant.Anonymous.Anonymous;
+        inner.vt = VT_UI4;
+        inner.Anonymous.ulVal = value;
+    }
+    unsafe { codec.SetValue(api, &variant) }.is_ok()
+}
+
+/// Configures the encoder through `ICodecAPI`. The MFT's default quality mode
+/// can ignore `MF_MT_AVG_BITRATE`, which starves periodic IDRs and smears text
+/// for the first frames after every keyframe.
+fn configure_rate_control(transform: &IMFTransform, config: &H264Config) -> String {
+    let mut applied = 0;
+    let mut apply = |api: &windows::core::GUID, value: u32| {
+        if set_codec_uint(transform, api, value) {
+            applied += 1;
+        }
+    };
+    apply(
+        &CODECAPI_AVEncCommonRateControlMode,
+        eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32,
+    );
+    apply(&CODECAPI_AVEncCommonMeanBitRate, config.bitrate);
+    apply(
+        &CODECAPI_AVEncCommonMaxBitRate,
+        config.bitrate.saturating_mul(2),
+    );
+    apply(&CODECAPI_AVEncCommonBufferSize, config.bitrate / 2);
+    // Keep periodic keyframes rare; scene changes and viewer requests still
+    // force an IDR through the input sample's clean-point flag.
+    apply(&CODECAPI_AVEncMPVGOPSize, 300);
+    apply(&CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+    format!("{applied}/6 codec settings")
+}
+
 fn configure_types(transform: &IMFTransform, config: &H264Config) -> Result<(u32, u32), String> {
     let width = config.width;
     let height = config.height;
@@ -649,6 +692,7 @@ fn configure_types(transform: &IMFTransform, config: &H264Config) -> Result<(u32
         output
             .SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate)
             .map_err(|err| format!("Output bitrate failed: {err}"))?;
+        let _ = output.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, 300);
         output
             .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
             .map_err(|err| format!("Output interlace mode failed: {err}"))?;
@@ -709,6 +753,7 @@ fn configure_types(transform: &IMFTransform, config: &H264Config) -> Result<(u32
             relaxed
                 .SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate)
                 .map_err(|err| format!("Relaxed bitrate failed: {err}"))?;
+            let _ = relaxed.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, 300);
             relaxed
                 .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
                 .map_err(|err| format!("Relaxed interlace mode failed: {err}"))?;

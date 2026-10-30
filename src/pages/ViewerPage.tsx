@@ -135,6 +135,7 @@ export function ViewerPage({
   const lastRawPtsRef = useRef(0);
   const videoChainRef = useRef<Promise<void>>(Promise.resolve());
   const videoStatsRef = useRef({ rx: 0, dec: 0, out: 0, skip: 0, back: 0 });
+  const renderChainRef = useRef<Promise<void>>(Promise.resolve());
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pointerRafRef = useRef<number | null>(null);
   const pressedKeysRef = useRef(new Map<string, { key: string }>());
@@ -330,23 +331,43 @@ export function ViewerPage({
         const decoder = new VideoDecoder({
           output: (frame) => {
             videoStatsRef.current.out += 1;
-            const canvas = canvasRef.current;
-            if (canvas && aliveRef.current) {
-              if (canvas.width !== frame.displayWidth) {
-                canvas.width = frame.displayWidth;
-              }
-              if (canvas.height !== frame.displayHeight) {
-                canvas.height = frame.displayHeight;
-              }
-              const context = canvas.getContext("2d", { alpha: false });
-              context?.drawImage(frame, 0, 0);
-              if (!frameReadyRef.current) {
-                frameReadyRef.current = true;
-                setFrameReady(true);
-              }
-              fitCanvas();
-            }
-            frame.close();
+            const width = frame.displayWidth;
+            const height = frame.displayHeight;
+            // Copy the GPU-backed frame into an ImageBitmap before drawing.
+            // Drawing a VideoFrame directly can race with the decoder recycling
+            // its texture and shear the picture on some GPUs; the JPEG path
+            // already draws ImageBitmaps and never shows this.
+            renderChainRef.current = renderChainRef.current
+              .then(async () => {
+                if (!aliveRef.current) {
+                  frame.close();
+                  return;
+                }
+                const bitmap = await createImageBitmap(frame);
+                frame.close();
+                const canvas = canvasRef.current;
+                if (!canvas || !aliveRef.current) {
+                  bitmap.close();
+                  return;
+                }
+                if (canvas.width !== width) canvas.width = width;
+                if (canvas.height !== height) canvas.height = height;
+                const context = canvas.getContext("2d", { alpha: false });
+                context?.drawImage(bitmap, 0, 0);
+                bitmap.close();
+                if (!frameReadyRef.current) {
+                  frameReadyRef.current = true;
+                  setFrameReady(true);
+                }
+                fitCanvas();
+              })
+              .catch(() => {
+                try {
+                  frame.close();
+                } catch {
+                  // The decoder already released it.
+                }
+              });
           },
           error: (error) => {
             reportVideoIssue(
