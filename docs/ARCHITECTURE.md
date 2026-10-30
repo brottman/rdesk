@@ -312,19 +312,18 @@ behavior.
    replacing the whole image. In full-frame mode the webview keeps only the latest pending
    frame while decoding, so a slow UI drops work instead of growing latency.
 7. When the host sends `VideoMode { enabled: true }`, the webview creates a WebCodecs
-   `VideoDecoder`, copies each decoded `VideoFrame` into an `ImageBitmap`, and draws that
-   to the canvas. Copying avoids a GPU texture-recycling race that shears the picture on
-   some drivers; the JPEG path already draws `ImageBitmap`s. Decoded frames are drawn in
-   order through a render chain. Access units are decoded strictly in
-   arrival order; the asynchronous Blob reads are serialized so a large keyframe cannot be
-   fed after a later P-frame. A bridge drop sends `video_gap`, and the webview discards
-   deltas until the next keyframe instead of painting a corrupted one. A decoder error
-   sends `Start` with `video: false`, and the host returns to JPEG crops. The viewer
-   toolbar toggles between H.264 and JPEG for codec isolation, and a second toggle
-   restarts H.264 with hardware or software decoding. Decoder starts, decoder errors,
-   codec switches, and keyframe gaps are reported with `ViewerLog` to the host log.
-   The host's periodic line reports encoded frames/keys/IDRs, the largest access unit,
-   NAL and slice counts, refused frames, and held deltas.
+   `VideoDecoder`, copies each decoded `VideoFrame` into a CPU RGBA buffer with
+   `frame.copyTo`, and writes it with `putImageData` to a software-backed canvas
+   (`willReadFrequently`). Decoded frames are drawn in order through a render chain.
+   Access units are decoded strictly in arrival order; the asynchronous Blob reads are
+   serialized so a large keyframe cannot be fed after a later P-frame. A bridge drop sends
+   `video_gap`, and the webview discards deltas until the next keyframe instead of
+   painting a corrupted one. Codec selection is automatic: the viewer asks for H.264 only
+   when WebCodecs exists, the host keeps JPEG when it has no hardware encoder, and a
+   decoder error sends `Start` with `video: false` so the host returns to JPEG crops.
+   Decoder starts, decoder errors, and keyframe gaps are reported with `ViewerLog` to the
+   host log. The host's periodic line reports encoded frames/keys/IDRs, the largest access
+   unit, NAL and slice counts, refused inputs, and held deltas.
 7. On exit, the backend sends a close message, emits `viewer-closed` with its viewer id,
    cancels the session, and removes only that entry from the viewer registry. Other tabs
    keep their connections. Only one approval handshake may be in flight at a time because

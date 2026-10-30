@@ -6,7 +6,6 @@ import {
   Keyboard,
   Loader2,
   ShieldCheck,
-  Video,
   WifiOff,
   X,
 } from "lucide-react";
@@ -109,10 +108,6 @@ export function ViewerPage({
   const [loginStatus, setLoginStatus] = useState<string | null>(null);
   const [unlockFirst, setUnlockFirst] = useState(true);
   const [videoCodec, setVideoCodec] = useState("");
-  const [videoAcceleration, setVideoAcceleration] = useState<"hardware" | "software">(
-    "hardware",
-  );
-  const videoAccelerationRef = useRef<"hardware" | "software">("hardware");
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -129,7 +124,9 @@ export function ViewerPage({
   const videoDecoderRef = useRef<VideoDecoder | null>(null);
   const videoModeRef = useRef(false);
   const videoGenerationRef = useRef(0);
-  const videoRequestedRef = useRef(true);
+  // Ask for hardware H.264 only when this webview exposes WebCodecs; the host
+  // falls back to JPEG when it has no encoder.
+  const videoRequestedRef = useRef(typeof VideoDecoder !== "undefined");
   const awaitingKeyframeRef = useRef(true);
   const lastVideoPtsRef = useRef(0);
   const lastRawPtsRef = useRef(0);
@@ -381,17 +378,14 @@ export function ViewerPage({
         decoder.configure({
           codec,
           optimizeForLatency: true,
-          hardwareAcceleration:
-            videoAccelerationRef.current === "hardware"
-              ? "prefer-hardware"
-              : "prefer-software",
+          hardwareAcceleration: "prefer-hardware",
         });
         videoDecoderRef.current = decoder;
         videoModeRef.current = true;
         awaitingKeyframeRef.current = true;
         lastVideoPtsRef.current = 0;
         lastRawPtsRef.current = 0;
-        reportVideoIssue(`H.264 decoder started (${videoAccelerationRef.current})`, true);
+        reportVideoIssue("H.264 decoder started", true);
         setVideoCodec(codec);
       } catch (error) {
         reportVideoIssue(
@@ -405,37 +399,6 @@ export function ViewerPage({
     },
     [fitCanvas, reportVideoIssue, sendJpegFallback, stopVideoDecoder],
   );
-
-  /** Switches between the hardware H.264 stream and the JPEG crop stream. */
-  const toggleVideoCodec = useCallback(() => {
-    if (videoRequestedRef.current) {
-      reportVideoIssue("switched the codec to JPEG", true);
-      sendJpegFallback();
-      return;
-    }
-    reportVideoIssue("switched the codec to H.264", true);
-    videoRequestedRef.current = true;
-    pendingFramesRef.current = [];
-    lastVideoPtsRef.current = 0;
-    const next =
-      qualityRef.current === "auto" ? autoPresetRef.current : qualityRef.current;
-    sendPresetStart(next, true);
-  }, [reportVideoIssue, sendJpegFallback, sendPresetStart]);
-
-  /**
-   * Restarts the H.264 decoder with the other acceleration mode and asks the
-   * host for a keyframe. Software decode isolates a GPU decoder bug from a
-   * corrupt encoded stream.
-   */
-  const toggleVideoAcceleration = useCallback(() => {
-    const next = videoAccelerationRef.current === "hardware" ? "software" : "hardware";
-    videoAccelerationRef.current = next;
-    setVideoAcceleration(next);
-    if (!videoCodec || !videoModeRef.current) return;
-    startVideoDecoder(videoCodec);
-    pendingFramesRef.current = [];
-    sendJson({ t: "request_keyframe" });
-  }, [sendJson, startVideoDecoder, videoCodec]);
 
   const drawFullFrame = useCallback((bitmap: ImageBitmap) => {
     const canvas = canvasRef.current;
@@ -1355,35 +1318,6 @@ export function ViewerPage({
               ))}
             </select>
           </div>
-          <button
-            type="button"
-            className={`viewer-tool ${videoCodec ? "active" : ""}`}
-            onClick={toggleVideoCodec}
-            disabled={!!ended}
-            title={
-              videoCodec
-                ? "Hardware H.264 is active. Switch to JPEG to see whether an artifact is codec-specific."
-                : "Switch to the hardware H.264 stream."
-            }
-          >
-            <Video size={14} />
-            {videoCodec ? "Use JPEG" : "Use H.264"}
-          </button>
-          {videoCodec && (
-            <button
-              type="button"
-              className="viewer-tool"
-              onClick={toggleVideoAcceleration}
-              disabled={!!ended}
-              title={
-                videoAcceleration === "hardware"
-                  ? "H.264 is decoding on the GPU. Switch to software decode to test the decoder against the encoded stream."
-                  : "H.264 is decoding in software. Switch back to the GPU decoder."
-              }
-            >
-              {videoAcceleration === "hardware" ? "Use SW decode" : "Use HW decode"}
-            </button>
-          )}
         </div>
 
         {signInOpen && !ended && (
