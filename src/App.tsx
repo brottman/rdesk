@@ -667,10 +667,27 @@ export default function App() {
         peer={status.peer}
         relay={status.relay}
         relayConfigured={!!config.relayUrl}
-        version={local?.version || "0.2.4"}
+        version={local?.version || "0.3.0"}
         onNavigate={(next) => {
           setActiveViewerId(null);
           setPage(next);
+        }}
+        onFiles={() => {
+          const session =
+            sessions.find((item) => item.info.viewerId === activeViewerId) ??
+            sessions[0];
+          if (!session) {
+            notify("Connect to a device before transferring files.", "info");
+            return;
+          }
+          setActiveViewerId(session.info.viewerId);
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent("rdesk-open-files", {
+                detail: { viewerId: session.info.viewerId },
+              }),
+            );
+          }, 50);
         }}
         onSoon={(feature) => notify(`${feature} is not part of this MVP yet.`, "info")}
       />

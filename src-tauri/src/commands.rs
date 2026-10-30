@@ -852,3 +852,35 @@ pub fn write_clipboard(text: String) -> Result<(), String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
     clipboard.set_text(text).map_err(|err| err.to_string())
 }
+
+/// Native Save As dialog for a downloaded remote file.
+#[tauri::command]
+pub fn pick_save_path(suggested: String) -> Option<String> {
+    rfd::FileDialog::new()
+        .set_file_name(&suggested)
+        .save_file()
+        .map(|path| path.to_string_lossy().to_string())
+}
+
+/// Appends one base64-encoded download chunk to a local file.
+#[tauri::command]
+pub fn write_file_chunk(path: String, data: String, append: bool) -> Result<(), String> {
+    use base64::Engine;
+    use std::io::Write;
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|err| err.to_string())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true);
+    if append {
+        options.append(true);
+    } else {
+        options.truncate(true);
+    }
+    let mut file = options
+        .open(&path)
+        .map_err(|err| format!("could not open {path}: {err}"))?;
+    file.write_all(&bytes)
+        .map_err(|err| format!("could not write {path}: {err}"))
+}

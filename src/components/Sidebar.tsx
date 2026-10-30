@@ -27,6 +27,7 @@ export function Sidebar({
   relayConfigured,
   version,
   onNavigate,
+  onFiles,
   onSoon,
 }: {
   page: NavPage | null;
@@ -37,6 +38,7 @@ export function Sidebar({
   relayConfigured: boolean;
   version: string;
   onNavigate: (page: NavPage) => void;
+  onFiles: () => void;
   onSoon: (feature: string) => void;
 }) {
   return (
@@ -62,6 +64,10 @@ export function Sidebar({
               key={item.id}
               className={`nav-item ${active ? "active" : ""}`}
               onClick={() => {
+                if (item.id === "files") {
+                  onFiles();
+                  return;
+                }
                 if (item.page) onNavigate(item.page);
                 else onSoon(item.label);
               }}
@@ -69,7 +75,7 @@ export function Sidebar({
             >
               <Icon size={19} strokeWidth={active ? 2.2 : 1.8} />
               <span>{item.label}</span>
-              {!item.page && <span className="soon">Soon</span>}
+              {!item.page && item.id !== "files" && <span className="soon">Soon</span>}
             </button>
           );
         })}

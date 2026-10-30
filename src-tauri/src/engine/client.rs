@@ -825,6 +825,43 @@ pub async fn run(
                                     "text": text,
                                 }).to_string()));
                             }
+                            Ok(ServerMsg::FileList { path, home, entries, error }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "file_list",
+                                    "path": path,
+                                    "home": home,
+                                    "entries": entries,
+                                    "error": error,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::FileStart { transfer_id, name, size }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "file_start",
+                                    "transferId": transfer_id,
+                                    "name": name,
+                                    "size": size,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::FileChunk { transfer_id, data }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "file_chunk",
+                                    "transferId": transfer_id,
+                                    "data": data,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::FileDone { transfer_id, error }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "file_done",
+                                    "transferId": transfer_id,
+                                    "error": error,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::FileOpDone { error }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "file_op_done",
+                                    "error": error,
+                                }).to_string()));
+                            }
                             Ok(ServerMsg::Error { message }) => {
                                 end_reason = message.clone();
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
@@ -910,6 +947,11 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::AccessDecision { .. } => "access decision",
         ServerMsg::Info { .. } => "info",
         ServerMsg::Clipboard { .. } => "clipboard",
+        ServerMsg::FileList { .. } => "file list",
+        ServerMsg::FileStart { .. } => "file start",
+        ServerMsg::FileChunk { .. } => "file chunk",
+        ServerMsg::FileDone { .. } => "file done",
+        ServerMsg::FileOpDone { .. } => "file operation",
         ServerMsg::Error { .. } => "error",
         ServerMsg::Bye { .. } => "bye",
         ServerMsg::Unknown => "unknown",

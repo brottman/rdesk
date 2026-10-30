@@ -123,6 +123,43 @@ pub enum ClientMsg {
         #[serde(default)]
         text: String,
     },
+    /// Lists a remote directory.
+    FileList {
+        #[serde(default)]
+        path: String,
+    },
+    /// Streams a remote file to the viewer.
+    FileDownload {
+        transfer_id: u64,
+        path: String,
+    },
+    /// Starts receiving an uploaded file.
+    FileUploadStart {
+        transfer_id: u64,
+        path: String,
+        #[serde(default)]
+        size: u64,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    /// One base64-encoded upload chunk.
+    FileChunk {
+        transfer_id: u64,
+        data: String,
+    },
+    FileUploadDone {
+        transfer_id: u64,
+    },
+    FileMkdir {
+        path: String,
+    },
+    FileDelete {
+        path: String,
+    },
+    FileRename {
+        from: String,
+        to: String,
+    },
     Bye,
     /// Commands added by newer viewers are ignored by older hosts instead of
     /// ending the session. Serde requires this to be the last variant.
@@ -218,6 +255,36 @@ pub enum ServerMsg {
     Clipboard {
         text: String,
     },
+    /// One directory listing. `error` is empty on success.
+    FileList {
+        path: String,
+        home: String,
+        entries: Vec<FileEntry>,
+        #[serde(default)]
+        error: String,
+    },
+    /// Starts a download.
+    FileStart {
+        transfer_id: u64,
+        name: String,
+        size: u64,
+    },
+    /// One base64-encoded download chunk.
+    FileChunk {
+        transfer_id: u64,
+        data: String,
+    },
+    /// Finishes a transfer. `error` is empty on success.
+    FileDone {
+        transfer_id: u64,
+        #[serde(default)]
+        error: String,
+    },
+    /// A create/delete/rename operation finished.
+    FileOpDone {
+        #[serde(default)]
+        error: String,
+    },
     Error {
         message: String,
     },
@@ -288,6 +355,18 @@ pub struct FrameRegion {
     pub y: u32,
     pub width: u32,
     pub height: u32,
+}
+
+/// One entry in a remote directory listing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    /// Last-modified time in Unix milliseconds, or 0 when unavailable.
+    pub modified_ms: u64,
 }
 
 /// Magic that starts the per-frame header in a partial-capable session.

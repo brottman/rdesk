@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowUp,
+  Download,
   Eye,
   EyeOff,
+  FileText,
+  Folder,
+  FolderPlus,
   KeyRound,
   Keyboard,
   Loader2,
+  RefreshCw,
   ShieldCheck,
+  Trash2,
+  Upload,
   WifiOff,
   X,
 } from "lucide-react";
@@ -33,6 +41,68 @@ interface ViewerStats {
 
 /** "Adaptive" adapts between the fixed presets; the rest map straight to PRESETS. */
 type QualityChoice = PresetId | "auto";
+
+interface RemoteFileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modifiedMs: number;
+}
+
+interface FileTransfer {
+  id: number;
+  name: string;
+  direction: "up" | "down";
+  total: number;
+  done: number;
+  state: "active" | "done" | "error";
+  error?: string;
+  savePath?: string;
+}
+
+/** 48 KiB upload chunks, matching the host's transfer buffer. */
+const FILE_CHUNK = 48 * 1024;
+
+function joinRemote(dir: string, name: string): string {
+  return `${dir.replace(/[\\/]+$/, "")}\\${name}`;
+}
+
+function parentPath(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  if (/^[A-Za-z]:$/.test(trimmed)) return `${trimmed}\\`;
+  const index = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  if (index < 0) return trimmed;
+  const parent = trimmed.slice(0, index);
+  return parent.length === 2 && parent.endsWith(":")
+    ? `${parent}\\`
+    : parent || trimmed;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const block = 0x8000;
+  for (let index = 0; index < bytes.length; index += block) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + block));
+  }
+  return btoa(binary);
+}
+
+function formatFileSize(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(size / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatFileDate(ms: number): string {
+  if (!ms) return "";
+  const date = new Date(ms);
+  return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  })}`;
+}
 
 const PRESET_ORDER: PresetId[] = ["speed", "balanced", "quality"];
 
@@ -107,6 +177,12 @@ export function ViewerPage({
   const [loginStatus, setLoginStatus] = useState<string | null>(null);
   const [hasSavedCredentials, setHasSavedCredentials] = useState(false);
   const [videoCodec, setVideoCodec] = useState("");
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [filesPath, setFilesPath] = useState("");
+  const [filesHome, setFilesHome] = useState("");
+  const [filesEntries, setFilesEntries] = useState<RemoteFileEntry[]>([]);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [fileTransfers, setFileTransfers] = useState<FileTransfer[]>([]);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -115,6 +191,14 @@ export function ViewerPage({
   const aliveRef = useRef(true);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const filesPathRef = useRef("");
+  filesPathRef.current = filesPath;
+  const fileTransfersRef = useRef<FileTransfer[]>([]);
+  fileTransfersRef.current = fileTransfers;
+  const fileStartedRef = useRef<Set<number>>(new Set());
+  const fileWriteChainRef = useRef<Promise<void>>(Promise.resolve());
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileTransferSeq = useRef(Date.now());
   const clipboardEnabledRef = useRef(false);
   const lastLocalClipboardRef = useRef<string | null>(null);
   const clipboardBusyRef = useRef(false);
@@ -176,6 +260,112 @@ export function ViewerPage({
       ws.send(JSON.stringify(payload));
     }
   }, []);
+
+  const requestFileList = useCallback(
+    (path: string) => {
+      setFilesError(null);
+      sendJson({ t: "file_list", path });
+    },
+    [sendJson],
+  );
+
+  const addFileTransfer = useCallback((transfer: FileTransfer) => {
+    const next = [...fileTransfersRef.current, transfer];
+    fileTransfersRef.current = next;
+    setFileTransfers(next);
+  }, []);
+
+  const updateFileTransfer = useCallback(
+    (id: number, patch: Partial<FileTransfer>) => {
+      const next = fileTransfersRef.current.map((transfer) =>
+        transfer.id === id ? { ...transfer, ...patch } : transfer,
+      );
+      fileTransfersRef.current = next;
+      setFileTransfers(next);
+    },
+    [],
+  );
+
+  const openFiles = useCallback(() => {
+    setFilesOpen(true);
+    setFilesError(null);
+    sendJson({ t: "file_list", path: filesPathRef.current });
+  }, [sendJson]);
+
+  const nextFileTransfer = useCallback(() => {
+    fileTransferSeq.current += 1;
+    return fileTransferSeq.current;
+  }, []);
+
+  const uploadFiles = useCallback(
+    async (picked: File[]) => {
+      const directory = filesPathRef.current;
+      for (const file of picked) {
+        const id = nextFileTransfer();
+        addFileTransfer({
+          id,
+          name: file.name,
+          direction: "up",
+          total: file.size,
+          done: 0,
+          state: "active",
+        });
+        sendJson({
+          t: "file_upload_start",
+          transferId: id,
+          path: joinRemote(directory, file.name),
+          size: file.size,
+          overwrite: true,
+        });
+        let offset = 0;
+        while (offset < file.size && aliveRef.current) {
+          const buffer = await file.slice(offset, offset + FILE_CHUNK).arrayBuffer();
+          const data = bytesToBase64(new Uint8Array(buffer));
+          sendJson({ t: "file_chunk", transferId: id, data });
+          offset += buffer.byteLength;
+          updateFileTransfer(id, { done: offset });
+          await new Promise((resolve) => window.setTimeout(resolve, 1));
+        }
+        sendJson({ t: "file_upload_done", transferId: id });
+      }
+      requestFileList(filesPathRef.current);
+    },
+    [addFileTransfer, nextFileTransfer, requestFileList, sendJson, updateFileTransfer],
+  );
+
+  const downloadFile = useCallback(
+    async (entry: RemoteFileEntry) => {
+      const savePath = await api.pickSavePath(entry.name).catch(() => null);
+      if (!savePath) return;
+      const id = nextFileTransfer();
+      fileStartedRef.current.delete(id);
+      addFileTransfer({
+        id,
+        name: entry.name,
+        direction: "down",
+        total: entry.size,
+        done: 0,
+        state: "active",
+        savePath,
+      });
+      sendJson({ t: "file_download", transferId: id, path: entry.path });
+    },
+    [addFileTransfer, nextFileTransfer, sendJson],
+  );
+
+  const deleteFile = useCallback(
+    (entry: RemoteFileEntry) => {
+      if (!window.confirm(`Delete ${entry.name}?`)) return;
+      sendJson({ t: "file_delete", path: entry.path });
+    },
+    [sendJson],
+  );
+
+  const makeFolder = useCallback(() => {
+    const name = window.prompt("New folder name");
+    if (!name) return;
+    sendJson({ t: "file_mkdir", path: joinRemote(filesPathRef.current, name) });
+  }, [sendJson]);
 
   const lastVideoLogRef = useRef(0);
   /**
@@ -722,6 +912,14 @@ export function ViewerPage({
           ms?: number;
           message?: string;
           reason?: string;
+          error?: string;
+          entries?: RemoteFileEntry[];
+          home?: string;
+          path?: string;
+          transferId?: number;
+          name?: string;
+          size?: number;
+          data?: string;
         };
         switch (message.type) {
           case "hello":
@@ -749,6 +947,74 @@ export function ViewerPage({
             if (typeof message.text === "string") {
               lastLocalClipboardRef.current = message.text;
               void api.writeClipboard(message.text).catch(() => undefined);
+            }
+            break;
+          case "file_list":
+            setFilesPath(message.path ?? filesPathRef.current);
+            setFilesHome(message.home ?? "");
+            setFilesEntries(message.entries ?? []);
+            setFilesError(message.error || null);
+            break;
+          case "file_start":
+            if (typeof message.transferId === "number") {
+              const transfer = fileTransfersRef.current.find(
+                (item) => item.id === message.transferId,
+              );
+              updateFileTransfer(message.transferId, {
+                name: message.name ?? "download",
+                total: message.size ?? 0,
+              });
+              if (transfer?.savePath) {
+                const savePath = transfer.savePath;
+                fileWriteChainRef.current = fileWriteChainRef.current
+                  .then(() => api.writeFileChunk(savePath, "", false))
+                  .catch(() => undefined);
+              }
+            }
+            break;
+          case "file_chunk": {
+            const id = message.transferId ?? 0;
+            const data = message.data ?? "";
+            const transfer = fileTransfersRef.current.find((item) => item.id === id);
+            if (!transfer || !transfer.savePath) break;
+            const append = fileStartedRef.current.has(id);
+            fileStartedRef.current.add(id);
+            const bytes = Math.floor((data.length * 3) / 4);
+            fileWriteChainRef.current = fileWriteChainRef.current
+              .then(() => api.writeFileChunk(transfer.savePath!, data, append))
+              .then(() => {
+                const current = fileTransfersRef.current.find((item) => item.id === id);
+                if (!current) return;
+                updateFileTransfer(id, {
+                  done: Math.min(current.total, current.done + bytes),
+                });
+              })
+              .catch(() => {
+                updateFileTransfer(id, {
+                  state: "error",
+                  error: "Could not write the local file",
+                });
+              });
+            break;
+          }
+          case "file_done": {
+            const id = message.transferId ?? 0;
+            const transfer = fileTransfersRef.current.find((item) => item.id === id);
+            fileStartedRef.current.delete(id);
+            updateFileTransfer(id, {
+              state: message.error ? "error" : "done",
+              error: message.error || undefined,
+            });
+            if (transfer?.direction === "up" && !message.error) {
+              requestFileList(filesPathRef.current);
+            }
+            break;
+          }
+          case "file_op_done":
+            if (message.error) {
+              setFilesError(message.error);
+            } else {
+              requestFileList(filesPathRef.current);
             }
             break;
           case "stats":
@@ -844,7 +1110,19 @@ export function ViewerPage({
       ws.close();
       wsRef.current = null;
     };
-  }, [enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, session.wsUrl, startVideoDecoder, stopVideoDecoder]);
+  }, [enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, requestFileList, session.wsUrl, startVideoDecoder, stopVideoDecoder, updateFileTransfer]);
+
+  // The sidebar's File Transfer shortcut asks the active viewer pane to open
+  // its file browser.
+  useEffect(() => {
+    const open = (event: Event) => {
+      const detail = (event as CustomEvent<{ viewerId?: number }>).detail;
+      if (detail?.viewerId !== undefined && detail.viewerId !== session.viewerId) return;
+      openFiles();
+    };
+    window.addEventListener("rdesk-open-files", open);
+    return () => window.removeEventListener("rdesk-open-files", open);
+  }, [openFiles, session.viewerId]);
 
   // Keep the remote clipboard current with the local one. Reading on window
   // focus removes the delay when switching back to rDesk to paste.
@@ -1407,6 +1685,21 @@ export function ViewerPage({
               Ctrl+Alt+Del
             </button>
           )}
+          <button
+            type="button"
+            className={`viewer-tool ${filesOpen ? "active" : ""}`}
+            onClick={() => {
+              if (filesOpen) {
+                setFilesOpen(false);
+              } else {
+                openFiles();
+              }
+            }}
+            title="Browse the remote filesystem and transfer files"
+          >
+            <Folder size={14} />
+            Files
+          </button>
           <div className="viewer-quality">
             <label htmlFor="viewer-quality-select">Quality</label>
             <select
@@ -1431,6 +1724,172 @@ export function ViewerPage({
             </select>
           </div>
         </div>
+
+        {filesOpen && !ended && (
+          <div
+            className="file-panel"
+            role="dialog"
+            aria-label="Remote files"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="file-head">
+              <Folder size={15} />
+              <strong>Remote files</strong>
+              <button
+                type="button"
+                className="icon-button file-close"
+                onClick={() => setFilesOpen(false)}
+                aria-label="Close file transfer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="file-pathbar">
+              <button
+                type="button"
+                onClick={() => requestFileList(parentPath(filesPath))}
+                title="Parent folder"
+              >
+                <ArrowUp size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => requestFileList(filesHome || "C:\\Users")}
+                title="Home folder"
+              >
+                Home
+              </button>
+              <input
+                value={filesPath}
+                onChange={(event) => setFilesPath(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    requestFileList(filesPath);
+                  }
+                }}
+                placeholder="C:\Users"
+                spellCheck={false}
+              />
+              <button
+                type="button"
+                onClick={() => requestFileList(filesPath)}
+                title="Refresh"
+              >
+                <RefreshCw size={14} />
+              </button>
+            </div>
+
+            {filesError && <div className="file-error">{filesError}</div>}
+
+            <div className="file-list">
+              {filesEntries.map((entry) => (
+                <div
+                  className={`file-row ${entry.isDir ? "is-dir" : ""}`}
+                  key={entry.path}
+                >
+                  {entry.isDir ? <Folder size={15} /> : <FileText size={15} />}
+                  <button
+                    type="button"
+                    className="file-name"
+                    onClick={() => {
+                      if (entry.isDir) requestFileList(entry.path);
+                    }}
+                    title={entry.path}
+                  >
+                    {entry.name}
+                  </button>
+                  <span className="file-size">
+                    {entry.isDir ? "" : formatFileSize(entry.size)}
+                  </span>
+                  <span className="file-date">{formatFileDate(entry.modifiedMs)}</span>
+                  {!entry.isDir && (
+                    <button
+                      type="button"
+                      className="file-action"
+                      onClick={() => void downloadFile(entry)}
+                      title="Download"
+                    >
+                      <Download size={14} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="file-action"
+                    onClick={() => deleteFile(entry)}
+                    title="Delete"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+              {!filesEntries.length && !filesError && (
+                <p className="file-empty">This folder is empty.</p>
+              )}
+            </div>
+
+            <div className="file-actions">
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload size={14} /> Upload
+              </button>
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={makeFolder}
+              >
+                <FolderPlus size={14} /> New folder
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(event) => {
+                  const picked = Array.from(event.target.files ?? []);
+                  event.target.value = "";
+                  void uploadFiles(picked);
+                }}
+              />
+            </div>
+
+            {fileTransfers.length > 0 && (
+              <div className="file-transfers">
+                {fileTransfers.map((transfer) => {
+                  const percent =
+                    transfer.total > 0
+                      ? Math.min(
+                          100,
+                          Math.round((transfer.done / transfer.total) * 100),
+                        )
+                      : 0;
+                  return (
+                    <div
+                      key={transfer.id}
+                      className={`file-transfer ${transfer.state}`}
+                    >
+                      <span className="file-transfer-name">
+                        {transfer.direction === "up" ? "↑" : "↓"} {transfer.name}
+                      </span>
+                      <progress value={transfer.done} max={transfer.total || 1} />
+                      <span className="file-transfer-state">
+                        {transfer.state === "error"
+                          ? transfer.error || "Error"
+                          : transfer.state === "done"
+                            ? "Done"
+                            : `${percent}%`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {signInOpen && !ended && (
           <div

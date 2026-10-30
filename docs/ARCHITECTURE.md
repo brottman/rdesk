@@ -332,6 +332,26 @@ behavior.
    keep their connections. Only one approval handshake may be in flight at a time because
    the pending-password channel is shared.
 
+### File transfer
+
+The viewer's **Files** button (and the sidebar's File Transfer entry) opens a panel that
+lists a remote directory and supports upload, download, new folder, and delete. Messages
+travel over the already authenticated and encrypted session:
+
+- `FileList` returns a path, the default home (`C:\Users` on Windows), and entries with
+  name, path, directory flag, size, and modified time.
+- `FileStart`/`FileChunk`/`FileDone` stream a download as 48 KiB base64 JSON chunks; the
+  webview writes each chunk through a native Save As path chosen with `rfd`.
+- `FileUploadStart`/`FileChunk`/`FileUploadDone` stream an upload the same way. The host
+  opens the destination once, appends each decoded chunk, and flushes on completion.
+  Existing files are replaced.
+- `FileMkdir`, `FileDelete`, and `FileRename` return `FileOpDone`; the panel refreshes
+  after a successful operation.
+
+File operations run in the host session process with that session's filesystem access.
+The panel never sends file paths as local viewer paths: downloads are written by the
+viewer app, uploads are read from the browser's file picker.
+
 ### Coordinate mapping
 
 The webview computes normalized coordinates from the rendered `<canvas>` rectangle:

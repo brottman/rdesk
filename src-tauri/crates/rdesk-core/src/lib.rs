@@ -16,6 +16,7 @@ pub mod desktop;
 pub mod discovery;
 pub mod display;
 pub mod events;
+pub mod files;
 pub mod host;
 pub mod input;
 pub mod io;

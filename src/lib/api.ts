@@ -96,6 +96,10 @@ export const api = {
     invoke<AddressBookEntry[]>("touch_address_entry", { target, label, hostId }),
   readClipboard: () => invoke<string | null>("read_clipboard"),
   writeClipboard: (text: string) => invoke<void>("write_clipboard", { text }),
+  pickSavePath: (suggested: string) =>
+    invoke<string | null>("pick_save_path", { suggested }),
+  writeFileChunk: (path: string, data: string, append: boolean) =>
+    invoke<void>("write_file_chunk", { path, data, append }),
   checkForUpdate: () => invoke<UpdateCheck>("check_for_update"),
   /**
    * Download the newest installer, verifying its `.sha256` sidecar when one is

@@ -3,12 +3,15 @@
 //! Everything here is Tauri-free. The caller supplies a `HostEvents`
 //! implementation for status, logs, and approvals, and a transport stream.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::time::{interval_at, timeout, Instant as TokioInstant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
@@ -17,6 +20,7 @@ use crate::capture::{self, Monitor};
 use crate::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON, KIND_VIDEO};
 use crate::display;
 use crate::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
+use crate::files;
 use crate::input::{InputState, InputWorker};
 use crate::io::BoxedIo;
 use crate::protocol::{CaptureSettings, ClientMsg, Frame, ServerMsg};
@@ -557,6 +561,7 @@ pub async fn session(
     );
     clipboard_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_clipboard = crate::clipboard::get();
+    let mut uploads: HashMap<u64, tokio::fs::File> = HashMap::new();
 
     let result: Result<(), String> = loop {
         // Start the next display change once the previous one has finished.
@@ -735,6 +740,166 @@ pub async fn session(
                                 Err(err) => events.log(format!("viewer clipboard: {err}")),
                             }
                         }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::FileList { path })) => {
+                        let (path, entries, error) = files::list(&path).await;
+                        let _ = ctrl_tx.send(ServerMsg::FileList {
+                            path,
+                            home: files::home(),
+                            entries,
+                            error,
+                        });
+                    }
+                    Some(ViewerInput::Message(ClientMsg::FileDownload {
+                        transfer_id,
+                        path,
+                    })) => {
+                        let tx = ctrl_tx.clone();
+                        tokio::spawn(async move {
+                            let name = Path::new(&path)
+                                .file_name()
+                                .map(|name| name.to_string_lossy().to_string())
+                                .unwrap_or_else(|| path.clone());
+                            let size = tokio::fs::metadata(&path)
+                                .await
+                                .map(|meta| meta.len())
+                                .unwrap_or(0);
+                            let _ = tx.send(ServerMsg::FileStart {
+                                transfer_id,
+                                name,
+                                size,
+                            });
+                            match tokio::fs::File::open(&path).await {
+                                Ok(mut file) => {
+                                    let mut buffer = vec![0u8; files::CHUNK];
+                                    loop {
+                                        match file.read(&mut buffer).await {
+                                            Ok(0) => {
+                                                let _ = tx.send(ServerMsg::FileDone {
+                                                    transfer_id,
+                                                    error: String::new(),
+                                                });
+                                                break;
+                                            }
+                                            Ok(read) => {
+                                                let data = BASE64.encode(&buffer[..read]);
+                                                if tx
+                                                    .send(ServerMsg::FileChunk {
+                                                        transfer_id,
+                                                        data,
+                                                    })
+                                                    .is_err()
+                                                {
+                                                    break;
+                                                }
+                                                tokio::time::sleep(Duration::from_millis(1))
+                                                    .await;
+                                            }
+                                            Err(err) => {
+                                                let _ = tx.send(ServerMsg::FileDone {
+                                                    transfer_id,
+                                                    error: format!("Read failed: {err}"),
+                                                });
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    let _ = tx.send(ServerMsg::FileDone {
+                                        transfer_id,
+                                        error: format!("Could not open {path}: {err}"),
+                                    });
+                                }
+                            }
+                        });
+                    }
+                    Some(ViewerInput::Message(ClientMsg::FileUploadStart {
+                        transfer_id,
+                        path,
+                        size: _,
+                        overwrite,
+                    })) => {
+                        uploads.remove(&transfer_id);
+                        let exists = tokio::fs::try_exists(&path).await.unwrap_or(false);
+                        if exists && !overwrite {
+                            let _ = ctrl_tx.send(ServerMsg::FileDone {
+                                transfer_id,
+                                error: format!("{path} already exists"),
+                            });
+                        } else {
+                            match tokio::fs::OpenOptions::new()
+                                .create(true)
+                                .write(true)
+                                .truncate(true)
+                                .open(&path)
+                                .await
+                            {
+                                Ok(file) => {
+                                    uploads.insert(transfer_id, file);
+                                }
+                                Err(err) => {
+                                    let _ = ctrl_tx.send(ServerMsg::FileDone {
+                                        transfer_id,
+                                        error: format!("Could not create {path}: {err}"),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::FileChunk {
+                        transfer_id,
+                        data,
+                    })) => {
+                        let mut failure = None;
+                        if let Some(file) = uploads.get_mut(&transfer_id) {
+                            match BASE64.decode(&data) {
+                                Ok(bytes) => {
+                                    if let Err(err) = file.write_all(&bytes).await {
+                                        failure = Some(format!("Write failed: {err}"));
+                                    }
+                                }
+                                Err(err) => {
+                                    failure = Some(format!("Invalid upload chunk: {err}"));
+                                }
+                            }
+                        }
+                        if let Some(error) = failure {
+                            uploads.remove(&transfer_id);
+                            let _ = ctrl_tx.send(ServerMsg::FileDone {
+                                transfer_id,
+                                error,
+                            });
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::FileUploadDone { transfer_id })) => {
+                        if let Some(mut file) = uploads.remove(&transfer_id) {
+                            let error = match file.flush().await {
+                                Ok(()) => String::new(),
+                                Err(err) => format!("Could not finish the upload: {err}"),
+                            };
+                            let _ = ctrl_tx.send(ServerMsg::FileDone {
+                                transfer_id,
+                                error,
+                            });
+                        } else {
+                            let _ = ctrl_tx.send(ServerMsg::FileDone {
+                                transfer_id,
+                                error: "No upload is in progress".to_string(),
+                            });
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::FileMkdir { path })) => {
+                        let error = files::mkdir(&path).await.err().unwrap_or_default();
+                        let _ = ctrl_tx.send(ServerMsg::FileOpDone { error });
+                    }
+                    Some(ViewerInput::Message(ClientMsg::FileDelete { path })) => {
+                        let error = files::delete(&path).await.err().unwrap_or_default();
+                        let _ = ctrl_tx.send(ServerMsg::FileOpDone { error });
+                    }
+                    Some(ViewerInput::Message(ClientMsg::FileRename { from, to })) => {
+                        let error = files::rename(&from, &to).await.err().unwrap_or_default();
+                        let _ = ctrl_tx.send(ServerMsg::FileOpDone { error });
                     }
                     Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
                     Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name, video, .. })) => {
