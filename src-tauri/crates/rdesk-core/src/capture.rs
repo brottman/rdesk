@@ -1430,7 +1430,7 @@ mod stream_impl {
 
             if want_video && video_encoder.is_none() && !video_announced {
                 video_announced = true;
-                let target_width = desc.Width.min(current.max_width as u32).max(2) & !1;
+                let target_width = desc.Width.max(2) & !1;
                 let target_height =
                     (((desc.Height as u64 * target_width as u64) / desc.Width as u64) as u32).max(2)
                         & !1;
