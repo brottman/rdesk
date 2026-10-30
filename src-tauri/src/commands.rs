@@ -834,37 +834,3 @@ pub fn touch_address_entry(
 ) -> Result<Vec<AddressBookEntry>, String> {
     address_book::touch(&app, &target, &label, &host_id)
 }
-
-/// Diagnostic: writes the viewer's recent canvas snapshots (JPEG base64) to a
-/// temp folder so a transient rendering artifact can be inspected.
-#[tauri::command]
-pub fn save_debug_frames(frames: Vec<String>, times: Vec<u64>) -> Result<String, String> {
-    use base64::Engine;
-
-    let dir = std::env::temp_dir().join("rdesk-smear");
-    std::fs::create_dir_all(&dir)
-        .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-    for (index, data) in frames.iter().enumerate() {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|err| format!("frame {index}: {err}"))?;
-        std::fs::write(dir.join(format!("frame{index:03}.jpg")), bytes)
-            .map_err(|err| format!("frame {index}: {err}"))?;
-    }
-    let times = times
-        .iter()
-        .map(|value| value.to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let _ = std::fs::write(dir.join("times.txt"), times);
-    Ok(format!(
-        "saved {} frames to {}",
-        frames.len(),
-        dir.display()
-    ))
-}

@@ -136,7 +136,6 @@ export function ViewerPage({
   const videoChainRef = useRef<Promise<void>>(Promise.resolve());
   const videoStatsRef = useRef({ rx: 0, dec: 0, out: 0, skip: 0, back: 0 });
   const renderChainRef = useRef<Promise<void>>(Promise.resolve());
-  const debugFramesRef = useRef<{ at: number; data: string }[]>([]);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pointerRafRef = useRef<number | null>(null);
   const pressedKeysRef = useRef(new Map<string, { key: string }>());
@@ -437,22 +436,6 @@ export function ViewerPage({
     pendingFramesRef.current = [];
     sendJson({ t: "request_keyframe" });
   }, [sendJson, startVideoDecoder, videoCodec]);
-
-  /** Writes the recent viewer canvas snapshots to disk for diagnosis. */
-  const saveSmearFrames = useCallback(() => {
-    const frames = debugFramesRef.current;
-    if (!frames.length) {
-      setLoginStatus("No H.264 frames captured yet.");
-      return;
-    }
-    api
-      .saveDebugFrames(
-        frames.map((frame) => frame.data),
-        frames.map((frame) => frame.at),
-      )
-      .then((message) => setLoginStatus(message))
-      .catch((err) => setLoginStatus(errorText(err)));
-  }, []);
 
   const drawFullFrame = useCallback((bitmap: ImageBitmap) => {
     const canvas = canvasRef.current;
@@ -870,29 +853,6 @@ export function ViewerPage({
     }, 10000);
     return () => window.clearInterval(timer);
   }, [reportVideoIssue]);
-
-  // Keep a short rolling record of what the canvas actually shows. The user
-  // presses "Save smear" after seeing the artifact; the last few seconds are
-  // written to disk for inspection.
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!videoModeRef.current) return;
-      const canvas = canvasRef.current;
-      if (!canvas || canvas.width === 0) return;
-      const snapshot = document.createElement("canvas");
-      snapshot.width = 800;
-      snapshot.height = 450;
-      const context = snapshot.getContext("2d");
-      if (!context) return;
-      context.drawImage(canvas, 0, 0, 800, 450);
-      const data = snapshot.toDataURL("image/jpeg", 0.75).split(",")[1];
-      if (!data) return;
-      const list = debugFramesRef.current;
-      list.push({ at: Date.now(), data });
-      if (list.length > 50) list.shift();
-    }, 120);
-    return () => window.clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     if (!ended) return;
@@ -1422,17 +1382,6 @@ export function ViewerPage({
               }
             >
               {videoAcceleration === "hardware" ? "Use SW decode" : "Use HW decode"}
-            </button>
-          )}
-          {videoCodec && (
-            <button
-              type="button"
-              className="viewer-tool"
-              onClick={saveSmearFrames}
-              disabled={!!ended}
-              title="Save the last few seconds of the viewer canvas to a temp folder for diagnosis."
-            >
-              Save smear
             </button>
           )}
         </div>

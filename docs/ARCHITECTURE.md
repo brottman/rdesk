@@ -267,9 +267,11 @@ frame pipeline (dropped frames, decode time, and the host's measured frame rate)
 re-sends the preset only when it changes. Once it has stepped down because the host could
 not sustain a rung, it does not climb back to that rung for the rest of the session.
 
-With hardware H.264, the encoder is created at the preset width (1600 px for Speed and
-Balanced, 1920 for Quality) and the session's starting bitrate (8/12/18 Mbps). The quality
-menu is disabled while H.264 is active and Adaptive does not retune the live video stream.
+With hardware H.264, the encoder is created at the **native display size** and the
+session's starting bitrate (8/12/18 Mbps). The desktop is not resized for video: the
+`fast_image_resize` path used by JPEG crops produced horizontally tiled frames on the
+NVIDIA host, so the capture buffer goes to the encoder directly. The quality menu is
+disabled while H.264 is active and Adaptive does not retune the live video stream.
 A host without a hardware encoder MFT keeps the JPEG crop path and all preset behavior.
 
 The installed service agent captures the normal desktop with DXGI Desktop Duplication
