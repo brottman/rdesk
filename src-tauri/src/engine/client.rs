@@ -65,6 +65,7 @@ pub struct RemoteHello {
     pub fit_display: bool,
     pub secure_login: bool,
     pub sas: bool,
+    pub clipboard: bool,
 }
 
 pub struct Prepared {
@@ -292,6 +293,7 @@ pub async fn connect(
             fit_display,
             secure_login,
             sas,
+            clipboard,
         })) => RemoteHello {
             host_id: if host_id.is_empty() {
                 target.to_string()
@@ -307,6 +309,7 @@ pub async fn connect(
             fit_display,
             secure_login,
             sas,
+            clipboard,
         },
         Ok(Ok(other)) => {
             return Err(format!(
@@ -636,6 +639,7 @@ pub async fn run(
             "fitDisplay": hello.fit_display,
             "secureLogin": hello.secure_login,
             "sas": hello.sas,
+            "clipboard": hello.clipboard,
         })
         .to_string(),
     ));
@@ -815,6 +819,12 @@ pub async fn run(
                                     "message": message,
                                 }).to_string()));
                             }
+                            Ok(ServerMsg::Clipboard { text }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "clipboard",
+                                    "text": text,
+                                }).to_string()));
+                            }
                             Ok(ServerMsg::Error { message }) => {
                                 end_reason = message.clone();
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
@@ -899,6 +909,7 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::Pong { .. } => "pong",
         ServerMsg::AccessDecision { .. } => "access decision",
         ServerMsg::Info { .. } => "info",
+        ServerMsg::Clipboard { .. } => "clipboard",
         ServerMsg::Error { .. } => "error",
         ServerMsg::Bye { .. } => "bye",
         ServerMsg::Unknown => "unknown",

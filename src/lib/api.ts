@@ -94,6 +94,8 @@ export const api = {
     invoke<AddressBookEntry[]>("delete_address_entry", { id }),
   touchAddressEntry: (target: string, label: string, hostId: string) =>
     invoke<AddressBookEntry[]>("touch_address_entry", { target, label, hostId }),
+  readClipboard: () => invoke<string | null>("read_clipboard"),
+  writeClipboard: (text: string) => invoke<void>("write_clipboard", { text }),
   checkForUpdate: () => invoke<UpdateCheck>("check_for_update"),
   /**
    * Download the newest installer, verifying its `.sha256` sidecar when one is

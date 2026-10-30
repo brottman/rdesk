@@ -118,6 +118,11 @@ pub enum ClientMsg {
         #[serde(default)]
         message: String,
     },
+    /// Replaces the remote clipboard with local text.
+    Clipboard {
+        #[serde(default)]
+        text: String,
+    },
     Bye,
     /// Commands added by newer viewers are ignored by older hosts instead of
     /// ending the session. Serde requires this to be the last variant.
@@ -149,6 +154,9 @@ pub enum ServerMsg {
         /// The machine policy allows the host to generate Ctrl+Alt+Del.
         #[serde(default)]
         sas: bool,
+        /// The host can exchange plain-text clipboard contents.
+        #[serde(default)]
+        clipboard: bool,
     },
     Stats {
         fps: f32,
@@ -205,6 +213,10 @@ pub enum ServerMsg {
     },
     Info {
         message: String,
+    },
+    /// The remote clipboard changed to this text.
+    Clipboard {
+        text: String,
     },
     Error {
         message: String,
@@ -434,10 +446,12 @@ mod tests {
             fit_display: true,
             secure_login: true,
             sas: true,
+            clipboard: true,
         };
         let value = serde_json::to_value(&msg).unwrap();
         assert_eq!(value["secureLogin"], true);
         assert_eq!(value["sas"], true);
+        assert_eq!(value["clipboard"], true);
     }
 
     #[test]

@@ -277,6 +277,7 @@ pub async fn session(
         // Windows sign-in and UAC secure desktops.
         secure_login: cfg.desktop_following,
         sas: cfg.desktop_following && crate::sas::allowed(),
+        clipboard: cfg!(windows),
     };
     let hello_json =
         serde_json::to_vec(&hello).map_err(|e| format!("Could not encode the host hello: {e}"))?;
@@ -550,6 +551,12 @@ pub async fn session(
     cursor_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_cursor_shape = String::new();
     let mut last_perf_log = TokioInstant::now();
+    let mut clipboard_timer = interval_at(
+        TokioInstant::now() + Duration::from_millis(700),
+        Duration::from_millis(700),
+    );
+    clipboard_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut last_clipboard = crate::clipboard::get();
 
     let result: Result<(), String> = loop {
         // Start the next display change once the previous one has finished.
@@ -641,6 +648,23 @@ pub async fn session(
                     allow_input: allowed,
                 });
             }
+            _ = clipboard_timer.tick() => {
+                let allowed = cfg.allow_input.load(Ordering::Relaxed);
+                let secure = input_worker
+                    .as_ref()
+                    .map(|worker| worker.secure_desktop())
+                    .unwrap_or(false);
+                if allowed && !secure {
+                    if let Some(text) = crate::clipboard::get() {
+                        if last_clipboard.as_deref() != Some(text.as_str()) {
+                            last_clipboard = Some(text.clone());
+                            if text.len() <= crate::clipboard::MAX_TEXT {
+                                let _ = ctrl_tx.send(ServerMsg::Clipboard { text });
+                            }
+                        }
+                    }
+                }
+            }
             _ = cursor_timer.tick(), if overlay_cursor => {
                 let shape = live.cursor_shape();
                 if shape != last_cursor_shape {
@@ -696,6 +720,21 @@ pub async fn session(
                     }
                     Some(ViewerInput::Message(ClientMsg::ViewerLog { message })) => {
                         events.log(format!("viewer: {message}"));
+                    }
+                    Some(ViewerInput::Message(ClientMsg::Clipboard { text })) => {
+                        let secure = input_worker
+                            .as_ref()
+                            .map(|worker| worker.secure_desktop())
+                            .unwrap_or(false);
+                        if cfg.allow_input.load(Ordering::Relaxed)
+                            && !secure
+                            && text.len() <= crate::clipboard::MAX_TEXT
+                        {
+                            match crate::clipboard::set(&text) {
+                                Ok(()) => last_clipboard = Some(text),
+                                Err(err) => events.log(format!("viewer clipboard: {err}")),
+                            }
+                        }
                     }
                     Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
                     Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name, video, .. })) => {

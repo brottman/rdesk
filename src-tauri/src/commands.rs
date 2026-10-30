@@ -834,3 +834,21 @@ pub fn touch_address_entry(
 ) -> Result<Vec<AddressBookEntry>, String> {
     address_book::touch(&app, &target, &label, &host_id)
 }
+
+/// Reads the local system clipboard as plain text.
+#[tauri::command]
+pub fn read_clipboard() -> Result<Option<String>, String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
+    match clipboard.get_text() {
+        Ok(text) => Ok(Some(text)),
+        Err(arboard::Error::ContentNotAvailable) => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Replaces the local system clipboard with plain text.
+#[tauri::command]
+pub fn write_clipboard(text: String) -> Result<(), String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
+    clipboard.set_text(text).map_err(|err| err.to_string())
+}

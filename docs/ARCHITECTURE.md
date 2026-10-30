@@ -249,7 +249,10 @@ back to JPEG if `VideoDecoder` is unavailable.
 10. Once per second the host emits `Stats` (frames sent, kbps, output dimensions, input
     state) and updates its Tauri UI status.
 11. Incoming JSON events update the live settings or drive `InputState` (mouse/keyboard).
-    Input injection is gated by the host's `allow_input` atomic.
+    Input injection is gated by the host's `allow_input` atomic. A `Clipboard` message
+    replaces the remote clipboard with the viewer's text; a 700 ms host timer sends the
+    remote clipboard back to the viewer. Only plain text up to 512 KB is synced, and the
+    exchange is skipped while the secure desktop is attached.
 12. On disconnect/stop, keys and mouse buttons are released, capture is stopped, and the
     host returns to listening (unless the host was stopped entirely).
 

@@ -116,6 +116,9 @@ export function ViewerPage({
   const aliveRef = useRef(true);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const clipboardEnabledRef = useRef(false);
+  const lastLocalClipboardRef = useRef<string | null>(null);
+  const clipboardBusyRef = useRef(false);
   const endedRef = useRef(false);
   const frameReadyRef = useRef(false);
   const pendingFramesRef = useRef<Blob[]>([]);
@@ -187,6 +190,39 @@ export function ViewerPage({
     },
     [sendJson],
   );
+
+  /** Pushes the local clipboard text to the host when it changes. */
+  const syncLocalClipboard = useCallback(async () => {
+    if (!clipboardEnabledRef.current || !activeRef.current || clipboardBusyRef.current) {
+      return;
+    }
+    clipboardBusyRef.current = true;
+    try {
+      const text = await api.readClipboard();
+      if (text === null || text === lastLocalClipboardRef.current) return;
+      if (text.length > 512 * 1024) return;
+      lastLocalClipboardRef.current = text;
+      sendJson({ t: "clipboard", text });
+    } catch {
+      // The system clipboard can be locked by another process; try next tick.
+    } finally {
+      clipboardBusyRef.current = false;
+    }
+  }, [sendJson]);
+
+  /** Reads the clipboard now and sends it, bypassing the poll's busy guard. */
+  const syncLocalClipboardNow = useCallback(async () => {
+    if (!clipboardEnabledRef.current || !activeRef.current) return;
+    try {
+      const text = await api.readClipboard();
+      if (text === null || text.length > 512 * 1024) return;
+      if (text === lastLocalClipboardRef.current) return;
+      lastLocalClipboardRef.current = text;
+      sendJson({ t: "clipboard", text });
+    } catch {
+      // The system clipboard can be locked by another process.
+    }
+  }, [sendJson]);
 
   const sendPresetStart = useCallback(
     (next: PresetId, video: boolean) => {
@@ -675,6 +711,8 @@ export function ViewerPage({
           secureLogin?: boolean;
           sas?: boolean;
           secure?: boolean;
+          clipboard?: boolean;
+          text?: string;
           fps?: number;
           kbps?: number;
           captureMs?: number;
@@ -690,12 +728,27 @@ export function ViewerPage({
             setFitSupported(!!message.fitDisplay);
             setSecureLogin(!!message.secureLogin);
             setSasSupported(!!message.sas);
+            clipboardEnabledRef.current = !!message.clipboard;
+            if (message.clipboard) {
+              void api
+                .readClipboard()
+                .then((text) => {
+                  lastLocalClipboardRef.current = text;
+                })
+                .catch(() => undefined);
+            }
             setStats((current) => ({
               ...current,
               width: message.width ?? current.width,
               height: message.height ?? current.height,
               inputEnabled: message.inputEnabled ?? current.inputEnabled,
             }));
+            break;
+          case "clipboard":
+            if (typeof message.text === "string") {
+              lastLocalClipboardRef.current = message.text;
+              void api.writeClipboard(message.text).catch(() => undefined);
+            }
             break;
           case "stats":
             if (typeof message.fps === "number") hostFpsRef.current = message.fps;
@@ -791,6 +844,22 @@ export function ViewerPage({
       wsRef.current = null;
     };
   }, [enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, session.wsUrl, startVideoDecoder, stopVideoDecoder]);
+
+  // Keep the remote clipboard current with the local one. Reading on window
+  // focus removes the delay when switching back to rDesk to paste.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void syncLocalClipboard();
+    }, 400);
+    const focus = () => {
+      void syncLocalClipboard();
+    };
+    window.addEventListener("focus", focus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", focus);
+    };
+  }, [syncLocalClipboard]);
 
   // Coming back to this pane after another session may have skipped H.264
   // frames, so wait for a fresh keyframe instead of decoding orphaned deltas.
@@ -1082,6 +1151,28 @@ export function ViewerPage({
     if (!inputAllowed) return;
     if (event.code === "F12") return;
     if (event.code === "Escape" && fullscreen) return;
+    // Push the local clipboard before the remote sees Ctrl+V, so a paste right
+    // after switching to rDesk can never use the previous clipboard.
+    if (
+      clipboardEnabledRef.current &&
+      (event.ctrlKey || event.metaKey) &&
+      event.code === "KeyV"
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      const mods = {
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        shift: event.shiftKey,
+        meta: event.metaKey,
+      };
+      const key = event.key;
+      void syncLocalClipboardNow().finally(() => {
+        sendJson({ t: "key", code: "KeyV", key, down: true, mods });
+        sendJson({ t: "key", code: "KeyV", key, down: false, mods });
+      });
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     pressedKeysRef.current.set(event.code, { key: event.key });

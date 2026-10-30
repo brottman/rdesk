@@ -64,6 +64,8 @@ pub fn run() {
             commands::list_address_book,
             commands::save_address_entry,
             commands::delete_address_entry,
+            commands::read_clipboard,
+            commands::write_clipboard,
             commands::touch_address_entry,
             updates::check_for_update,
             updates::download_update,
