@@ -335,8 +335,8 @@ impl H264Encoder {
             }
         }
 
-        let (profile, level) = configure_types(&transform, config)?;
         let rate_control = configure_rate_control(&transform, config);
+        let (profile, level) = configure_types(&transform, config)?;
         let backend = format!("{backend} (profile {profile}, level {level}, {rate_control})");
         unsafe {
             transform
@@ -644,27 +644,33 @@ fn set_codec_uint(transform: &IMFTransform, api: &windows::core::GUID, value: u3
 /// can ignore `MF_MT_AVG_BITRATE`, which starves periodic IDRs and smears text
 /// for the first frames after every keyframe.
 fn configure_rate_control(transform: &IMFTransform, config: &H264Config) -> String {
-    let mut applied = 0;
-    let mut apply = |api: &windows::core::GUID, value: u32| {
-        if set_codec_uint(transform, api, value) {
-            applied += 1;
+    let mut missing: Vec<&str> = Vec::new();
+    let mut apply = |name: &'static str, api: &windows::core::GUID, value: u32| {
+        if !set_codec_uint(transform, api, value) {
+            missing.push(name);
         }
     };
     apply(
+        "mode",
         &CODECAPI_AVEncCommonRateControlMode,
         eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32,
     );
-    apply(&CODECAPI_AVEncCommonMeanBitRate, config.bitrate);
+    apply("mean", &CODECAPI_AVEncCommonMeanBitRate, config.bitrate);
     apply(
+        "max",
         &CODECAPI_AVEncCommonMaxBitRate,
         config.bitrate.saturating_mul(2),
     );
-    apply(&CODECAPI_AVEncCommonBufferSize, config.bitrate / 2);
+    apply("buffer", &CODECAPI_AVEncCommonBufferSize, config.bitrate / 2);
     // Keep periodic keyframes rare; scene changes and viewer requests still
     // force an IDR through the input sample's clean-point flag.
-    apply(&CODECAPI_AVEncMPVGOPSize, 300);
-    apply(&CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    format!("{applied}/6 codec settings")
+    apply("gop", &CODECAPI_AVEncMPVGOPSize, 300);
+    apply("b-frames", &CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+    if missing.is_empty() {
+        "all codec settings".to_string()
+    } else {
+        format!("codec settings missing: {}", missing.join(", "))
+    }
 }
 
 fn configure_types(transform: &IMFTransform, config: &H264Config) -> Result<(u32, u32), String> {

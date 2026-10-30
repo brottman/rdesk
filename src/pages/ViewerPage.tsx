@@ -333,28 +333,26 @@ export function ViewerPage({
             videoStatsRef.current.out += 1;
             const width = frame.displayWidth;
             const height = frame.displayHeight;
-            // Copy the GPU-backed frame into an ImageBitmap before drawing.
-            // Drawing a VideoFrame directly can race with the decoder recycling
-            // its texture and shear the picture on some GPUs; the JPEG path
-            // already draws ImageBitmaps and never shows this.
+            // Copy the decoded pixels into a CPU buffer and write them with
+            // putImageData. Both the VideoFrame and an ImageBitmap made from it
+            // can still reference the decoder's GPU texture; if the decoder
+            // recycles that texture before the browser composites the canvas,
+            // the picture shears for a few frames. A CPU copy removes that race.
             renderChainRef.current = renderChainRef.current
               .then(async () => {
                 if (!aliveRef.current) {
                   frame.close();
                   return;
                 }
-                const bitmap = await createImageBitmap(frame);
+                const pixels = new Uint8ClampedArray(width * height * 4);
+                await frame.copyTo(pixels, { format: "RGBA" });
                 frame.close();
                 const canvas = canvasRef.current;
-                if (!canvas || !aliveRef.current) {
-                  bitmap.close();
-                  return;
-                }
+                if (!canvas || !aliveRef.current) return;
                 if (canvas.width !== width) canvas.width = width;
                 if (canvas.height !== height) canvas.height = height;
                 const context = canvas.getContext("2d", { alpha: false });
-                context?.drawImage(bitmap, 0, 0);
-                bitmap.close();
+                context?.putImageData(new ImageData(pixels, width, height), 0, 0);
                 if (!frameReadyRef.current) {
                   frameReadyRef.current = true;
                   setFrameReady(true);
