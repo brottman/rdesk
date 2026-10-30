@@ -26,13 +26,11 @@ Documentation
 
 - `README.md` — features, setup, scope, limitations
 - `docs/ARCHITECTURE.md` — protocol and component design
-- `docs/REA-SPEC.md` — REA evidence, UI observations, feature matrix
 - `docs/SECURITY.md` — threat model and crypto details
 - `docs/TESTING.md` — automated and two-device checks
 - `relay/README.md` — self-hosted internet relay setup and protocol
-- `docs/evidence/` — raw REA output
 
 License
 -------
 
-AGPL-3.0-or-later. See `LICENSE`.
+Proprietary. All rights reserved. See `LICENSE`.

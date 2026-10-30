@@ -249,28 +249,6 @@ See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
 
 More detail: [Security notes](docs/SECURITY.md).
 
-## REA workflow
-
-This recreation was produced using the [REA (Reverse Engineer Anything)](https://github.com/morluto/rea)
-workflow against an installed RustDesk 1.5.0+68 target, combined with the public
-RustDesk source as a read-only UI reference. REA 6.7.0 was used for static inspection
-and evidence capture:
-
-```powershell
-npx -y rea-agents@latest analyze "C:\Program Files\RustDesk" --format json
-npx -y rea-agents@latest inspect-rust-binary "C:\Program Files\RustDesk\librustdesk.dll" --format json
-npx -y rea-agents@latest inspect-pe-resources "C:\Program Files\RustDesk\RustDesk.exe" --format json
-```
-
-The evidence shows that the installed target is a Flutter desktop application (its
-JavaScript assets are Flutter manifests/wakelock shims), which is why REA's JavaScript
-analyzer returns no Electron IPC surface. The native library is a 64-bit PE without
-Cargo auditable metadata. The recreation therefore uses the observed product behavior,
-UI tokens, and public documentation rather than pretending to recover Dart source.
-
-Full write-up, evidence IDs, observed design tokens, and the feature matrix:
-[REA recreation spec](docs/REA-SPEC.md). Raw evidence is retained in `docs/evidence/`.
-
 ## Project layout
 
 ```text
@@ -291,7 +269,7 @@ src-tauri/
     host.rs                Listener, session, capture pipeline, input handling
     client.rs              Viewer connections and the local WebSocket bridge
     input.rs               Win32 SendInput mouse/keyboard injection
-docs/                      REA spec, architecture, security, testing, evidence
+docs/                      Architecture, security, service and testing notes
 relay/                     optional self-hosted internet relay (separate crate)
 ```
 
@@ -390,7 +368,7 @@ against the sidecar when it exists.
 
 ## License and attribution
 
-rDesk is licensed under **AGPL-3.0-or-later**. It is an independent implementation
+rDesk is proprietary software. All rights reserved. It is an independent implementation
 and is **not affiliated with, endorsed by, or a replacement for RustDesk**. RustDesk is a
 product of Purslane Tech Pte. Ltd. No RustDesk source code is included in this project;
 the public source was used only as a reference for observed UI measurements and
