@@ -1358,7 +1358,7 @@ export function ViewerPage({
             }
           >
             <Video size={14} />
-            {videoCodec ? "H.264" : "JPEG"}
+            {videoCodec ? "Use JPEG" : "Use H.264"}
           </button>
           {videoCodec && (
             <button
@@ -1372,7 +1372,7 @@ export function ViewerPage({
                   : "H.264 is decoding in software. Switch back to the GPU decoder."
               }
             >
-              {videoAcceleration === "hardware" ? "HW decode" : "SW decode"}
+              {videoAcceleration === "hardware" ? "Use SW decode" : "Use HW decode"}
             </button>
           )}
         </div>
