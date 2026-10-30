@@ -351,7 +351,10 @@ export function ViewerPage({
                 if (!canvas || !aliveRef.current) return;
                 if (canvas.width !== width) canvas.width = width;
                 if (canvas.height !== height) canvas.height = height;
-                const context = canvas.getContext("2d", { alpha: false });
+                const context = canvas.getContext("2d", {
+                  alpha: false,
+                  willReadFrequently: true,
+                });
                 context?.putImageData(new ImageData(pixels, width, height), 0, 0);
                 if (!frameReadyRef.current) {
                   frameReadyRef.current = true;
@@ -440,7 +443,10 @@ export function ViewerPage({
     if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
     if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
     // Resizing the canvas clears it, which is exactly what a full frame wants.
-    const context = canvas.getContext("2d", { alpha: false });
+    const context = canvas.getContext("2d", {
+      alpha: false,
+      willReadFrequently: true,
+    });
     context?.drawImage(bitmap, 0, 0);
     if (!frameReadyRef.current) {
       frameReadyRef.current = true;
@@ -453,7 +459,10 @@ export function ViewerPage({
     (bitmap: ImageBitmap, x: number, y: number, screenWidth: number, screenHeight: number) => {
       const canvas = canvasRef.current;
       if (!canvas || !aliveRef.current) return;
-      const context = canvas.getContext("2d", { alpha: false });
+      const context = canvas.getContext("2d", {
+        alpha: false,
+        willReadFrequently: true,
+      });
       const scaleX = canvas.width / screenWidth;
       const scaleY = canvas.height / screenHeight;
       context?.drawImage(
