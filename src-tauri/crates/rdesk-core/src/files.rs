@@ -104,3 +104,26 @@ pub async fn rename(from: &str, to: &str) -> Result<(), String> {
         .await
         .map_err(|err| format!("Could not rename {from}: {err}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lists_the_default_home() {
+        let (_, entries, error) = list("").await;
+        assert!(error.is_empty(), "{error}");
+        assert!(!entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn creates_and_deletes_a_directory() {
+        let path = std::env::temp_dir().join(format!("rdesk-files-{}", std::process::id()));
+        let path = path.to_string_lossy().to_string();
+        let _ = delete(&path).await;
+        mkdir(&path).await.expect("mkdir");
+        assert!(tokio::fs::metadata(&path).await.is_ok());
+        delete(&path).await.expect("delete");
+        assert!(tokio::fs::metadata(&path).await.is_err());
+    }
+}
