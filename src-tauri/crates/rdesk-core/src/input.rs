@@ -20,6 +20,20 @@ fn still_on_secure_desktop() -> bool {
     desktop::input_desktop_name() != "Default"
 }
 
+/// Opens the current input desktop and makes it this thread's desktop. The
+/// handle is closed after assignment; the thread keeps its reference.
+fn reattach_input_desktop() -> bool {
+    if let Some((_name, handle)) = desktop::open_input_desktop() {
+        let attached = desktop::set_thread_desktop(handle);
+        if !attached {
+            desktop::close_desktop(handle);
+        }
+        attached
+    } else {
+        false
+    }
+}
+
 /// Diagnostic trail for the lock-screen sign-in. Kept small and separate from
 /// the session log so a failed attempt can be inspected after the fact.
 fn sign_in_note(message: &str) {
@@ -140,6 +154,10 @@ impl InputState {
                         ));
                         std::thread::sleep(Duration::from_millis(900));
                         if still_on_secure_desktop() {
+                            if !reattach_input_desktop() {
+                                sign_in_note("could not reattach before the retry");
+                            }
+                            std::thread::sleep(Duration::from_millis(150));
                             if focus_password {
                                 if let Err(err) = self.click_password_field() {
                                     sign_in_note(&format!("retry password click failed: {err}"));
@@ -191,6 +209,13 @@ impl InputState {
         sign_in_note("dismissing the lock screen");
         self.swipe_up()?;
         sign_in_note("swipe complete");
+        // Dismissing the curtain can change the active input desktop. Reattach
+        // this thread before the field click and keystrokes, otherwise
+        // SendInput returns "Access is denied" until the worker's next probe.
+        if !reattach_input_desktop() {
+            sign_in_note("could not reattach to the input desktop after the swipe");
+        }
+        std::thread::sleep(Duration::from_millis(150));
         if focus_password {
             match self.click_password_field() {
                 Ok(()) => {
