@@ -825,11 +825,12 @@ pub async fn run(
                                     "text": text,
                                 }).to_string()));
                             }
-                            Ok(ServerMsg::FileList { path, home, entries, error }) => {
+                            Ok(ServerMsg::FileList { path, home, drives, entries, error }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "file_list",
                                     "path": path,
                                     "home": home,
+                                    "drives": drives,
                                     "entries": entries,
                                     "error": error,
                                 }).to_string()));

@@ -259,6 +259,9 @@ pub enum ServerMsg {
     FileList {
         path: String,
         home: String,
+        /// Browsable roots (drive letters on Windows) for the location bar.
+        #[serde(default)]
+        drives: Vec<String>,
         entries: Vec<FileEntry>,
         #[serde(default)]
         error: String,

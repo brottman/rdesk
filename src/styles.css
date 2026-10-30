@@ -3280,6 +3280,73 @@ code,
   border-color: var(--accent);
 }
 
+.file-pathbar button.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.file-places {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.file-place {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.file-place:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.file-place.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.file-place.saved {
+  padding-right: 2px;
+}
+
+.file-place-main,
+.file-place-remove {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.file-place-remove {
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+
+.file-place-remove:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
 .file-error {
   padding: 6px 8px;
   border: 1px solid rgba(224, 79, 95, 0.42);
@@ -3316,6 +3383,10 @@ code,
 
 .file-row:hover {
   background: rgba(255, 255, 255, 0.035);
+}
+
+.file-row.is-dir {
+  cursor: pointer;
 }
 
 .file-name {

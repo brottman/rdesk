@@ -7,17 +7,27 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  HardDrive,
   KeyRound,
   Keyboard,
   Loader2,
   RefreshCw,
   ShieldCheck,
+  Star,
   Trash2,
   Upload,
   WifiOff,
   X,
 } from "lucide-react";
 import { api, errorText } from "../lib/api";
+import {
+  addPlace,
+  placeLabel,
+  readPlaces,
+  removePlace,
+  samePath,
+  type SavedPlace,
+} from "../lib/places";
 import {
   PRESETS,
   formatRate,
@@ -180,8 +190,12 @@ export function ViewerPage({
   const [filesOpen, setFilesOpen] = useState(false);
   const [filesPath, setFilesPath] = useState("");
   const [filesHome, setFilesHome] = useState("");
+  const [filesDrives, setFilesDrives] = useState<string[]>([]);
   const [filesEntries, setFilesEntries] = useState<RemoteFileEntry[]>([]);
   const [filesError, setFilesError] = useState<string | null>(null);
+  const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>(() =>
+    readPlaces(session.hostId),
+  );
   const [fileTransfers, setFileTransfers] = useState<FileTransfer[]>([]);
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -366,6 +380,28 @@ export function ViewerPage({
     if (!name) return;
     sendJson({ t: "file_mkdir", path: joinRemote(filesPathRef.current, name) });
   }, [sendJson]);
+
+  const currentPlaceSaved = savedPlaces.some((place) =>
+    samePath(place.path, filesPath),
+  );
+
+  const toggleSavedPlace = useCallback(() => {
+    const path = filesPathRef.current;
+    if (!path) return;
+    const alreadySaved = readPlaces(session.hostId).some((place) =>
+      samePath(place.path, path),
+    );
+    setSavedPlaces(
+      alreadySaved
+        ? removePlace(session.hostId, path)
+        : addPlace(session.hostId, path),
+    );
+  }, [session.hostId]);
+
+  const forgetPlace = useCallback(
+    (path: string) => setSavedPlaces(removePlace(session.hostId, path)),
+    [session.hostId],
+  );
 
   const lastVideoLogRef = useRef(0);
   /**
@@ -915,6 +951,7 @@ export function ViewerPage({
           error?: string;
           entries?: RemoteFileEntry[];
           home?: string;
+          drives?: string[];
           path?: string;
           transferId?: number;
           name?: string;
@@ -952,6 +989,7 @@ export function ViewerPage({
           case "file_list":
             setFilesPath(message.path ?? filesPathRef.current);
             setFilesHome(message.home ?? "");
+            setFilesDrives(message.drives ?? []);
             setFilesEntries(message.entries ?? []);
             setFilesError(message.error || null);
             break;
@@ -1778,12 +1816,73 @@ export function ViewerPage({
               />
               <button
                 type="button"
+                className={currentPlaceSaved ? "active" : ""}
+                onClick={toggleSavedPlace}
+                title={
+                  currentPlaceSaved
+                    ? "Remove this saved location"
+                    : "Save this location"
+                }
+              >
+                <Star
+                  size={14}
+                  fill={currentPlaceSaved ? "currentColor" : "none"}
+                />
+              </button>
+              <button
+                type="button"
                 onClick={() => requestFileList(filesPath)}
                 title="Refresh"
               >
                 <RefreshCw size={14} />
               </button>
             </div>
+
+            {(filesDrives.length > 0 || savedPlaces.length > 0) && (
+              <div className="file-places">
+                {filesDrives.map((drive) => (
+                  <button
+                    key={drive}
+                    type="button"
+                    className={`file-place ${
+                      samePath(drive, filesPath) ? "active" : ""
+                    }`}
+                    onClick={() => requestFileList(drive)}
+                    title={drive}
+                  >
+                    <HardDrive size={12} />
+                    {drive.replace(/[\\/]+$/, "")}
+                  </button>
+                ))}
+                {savedPlaces.map((place) => (
+                  <span
+                    key={place.path}
+                    className={`file-place saved ${
+                      samePath(place.path, filesPath) ? "active" : ""
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      className="file-place-main"
+                      onClick={() => requestFileList(place.path)}
+                      title={place.path}
+                    >
+                      <Star size={11} />
+                      {place.label || placeLabel(place.path)}
+                    </button>
+                    <button
+                      type="button"
+                      className="file-place-remove"
+                      onClick={() => forgetPlace(place.path)}
+                      title="Remove saved location"
+                      aria-label={`Remove ${place.path}`}
+                    >
+                      <X size={10} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
 
             {filesError && <div className="file-error">{filesError}</div>}
 
@@ -1792,13 +1891,19 @@ export function ViewerPage({
                 <div
                   className={`file-row ${entry.isDir ? "is-dir" : ""}`}
                   key={entry.path}
+                  onClick={() => {
+                    if (entry.isDir) requestFileList(entry.path);
+                  }}
                 >
                   {entry.isDir ? <Folder size={15} /> : <FileText size={15} />}
                   <button
                     type="button"
                     className="file-name"
-                    onClick={() => {
-                      if (entry.isDir) requestFileList(entry.path);
+                    onClick={(event) => {
+                      if (entry.isDir) {
+                        event.stopPropagation();
+                        requestFileList(entry.path);
+                      }
                     }}
                     title={entry.path}
                   >
@@ -1812,7 +1917,10 @@ export function ViewerPage({
                     <button
                       type="button"
                       className="file-action"
-                      onClick={() => void downloadFile(entry)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void downloadFile(entry);
+                      }}
                       title="Download"
                     >
                       <Download size={14} />
@@ -1821,7 +1929,10 @@ export function ViewerPage({
                   <button
                     type="button"
                     className="file-action"
-                    onClick={() => deleteFile(entry)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      deleteFile(entry);
+                    }}
                     title="Delete"
                   >
                     <Trash2 size={14} />

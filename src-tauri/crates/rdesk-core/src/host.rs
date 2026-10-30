@@ -746,6 +746,7 @@ pub async fn session(
                         let _ = ctrl_tx.send(ServerMsg::FileList {
                             path,
                             home: files::home(),
+                            drives: files::drives(),
                             entries,
                             error,
                         });

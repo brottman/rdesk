@@ -23,6 +23,24 @@ pub fn home() -> String {
     }
 }
 
+/// Roots offered in the viewer's location bar. Windows lists mounted drive
+/// letters; other platforms expose the filesystem root.
+pub fn drives() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+        let mask = unsafe { GetLogicalDrives() };
+        (0..26u32)
+            .filter(|index| mask & (1 << index) != 0)
+            .map(|index| format!("{}:\\", (b'A' + index as u8) as char))
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        vec!["/".to_string()]
+    }
+}
+
 pub fn normalize(path: &str) -> String {
     let path = path.trim();
     if path.is_empty() {
