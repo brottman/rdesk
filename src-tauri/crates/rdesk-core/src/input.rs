@@ -111,10 +111,11 @@ impl InputState {
                     // would land on the old desktop.
                     sas::send()?;
                     std::thread::sleep(Duration::from_millis(900));
-                } else if *dismiss_lock && self.secure_desktop {
-                    // The lock-screen curtain swallows the first keystrokes.
-                    // Swipe it away, focus the password field, and clear any
-                    // stale attempt before typing.
+                } else if *dismiss_lock {
+                    // Always dismiss the curtain when the viewer asked for a
+                    // lock-screen sign-in. The worker's secure-desktop flag can
+                    // lag the actual input desktop, and skipping the swipe
+                    // leaves the typing on the curtain.
                     let skip_account = !username.is_empty()
                         && account_is_console_user(username)
                         && (!password.is_empty() || *submit);

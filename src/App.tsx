@@ -667,7 +667,7 @@ export default function App() {
         peer={status.peer}
         relay={status.relay}
         relayConfigured={!!config.relayUrl}
-        version={local?.version || "0.2.1"}
+        version={local?.version || "0.2.2"}
         onNavigate={(next) => {
           setActiveViewerId(null);
           setPage(next);
