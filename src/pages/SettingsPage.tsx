@@ -125,7 +125,7 @@ export function SettingsPage({
       if (result.available) {
         setUpdateState({
           status: "available",
-          message: `Version ${result.latestVersion} is ready. You are running ${result.currentVersion}.`,
+          message: `You are running ${result.currentVersion}. Version ${result.latestVersion} is ready.`,
           release: result,
         });
         return;

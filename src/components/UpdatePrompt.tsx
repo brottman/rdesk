@@ -54,7 +54,7 @@ export function UpdatePrompt() {
       <div style={styles.card}>
         <h2 style={styles.title}>Update available</h2>
         <p style={styles.body}>
-          Version {update.latestVersion} is ready. You are running {update.currentVersion}.
+          You are running {update.currentVersion}. Version {update.latestVersion} is ready.
         </p>
         {update.notes ? <p style={styles.notes}>{update.notes}</p> : null}
         {error ? <p style={styles.error}>{error}</p> : null}
