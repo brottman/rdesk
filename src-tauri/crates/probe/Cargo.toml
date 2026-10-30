@@ -2,6 +2,7 @@
 name = "rdesk-probe"
 version.workspace = true
 description = "Temporary SYSTEM/session capture probe for rDesk service work"
+license = "LicenseRef-Proprietary"
 edition = "2021"
 rust-version = "1.87"
 publish = false

@@ -3,7 +3,7 @@ name = "rdesk-relay"
 version = "0.1.0"
 description = "Reverse-tunnel relay for rDesk internet sessions"
 authors = ["rDesk contributors"]
-license = "AGPL-3.0-or-later"
+license = "LicenseRef-Proprietary"
 edition = "2021"
 rust-version = "1.87"
 

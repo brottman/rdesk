@@ -2,6 +2,7 @@
 name = "rdesk-agent"
 version.workspace = true
 description = "rDesk session agent: capture and input inside the console session"
+license = "LicenseRef-Proprietary"
 edition = "2021"
 rust-version = "1.87"
 publish = false
