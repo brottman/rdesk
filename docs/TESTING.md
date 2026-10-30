@@ -30,7 +30,7 @@ The ignored capture test requires an interactive Windows desktop:
 
 ```text
 running 1 test
-captured 1600x900 jpeg 114120 bytes at D:\rea-reference\capture-smoke.jpg
+captured 1600x900 jpeg 114120 bytes at D:\rdesk-reference\capture-smoke.jpg
 test engine::capture::tests::capture_smoke_frame ... ok
 ```
 
@@ -125,8 +125,3 @@ with the same 16+ character relay secret.
 | Input does nothing | Host view-only, viewer not focused, or elevated target | Enable input, click the remote canvas, run at matching integrity |
 | Low FPS when idle | WGC is change-driven | Expected; move the mouse/windows to generate frames |
 | Stuck modifier key | Viewer closed while a key was held | Reconnect; press/release the key; backend releases on session end |
-
-## Evidence
-
-REA evidence and commands are in [`docs/evidence/`](evidence/). The recreation spec and
-feature matrix are in [`REA-SPEC.md`](REA-SPEC.md).
