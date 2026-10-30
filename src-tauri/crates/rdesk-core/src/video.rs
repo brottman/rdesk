@@ -335,8 +335,8 @@ impl H264Encoder {
             }
         }
 
-        let rate_control = configure_rate_control(&transform, config);
         let (profile, level) = configure_types(&transform, config)?;
+        let rate_control = configure_rate_control(&transform, config);
         let backend = format!("{backend} (profile {profile}, level {level}, {rate_control})");
         unsafe {
             transform
