@@ -1552,6 +1552,13 @@ code,
   gap: 6px;
 }
 
+.peer-hint {
+  margin: 2px 4px 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
 .peer-row {
   display: flex;
   align-items: center;
@@ -2166,7 +2173,7 @@ code,
 
 .about-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin-top: 14px;
 }

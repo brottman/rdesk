@@ -835,7 +835,7 @@ export function SettingsPage({
             </div>
             <div>
               <h2>About rDesk</h2>
-              <p>A RustDesk-inspired recreation built on Tauri 2.</p>
+              <p>Version and connection details.</p>
             </div>
           </div>
 
@@ -851,10 +851,6 @@ export function SettingsPage({
             <div>
               <span>Platform</span>
               <strong>Windows host MVP</strong>
-            </div>
-            <div>
-              <span>License</span>
-              <strong>AGPL-3.0</strong>
             </div>
           </div>
 

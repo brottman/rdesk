@@ -391,9 +391,9 @@ export function HomePage({
     void startContact(item.target, item.hostId);
   }
 
-  function chooseRelayDevice(device: RelayDevice) {
+  function chooseRelayDevice(device: RelayDevice, forceRelay = false) {
     if (device.busy) return;
-    const next = `relay:${device.id}`;
+    const next = forceRelay ? `relay:${device.id}` : device.id;
     setTarget(next);
     void startContact(next, device.id);
   }
@@ -1047,7 +1047,8 @@ export function HomePage({
                     <span className="peer-info">
                       <strong>{item.label}</strong>
                       <span>
-                        {item.target} · {relativeTime(item.at)}
+                        {item.hostId ? formatId(item.hostId) : item.target} ·{" "}
+                        {relativeTime(item.at)}
                       </span>
                     </span>
                     {item.hostId && savedByHost.has(item.hostId) && (
@@ -1079,36 +1080,49 @@ export function HomePage({
                   </span>
                 </div>
               ) : (
-                otherRelayDevices.map((device) => (
-                  <button
-                    key={device.id}
-                    className="peer-row"
-                    disabled={device.busy}
-                    onClick={() => chooseRelayDevice(device)}
-                  >
-                    <span className={`peer-avatar${device.busy ? "" : " online"}`}>
-                      <Monitor size={18} />
-                    </span>
-                    <span className="peer-info">
-                      <strong>{device.name || "Unnamed device"}</strong>
-                      <span>
-                        {formatId(device.id)}
-                        {device.version ? ` · v${device.version}` : ""}
-                        {device.busy ? " · in session" : ""}
+                <>
+                  {otherRelayDevices.map((device) => (
+                    <button
+                      key={device.id}
+                      className="peer-row"
+                      disabled={device.busy}
+                      onClick={(event) =>
+                        chooseRelayDevice(device, event.ctrlKey || event.metaKey)
+                      }
+                      title={
+                        device.busy
+                          ? undefined
+                          : "Uses a direct LAN/Tailscale route when reachable. Ctrl-click to force the relay."
+                      }
+                    >
+                      <span className={`peer-avatar${device.busy ? "" : " online"}`}>
+                        <Monitor size={18} />
                       </span>
-                    </span>
-                    {device.busy ? (
-                      <span className="saved-pill">In session</span>
-                    ) : (
-                      savedByHost.has(device.id) && (
-                        <span className="saved-pill">
-                          <KeyRound size={11} /> Saved
+                      <span className="peer-info">
+                        <strong>{device.name || "Unnamed device"}</strong>
+                        <span>
+                          {formatId(device.id)}
+                          {device.version ? ` · v${device.version}` : ""}
+                          {device.busy ? " · in session" : ""}
                         </span>
-                      )
-                    )}
-                    <span className="peer-action">{device.busy ? "Busy" : "Use"}</span>
-                  </button>
-                ))
+                      </span>
+                      {device.busy ? (
+                        <span className="saved-pill">In session</span>
+                      ) : (
+                        savedByHost.has(device.id) && (
+                          <span className="saved-pill">
+                            <KeyRound size={11} /> Saved
+                          </span>
+                        )
+                      )}
+                      <span className="peer-action">{device.busy ? "Busy" : "Use"}</span>
+                    </button>
+                  ))}
+                  <p className="peer-hint">
+                    Connects directly when a LAN or Tailscale route is reachable;
+                    Ctrl-click to force the relay.
+                  </p>
+                </>
               )
             ) : peers.length === 0 ? (
               <div className="empty-state">

@@ -147,11 +147,15 @@ export function AddressBookPage({
               const hasId = /^\d{9}$/.test(entry.hostId);
               const targetId = hostIdFromTarget(entry.target);
               const targetIsId = !!targetId && targetId === entry.hostId;
-              const location = targetIsId
-                ? /^relay:/i.test(entry.target.trim())
-                  ? `relay · ${formatId(entry.hostId)}`
-                  : formatId(entry.hostId)
-                : `${entry.target}${hasId ? ` · ${formatId(entry.hostId)}` : ""}`;
+              const viaRelay = /^relay:/i.test(entry.target.trim());
+              // The host reports its ID even when we dial an IP address, so show
+              // the ID as the primary identity and keep the dialed address as
+              // secondary context.
+              const location = hasId
+                ? `${viaRelay ? "relay · " : ""}${formatId(entry.hostId)}${
+                    targetIsId ? "" : ` · ${entry.target}`
+                  }`
+                : entry.target;
               return (
                 <div className="address-row" key={entry.id}>
                   <span className="peer-avatar online">
