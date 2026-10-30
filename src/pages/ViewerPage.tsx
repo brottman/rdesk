@@ -1284,6 +1284,10 @@ export function ViewerPage({
       sas: false,
       dismissLock: secureLogin,
     });
+    sendJson({
+      t: "viewer_log",
+      message: `sign-in: sent login (account ${username.length} chars, password ${password.length} chars, dismiss ${secureLogin})`,
+    });
     setLoginStatus(
       secureLogin
         ? "Swiping up the lock screen, then signing in…"
@@ -1361,7 +1365,11 @@ export function ViewerPage({
                   closeSignIn();
                   return;
                 }
-                if (hasSavedCredentials && loginPassword && secureRef.current) {
+                if (hasSavedCredentials && loginPassword) {
+                  sendJson({
+                    t: "viewer_log",
+                    message: `sign-in: one-click attempt (secure ${secureRef.current})`,
+                  });
                   autoSignInPendingRef.current = true;
                   sendLogin();
                   window.setTimeout(() => {
@@ -1376,6 +1384,10 @@ export function ViewerPage({
                   }, 5000);
                   return;
                 }
+                sendJson({
+                  t: "viewer_log",
+                  message: `sign-in: opening panel (saved ${hasSavedCredentials}, password ${!!loginPassword}, secure ${secureRef.current})`,
+                });
                 setSignInOpen(true);
                 setLoginStatus(null);
               }}
