@@ -104,9 +104,8 @@ export function ViewerPage({
   const [loginPassword, setLoginPassword] = useState("");
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [rememberLogin, setRememberLogin] = useState(true);
-  const [sasFirst, setSasFirst] = useState(false);
   const [loginStatus, setLoginStatus] = useState<string | null>(null);
-  const [unlockFirst, setUnlockFirst] = useState(true);
+  const [hasSavedCredentials, setHasSavedCredentials] = useState(false);
   const [videoCodec, setVideoCodec] = useState("");
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -150,6 +149,8 @@ export function ViewerPage({
   const hostFpsRef = useRef(0);
   const savedLoginRef = useRef(false);
   const wasSecureRef = useRef(false);
+  const secureRef = useRef(false);
+  const autoSignInPendingRef = useRef(false);
   const autoStatsRef = useRef<AutoStats>({
     received: 0,
     dropped: 0,
@@ -894,6 +895,8 @@ export function ViewerPage({
   }, [ended, releaseRemoteInput, stopVideoDecoder]);
 
   useEffect(() => {
+    secureRef.current = stats.secure;
+    if (!stats.secure) autoSignInPendingRef.current = false;
     if (wasSecureRef.current && !stats.secure && signInOpen) {
       setSignInOpen(false);
       setLoginPassword("");
@@ -905,26 +908,32 @@ export function ViewerPage({
 
   useEffect(() => () => stopVideoDecoder(), [stopVideoDecoder]);
 
-  // The Windows sign-in fields are filled from the DPAPI store for this host
-  // only when the panel opens, so the plaintext password is not kept in the
-  // webview for the whole session.
+  // Load the saved Windows credentials for this host once, so the toolbar can
+  // sign in without opening the panel. The fields stay available for editing
+  // if the saved password is wrong.
   useEffect(() => {
-    if (!signInOpen || !session.hostId) return;
+    if (!session.hostId) return;
     let cancelled = false;
     api
       .getDeviceLogin(session.hostId)
       .then((saved) => {
-        if (cancelled || !saved) return;
+        if (cancelled || !saved) {
+          if (!cancelled) setHasSavedCredentials(false);
+          return;
+        }
         setLoginUser(saved.username);
         setLoginPassword(saved.password);
         setRememberLogin(true);
         savedLoginRef.current = true;
+        setHasSavedCredentials(!!saved.password);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setHasSavedCredentials(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [signInOpen, session.hostId]);
+  }, [session.hostId]);
 
   useEffect(() => {
     if (!inputAllowed) {
@@ -1241,68 +1250,53 @@ export function ViewerPage({
    * sent on this explicit action, and is written to the DPAPI store only when
    * "Remember on this PC" is checked.
    */
-  const sendLogin = useCallback(
-    (mode: "full" | "account" | "password") => {
-      if (!inputAllowedRef.current) return;
-      const username = loginUser.trim();
-      const password = loginPassword;
-      if (mode === "account" && !username) {
-        setLoginStatus("Enter the Windows account name first.");
-        return;
-      }
-      if (mode !== "account" && !password) {
-        setLoginStatus("Enter the Windows password first.");
-        return;
-      }
+  const sendLogin = useCallback(() => {
+    if (!inputAllowedRef.current) return;
+    const username = loginUser.trim();
+    const password = loginPassword;
+    if (!password) {
+      setSignInOpen(true);
+      setLoginStatus("Enter the Windows password first.");
+      return;
+    }
 
-      const persist = () => {
-        if (!session.hostId) return;
-        if (rememberLogin) {
-          api
-            .saveDeviceLogin(session.hostId, username, password)
-            .then(() => {
-              savedLoginRef.current = true;
-            })
-            .catch((error) => setLoginStatus(errorText(error)));
-        } else if (savedLoginRef.current) {
-          savedLoginRef.current = false;
-          api.forgetDeviceLogin(session.hostId).catch(() => undefined);
-        }
-      };
-
-      const withSas = sasFirst && sasSupported;
-      const dismissLock = secureLogin && unlockFirst;
-      sendJson({
-        t: "login",
-        username: mode === "password" ? "" : username,
-        password: mode === "account" ? "" : password,
-        submit: mode !== "account",
-        sas: withSas,
-        dismissLock,
-      });
-      if (mode === "account") {
-        setLoginStatus("Typing the account name…");
-      } else if (withSas) {
-        setLoginStatus("Sending Ctrl+Alt+Del, then signing in…");
-      } else if (mode === "password" && dismissLock) {
-        setLoginStatus("Swiping up the lock screen, then signing in…");
-      } else {
-        setLoginStatus("Signing in on the remote desktop…");
+    if (session.hostId) {
+      if (rememberLogin) {
+        api
+          .saveDeviceLogin(session.hostId, username, password)
+          .then(() => {
+            savedLoginRef.current = true;
+            setHasSavedCredentials(true);
+          })
+          .catch((error) => setLoginStatus(errorText(error)));
+      } else if (savedLoginRef.current) {
+        savedLoginRef.current = false;
+        setHasSavedCredentials(false);
+        api.forgetDeviceLogin(session.hostId).catch(() => undefined);
       }
-      if (mode !== "account") persist();
-    },
-    [
-      loginPassword,
-      loginUser,
-      rememberLogin,
-      sasFirst,
-      sasSupported,
-      secureLogin,
-      sendJson,
-      session.hostId,
-      unlockFirst,
-    ],
-  );
+    }
+
+    sendJson({
+      t: "login",
+      username,
+      password,
+      submit: true,
+      sas: false,
+      dismissLock: secureLogin,
+    });
+    setLoginStatus(
+      secureLogin
+        ? "Swiping up the lock screen, then signing in…"
+        : "Signing in on the remote desktop…",
+    );
+  }, [
+    loginPassword,
+    loginUser,
+    rememberLogin,
+    secureLogin,
+    sendJson,
+    session.hostId,
+  ]);
 
   function closeSignIn() {
     setSignInOpen(false);
@@ -1365,12 +1359,27 @@ export function ViewerPage({
               onClick={() => {
                 if (signInOpen) {
                   closeSignIn();
-                } else {
-                  setSignInOpen(true);
-                  setLoginStatus(null);
+                  return;
                 }
+                if (hasSavedCredentials && loginPassword && secureRef.current) {
+                  autoSignInPendingRef.current = true;
+                  sendLogin();
+                  window.setTimeout(() => {
+                    if (!autoSignInPendingRef.current) return;
+                    autoSignInPendingRef.current = false;
+                    if (secureRef.current) {
+                      setSignInOpen(true);
+                      setLoginStatus(
+                        "Sign-in did not complete. Check the account and password.",
+                      );
+                    }
+                  }, 5000);
+                  return;
+                }
+                setSignInOpen(true);
+                setLoginStatus(null);
               }}
-              title="Type account and password into the remote screen"
+              title="Sign in to the remote lock screen with the saved account"
             >
               <KeyRound size={14} />
               Sign in
@@ -1428,7 +1437,7 @@ export function ViewerPage({
                 event.target.type !== "checkbox"
               ) {
                 event.preventDefault();
-                sendLogin("full");
+                sendLogin();
               }
             }}
           >
@@ -1488,56 +1497,22 @@ export function ViewerPage({
                 />
                 Remember on this PC
               </label>
-              <label className={sasSupported ? "" : "disabled"}>
-                <input
-                  type="checkbox"
-                  checked={sasFirst && sasSupported}
-                  disabled={!sasSupported}
-                  onChange={(event) => setSasFirst(event.target.checked)}
-                />
-                Press Ctrl+Alt+Del first
-              </label>
-              {secureLogin && (
-                <label className={sasFirst && sasSupported ? "disabled" : ""}>
-                  <input
-                    type="checkbox"
-                    checked={unlockFirst}
-                    disabled={sasFirst && sasSupported}
-                    onChange={(event) => setUnlockFirst(event.target.checked)}
-                  />
-                  Swipe up the lock screen first
-                </label>
-              )}
             </div>
 
             <div className="signin-actions">
               <button
                 type="button"
                 className="button primary small"
-                onClick={() => sendLogin("full")}
+                onClick={sendLogin}
               >
                 Sign in
-              </button>
-              <button
-                type="button"
-                className="button secondary small"
-                onClick={() => sendLogin("account")}
-              >
-                Account only
-              </button>
-              <button
-                type="button"
-                className="button secondary small"
-                onClick={() => sendLogin("password")}
-              >
-                Password only
               </button>
             </div>
 
             <p className="signin-note">
               {loginStatus ??
                 (secureLogin
-                  ? "The service host swipes up the lock screen, clears the password field, and signs in. Use Password only for the current user tile, or Sign in for an account and password form."
+                  ? "The saved account signs in automatically. If it is missing or rejected, enter the account and password here."
                   : "The host is not running the rDesk Windows service, so it cannot reach the sign-in or lock screen. This panel types into the focused field on the current desktop.")}
             </p>
           </div>
