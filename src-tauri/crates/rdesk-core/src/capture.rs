@@ -1374,7 +1374,7 @@ mod stream_impl {
         // image until the viewer reconnected.
         let mut last_acquired = Instant::now();
         let mut last_present = Instant::now() - Duration::from_secs(10);
-        let mut last_pushed = Instant::now() - Duration::from_secs(10);
+        let mut last_encoder_output = Instant::now() - Duration::from_secs(10);
         let mut last_stall_probe = Instant::now() - Duration::from_secs(60);
         let mut watchdog = GdiSurface::new(
             monitor.width.max(1) as i32,
@@ -1436,7 +1436,7 @@ mod stream_impl {
             // out, rebuild the encoder instead of leaving the image frozen.
             if video_encoder.is_some()
                 && last_present.elapsed() < Duration::from_secs(2)
-                && last_pushed.elapsed() >= Duration::from_secs(5)
+                && last_encoder_output.elapsed() >= Duration::from_secs(5)
             {
                 settings.note(
                     "video encoder: no frames for 5 s while the desktop presented; rebuilding"
@@ -1488,6 +1488,7 @@ mod stream_impl {
                                     continue;
                                 }
                             }
+                            last_encoder_output = Instant::now();
                             if !push_video_frame(
                                 &frame_tx,
                                 &settings,
@@ -1501,8 +1502,6 @@ mod stream_impl {
                                 settings.note_video_drop();
                                 send_drop = true;
                                 discard_until_keyframe = true;
-                            } else {
-                                last_pushed = Instant::now();
                             }
                         }
                     }
@@ -1530,6 +1529,7 @@ mod stream_impl {
                                     continue;
                                 }
                             }
+                            last_encoder_output = Instant::now();
                             if !push_video_frame(
                                 &frame_tx,
                                 &settings,
@@ -1543,8 +1543,6 @@ mod stream_impl {
                                 settings.note_video_drop();
                                 send_drop = true;
                                 discard_until_keyframe = true;
-                            } else {
-                                last_pushed = Instant::now();
                             }
                         }
                     }
@@ -1685,6 +1683,7 @@ mod stream_impl {
                                 continue;
                             }
                         }
+                        last_encoder_output = Instant::now();
                         if !push_video_frame(
                             &frame_tx,
                             &settings,
@@ -1698,8 +1697,6 @@ mod stream_impl {
                             settings.note_video_drop();
                             send_drop = true;
                             discard_until_keyframe = true;
-                        } else {
-                            last_pushed = Instant::now();
                         }
                     }
                 }
@@ -1851,6 +1848,7 @@ mod stream_impl {
                                         continue;
                                     }
                                 }
+                                last_encoder_output = Instant::now();
                                 if !push_video_frame(
                                     &frame_tx,
                                     &settings,
@@ -1864,8 +1862,6 @@ mod stream_impl {
                                     settings.note_video_drop();
                                     send_drop = true;
                                     discard_until_keyframe = true;
-                                } else {
-                                    last_pushed = Instant::now();
                                 }
                             }
                             settings.set_timings(
