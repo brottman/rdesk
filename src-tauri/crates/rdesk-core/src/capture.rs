@@ -349,6 +349,9 @@ mod stream_impl {
     use fast_image_resize::images::Image as FirImage;
     use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
     use jpeg_encoder::{ColorType, Encoder};
+    use windows_sys::Win32::System::Power::{
+        SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+    };
     use windows_capture::capture::{
         CaptureControl, Context, GraphicsCaptureApiHandler,
     };
@@ -385,6 +388,22 @@ mod stream_impl {
 
     type CaptureError = Box<dyn Error + Send + Sync>;
     type VideoTx = Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerMsg>>;
+
+    /// Keeps the console display on while a viewer is attached. A monitor that
+    /// powers down stops DXGI from presenting frames, which freezes the remote
+    /// image even though the machine and the input path keep working.
+    fn keep_display_awake() {
+        unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        }
+    }
+
+    /// Drops the display keep-awake request when the capture thread retires.
+    fn allow_display_sleep() {
+        unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS);
+        }
+    }
 
     fn send_video_mode(
         video_tx: &VideoTx,
@@ -873,6 +892,7 @@ mod stream_impl {
         std::thread::Builder::new()
             .name("rdesk-gdi-capture".to_string())
             .spawn(move || {
+                keep_display_awake();
                 let mut surface = match GdiSurface::new(
                     monitor.width.max(1) as i32,
                     monitor.height.max(1) as i32,
@@ -944,6 +964,7 @@ mod stream_impl {
                         encode_started.elapsed().as_secs_f32() * 1000.0,
                     );
                 }
+                allow_display_sleep();
             })
             .map_err(|e| format!("Could not start the GDI capture thread: {e}"))
     }
@@ -997,7 +1018,26 @@ mod stream_impl {
                     );
                 }
                 let _ = ready_tx.send(Ok(()));
-                dxgi_loop(session, settings, frame_tx, stop, video_tx);
+                let loop_settings = settings.clone();
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    dxgi_loop(
+                        session,
+                        monitor,
+                        loop_settings,
+                        frame_tx,
+                        stop,
+                        video_tx,
+                    );
+                }));
+                if outcome.is_err() {
+                    // A panic in the capture thread used to leave `alive` set,
+                    // so the supervisor never fell back and the remote image
+                    // stayed frozen until the session was reconnected.
+                    settings.note(
+                        "capture backend: DXGI capture aborted unexpectedly; switching backends"
+                            .to_string(),
+                    );
+                }
                 alive_thread.store(false, Ordering::Relaxed);
             })
             .map_err(|err| format!("Could not start the DXGI capture thread: {err}"))?;
@@ -1283,8 +1323,31 @@ mod stream_impl {
         })
     }
 
+    /// Sampled BGRA comparison for the capture watchdog. Small changes such as
+    /// a text caret stay below the threshold; a moved window or a new page does
+    /// not.
+    fn frames_differ(before: &[u8], after: &[u8]) -> bool {
+        let len = before.len().min(after.len());
+        let mut changed = 0u32;
+        let mut offset = 0usize;
+        while offset + 3 < len {
+            let dr = (before[offset] as i32 - after[offset] as i32).abs();
+            let dg = (before[offset + 1] as i32 - after[offset + 1] as i32).abs();
+            let db = (before[offset + 2] as i32 - after[offset + 2] as i32).abs();
+            if dr > 2 || dg > 2 || db > 2 {
+                changed += 1;
+                if changed >= 32 {
+                    return true;
+                }
+            }
+            offset += 16;
+        }
+        false
+    }
+
     fn dxgi_loop(
         mut session: DxgiSession,
+        monitor: Monitor,
         settings: Arc<LiveSettings>,
         frame_tx: SyncSender<crate::protocol::Frame>,
         stop: Arc<AtomicBool>,
@@ -1306,6 +1369,18 @@ mod stream_impl {
         let mut discard_until_keyframe = false;
         let mut last_video_at = Instant::now() - Duration::from_secs(1);
         let mut video_generation: u16 = 0;
+        // Watchdog state. A duplication can quietly stop presenting frames
+        // without returning DXGI_ERROR_ACCESS_LOST, which froze the remote
+        // image until the viewer reconnected.
+        let mut last_acquired = Instant::now();
+        let mut last_present = Instant::now() - Duration::from_secs(10);
+        let mut last_pushed = Instant::now() - Duration::from_secs(10);
+        let mut last_stall_probe = Instant::now() - Duration::from_secs(60);
+        let mut watchdog = GdiSurface::new(
+            monitor.width.max(1) as i32,
+            monitor.height.max(1) as i32,
+        )
+        .ok();
         while !stop.load(Ordering::Relaxed) {
             let current = settings.get();
             let want_video = settings.video() && !settings.draw_cursor();
@@ -1316,6 +1391,62 @@ mod stream_impl {
             if !want_video && video_encoder.is_some() {
                 video_encoder = None;
                 discard_until_keyframe = false;
+                send_video_mode(&video_tx, false, "", 0, 0, video_generation);
+            }
+            // A duplication can stop presenting without returning an error
+            // (display power-off, a driver reset, or a stale fullscreen swap
+            // chain). Compare a GDI snapshot with the last captured frame and
+            // restart the pipeline when the desktop really changed.
+            if last_acquired.elapsed() >= Duration::from_secs(2)
+                && last_stall_probe.elapsed() >= Duration::from_secs(2)
+            {
+                last_stall_probe = Instant::now();
+                if let Some(surface) = watchdog.as_mut() {
+                    let size_ok = surface
+                        .ensure_size(
+                            monitor.width.max(1) as i32,
+                            monitor.height.max(1) as i32,
+                        )
+                        .is_ok();
+                    if size_ok {
+                        match surface.capture(&monitor, false) {
+                            Ok(_) => {
+                                let probe = surface.pixels();
+                                if probe.len() == session.scratch.len()
+                                    && !session.scratch.is_empty()
+                                    && frames_differ(probe, &session.scratch)
+                                {
+                                    settings.note(
+                                        "capture backend: DXGI stopped presenting while the \
+                                         desktop changed; restarting capture"
+                                            .to_string(),
+                                    );
+                                    break;
+                                }
+                            }
+                            Err(err) => settings.note(format!(
+                                "capture backend: GDI watchdog failed ({err})"
+                            )),
+                        }
+                    }
+                }
+            }
+            // A hardware encoder can stop returning samples after a driver
+            // reset. When the desktop is presenting but no access unit came
+            // out, rebuild the encoder instead of leaving the image frozen.
+            if video_encoder.is_some()
+                && last_present.elapsed() < Duration::from_secs(2)
+                && last_pushed.elapsed() >= Duration::from_secs(5)
+            {
+                settings.note(
+                    "video encoder: no frames for 5 s while the desktop presented; rebuilding"
+                        .to_string(),
+                );
+                video_encoder = None;
+                video_image = None;
+                video_needs_flush = false;
+                discard_until_keyframe = false;
+                video_announced = false;
                 send_video_mode(&video_tx, false, "", 0, 0, video_generation);
             }
             let interval = Duration::from_millis(1000 / current.fps.max(5) as u64);
@@ -1331,7 +1462,12 @@ mod stream_impl {
                     .duplication
                     .AcquireNextFrame(50, &mut info, &mut resource)
             } {
-                Ok(()) => {}
+                Ok(()) => {
+                    last_acquired = Instant::now();
+                    if info.LastPresentTime != 0 {
+                        last_present = Instant::now();
+                    }
+                }
                 Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                     if let Some(encoder) = video_encoder.as_mut() {
                         let mut pending = encoder.poll().unwrap_or_default();
@@ -1365,6 +1501,8 @@ mod stream_impl {
                                 settings.note_video_drop();
                                 send_drop = true;
                                 discard_until_keyframe = true;
+                            } else {
+                                last_pushed = Instant::now();
                             }
                         }
                     }
@@ -1405,6 +1543,8 @@ mod stream_impl {
                                 settings.note_video_drop();
                                 send_drop = true;
                                 discard_until_keyframe = true;
+                            } else {
+                                last_pushed = Instant::now();
                             }
                         }
                     }
@@ -1558,6 +1698,8 @@ mod stream_impl {
                             settings.note_video_drop();
                             send_drop = true;
                             discard_until_keyframe = true;
+                        } else {
+                            last_pushed = Instant::now();
                         }
                     }
                 }
@@ -1722,6 +1864,8 @@ mod stream_impl {
                                     settings.note_video_drop();
                                     send_drop = true;
                                     discard_until_keyframe = true;
+                                } else {
+                                    last_pushed = Instant::now();
                                 }
                             }
                             settings.set_timings(
@@ -1902,34 +2046,59 @@ mod stream_impl {
         std::thread::Builder::new()
             .name("rdesk-desktop-capture".to_string())
             .spawn(move || {
+                keep_display_awake();
                 let mut dxgi: Option<(Arc<AtomicBool>, JoinHandle<()>, Arc<AtomicBool>)> = None;
                 let mut gdi: Option<(Arc<AtomicBool>, JoinHandle<()>)> = None;
-                let mut dxgi_available = true;
                 let mut mode = "none";
+                // After DXGI stops we keep capturing with GDI and retry
+                // duplication with a backoff. A transient driver or display
+                // power event then recovers instead of freezing the image.
+                let mut dxgi_failures = 0u32;
+                let mut dxgi_started_at = Instant::now();
+                let mut dxgi_retry_at = Instant::now();
 
                 while !stop.load(Ordering::Relaxed) {
                     let desktop = desktop::input_desktop_name();
 
-                    // DXGI ends on a desktop switch or a real error. A switch
-                    // is expected; an error on the normal desktop means this
-                    // machine cannot use duplication.
                     if let Some((_, _, alive)) = &dxgi {
                         if !alive.load(Ordering::Relaxed) {
                             if let Some((dxgi_stop, handle, _)) = dxgi.take() {
                                 dxgi_stop.store(true, Ordering::Relaxed);
                                 let _ = handle.join();
                             }
-                            if desktop == "Default" {
-                                dxgi_available = false;
-                                settings.note("capture backend: DXGI stopped; using GDI");
+                            let ran = dxgi_started_at.elapsed();
+                            if desktop != "Default" {
+                                // A secure desktop or UAC prompt ended the
+                                // duplication on purpose. Reopen it as soon as
+                                // the normal desktop returns.
+                                dxgi_failures = 0;
+                                dxgi_retry_at = Instant::now();
+                                settings.note(
+                                    "capture backend: DXGI stopped on a desktop switch"
+                                        .to_string(),
+                                );
+                            } else {
+                                if ran >= Duration::from_secs(20) {
+                                    // It worked for a while, so this is a new
+                                    // problem rather than a broken adapter.
+                                    dxgi_failures = 0;
+                                }
+                                dxgi_failures = dxgi_failures.saturating_add(1);
+                                let delay = dxgi_retry_delay(dxgi_failures);
+                                dxgi_retry_at = Instant::now() + delay;
+                                settings.note(format!(
+                                    "capture backend: DXGI stopped after {} s; retrying in {} s",
+                                    ran.as_secs(),
+                                    delay.as_secs()
+                                ));
                             }
                             mode = "none";
                         }
                     }
 
-                    let want_dxgi = dxgi_available
-                        && desktop == "Default"
-                        && !settings.draw_cursor();
+                    let want_dxgi = desktop == "Default"
+                        && !settings.draw_cursor()
+                        && Instant::now() >= dxgi_retry_at;
 
                     if want_dxgi && mode != "dxgi" {
                         if let Some((gdi_stop, handle)) = gdi.take() {
@@ -1947,24 +2116,26 @@ mod stream_impl {
                         ) {
                             Ok((handle, alive)) => {
                                 dxgi = Some((dxgi_stop, handle, alive));
+                                dxgi_started_at = Instant::now();
                                 mode = "dxgi";
                             }
                             Err(err) => {
+                                dxgi_failures = dxgi_failures.saturating_add(1);
+                                let delay = dxgi_retry_delay(dxgi_failures);
+                                dxgi_retry_at = Instant::now() + delay;
                                 settings.note(format!(
-                                    "capture backend: DXGI failed ({err}); using GDI"
+                                    "capture backend: DXGI failed ({err}); using GDI, retrying in {} s",
+                                    delay.as_secs()
                                 ));
                                 if settings.video() {
                                     send_video_mode(&video_tx, false, "", 0, 0, 0);
                                 }
-                                dxgi_available = false;
                                 mode = "none";
                             }
                         }
                     }
 
-                    let want_gdi = !dxgi_available
-                        || desktop != "Default"
-                        || settings.draw_cursor();
+                    let want_gdi = !want_dxgi;
                     if want_gdi && mode != "gdi" {
                         if let Some((dxgi_stop, handle, _)) = dxgi.take() {
                             dxgi_stop.store(true, Ordering::Relaxed);
@@ -2006,8 +2177,20 @@ mod stream_impl {
                     gdi_stop.store(true, Ordering::Relaxed);
                     let _ = handle.join();
                 }
+                allow_display_sleep();
             })
             .map_err(|err| format!("Could not start the desktop capture thread: {err}"))
+    }
+
+    /// Delay before the next duplication attempt. The first retry is quick
+    /// because the usual cause is a transient display power or mode change.
+    fn dxgi_retry_delay(failures: u32) -> Duration {
+        match failures {
+            0 | 1 => Duration::from_secs(1),
+            2 => Duration::from_secs(3),
+            3 => Duration::from_secs(10),
+            _ => Duration::from_secs(60),
+        }
     }
 
     /// Captures the active input desktop, switching between Default and the

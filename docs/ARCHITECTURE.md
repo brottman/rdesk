@@ -237,7 +237,16 @@ back to JPEG if `VideoDecoder` is unavailable.
    - with H.264, a refused frame marks a lost reference: the encoder is forced to a
      keyframe and deltas are held back until it arrives, so the viewer never displays a
      delta whose reference went missing. A viewer keyframe request or a scene-change IDR
-     does not discard deltas, because the reference chain is still intact.
+     does not discard deltas, because the reference chain is still intact,
+    - keeps the console display awake while a viewer is attached, because a display that
+      powers down stops DXGI from presenting frames and freezes the remote image,
+    - watches the duplication: after two seconds without a presented frame it compares a
+      GDI snapshot with the last captured image. If the desktop changed, the capture
+      thread ends and the supervisor reopens DXGI with an exponential backoff while GDI
+      covers the gap. A panic in the capture thread is caught the same way instead of
+      leaving the backend marked alive forever,
+    - rebuilds the H.264 encoder when the desktop is presenting but no access unit came
+      out for five seconds (a driver reset can silently stall a hardware MFT).
 8. A forwarding thread moves frames into a Tokio channel consumed by the session writer.
    H.264 frames are forwarded with backpressure (`blocking_send`) because dropping one
    would corrupt every delta until the next keyframe; JPEG frames are still dropped when
@@ -492,6 +501,11 @@ The `connect-src` CSP allows only `ws://127.0.0.1:*` (plus the Vite dev origin).
 - Bind errors are reported to the UI with the failing port.
 - A capture backend failure is reported and the session closes cleanly; DXGI falls back to
   GDI for secure desktops and view-only sessions.
+- A DXGI duplication that stops presenting while the desktop changes is detected by a GDI
+  watchdog and reopened with a backoff (GDI covers the gap). A display that would power
+  down is kept awake for the duration of a session.
+- A hardware H.264 encoder that stops producing access units while the desktop presents is
+  rebuilt, and the viewer receives a new encoder generation.
 - A slow viewer fills the bounded frame channel; capture drops frames instead of blocking
   the desktop.
 - `stop_host` cancels the listener and active session, waits briefly for the port to be
