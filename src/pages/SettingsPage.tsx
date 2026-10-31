@@ -188,15 +188,15 @@ export function SettingsPage({
     return null;
   }
 
-  async function runRelayCheck(url: string, secret: string) {
+  async function runRelayCheck(url: string, secret: string, register = false) {
     setTestingRelay(true);
     setRelayCheck(null);
     try {
-      const result = await api.testRelay(url, secret);
+      const result = await api.testRelay(url, secret, register);
       setRelayCheck({
         ok: true,
-        text: `Reachable in ${result.latencyMs} ms${
-          result.online ? " · this device ID is registered" : ""
+        text: `Relay accepted the connection in ${result.latencyMs} ms${
+          result.online ? " · this device ID is online" : ""
         }`,
       });
     } catch (failure) {
@@ -223,9 +223,8 @@ export function SettingsPage({
       return;
     }
     setError(null);
-    await runRelayCheck(trimmed, draft.relaySecret);
+    await runRelayCheck(trimmed, draft.relaySecret, true);
   }
-
   async function save() {
     if (saving || !dirty) return;
     if (draft.password.length < 6 || draft.password.length > 64) {
@@ -519,7 +518,7 @@ export function SettingsPage({
                 className="button secondary small"
                 onClick={() => void testRelay()}
                 disabled={testingRelay || !draft.relayUrl.trim()}
-                title="Test the relay with the address and secret above"
+                title="Test the relay and a temporary device registration with the address and secret above, without saving"
               >
                 {testingRelay ? "Testing…" : "Test"}
               </button>

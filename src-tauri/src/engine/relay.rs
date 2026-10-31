@@ -12,7 +12,8 @@ use rdesk_core::io::BoxedIo;
 use rdesk_core::relay::RelayHostEvents;
 
 pub use rdesk_core::relay::{
-    check, connect, list_devices, normalize_base, probe, RelayCheck, RelayConfig, RelayDevice,
+    check, connect, list_devices, normalize_base, probe, test_registration, RelayCheck,
+    RelayConfig, RelayDevice,
 };
 
 struct TauriRelayEvents {

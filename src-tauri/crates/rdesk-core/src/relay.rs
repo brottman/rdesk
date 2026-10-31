@@ -275,6 +275,64 @@ pub async fn connect(cfg: &RelayConfig, id: &str) -> Result<RelayStream, String>
     }
 }
 
+/// Opens a short-lived host registration with the relay using the supplied
+/// settings, then disconnects. This proves the address and secret are accepted
+/// before the user saves the configuration.
+pub async fn test_registration(
+    cfg: &RelayConfig,
+    id: &str,
+    port: u16,
+) -> Result<RelayCheck, String> {
+    struct ProbeEvents {
+        online: Arc<tokio::sync::Notify>,
+    }
+
+    impl RelayHostEvents for ProbeEvents {
+        fn online(&self, online: bool) {
+            if online {
+                // notify_one keeps a permit if registration finishes before the
+                // caller starts waiting.
+                self.online.notify_one();
+            }
+        }
+        fn log(&self, _message: String) {}
+        fn error(&self, _message: String) {}
+    }
+
+    let started = std::time::Instant::now();
+    let cancel = CancellationToken::new();
+    let (sessions_tx, mut sessions_rx) =
+        mpsc::channel::<(BoxedIo, String)>(1);
+    // Discard any session the relay tries to attach during the probe.
+    tokio::spawn(async move { while sessions_rx.recv().await.is_some() {} });
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let events = Arc::new(ProbeEvents {
+        online: notify.clone(),
+    });
+    let task = tokio::spawn(host_loop(
+        cfg.clone(),
+        id.to_string(),
+        util::hostname(),
+        crate::APP_VERSION.to_string(),
+        port,
+        sessions_tx,
+        cancel.clone(),
+        events,
+    ));
+    let result = tokio::time::timeout(Duration::from_secs(6), notify.notified()).await;
+    cancel.cancel();
+    task.abort();
+    match result {
+        Ok(()) => Ok(RelayCheck {
+            online: false,
+            latency_ms: started.elapsed().as_millis() as u64,
+        }),
+        Err(_) => Err(
+            "The relay did not accept the device registration. Check the address, secret, and relay policy."
+                .to_string(),
+        ),
+    }
+}
 /// Maintain the host's outbound control connection and push one byte stream per
 /// attached viewer into `sessions` as `(stream, "relay")`.
 ///

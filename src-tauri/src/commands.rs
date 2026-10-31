@@ -124,6 +124,7 @@ pub async fn test_relay(
     service: State<'_, Arc<ServiceClient>>,
     url: String,
     secret: String,
+    register: bool,
 ) -> Result<relay::RelayCheck, String> {
     if url.trim().is_empty() {
         return Err("Enter a relay server address first.".to_string());
@@ -132,7 +133,15 @@ pub async fn test_relay(
         .ok_or_else(|| "The relay server address is not valid.".to_string())?;
     service.wait_ready(Duration::from_millis(8000)).await;
     let config = merged_config(&state, &service);
-    relay::check(&cfg, &config.id).await
+    let check = relay::check(&cfg, &config.id).await?;
+    if check.online || !register {
+        return Ok(check);
+    }
+    // The saved host is not registered on this relay (usually because the
+    // address or secret is new). Prove the settings by registering briefly
+    // with the real device ID, then disconnect without touching the saved
+    // configuration.
+    relay::test_registration(&cfg, &config.id, config.host_port).await
 }
 
 #[tauri::command]

@@ -27,8 +27,8 @@ export const api = {
   getLocalInfo: () => invoke<LocalInfo>("get_local_info"),
   listMonitors: () => invoke<Monitor[]>("list_monitors"),
   getHostStatus: () => invoke<HostStatus>("get_host_status"),
-  testRelay: (url: string, secret: string) =>
-    invoke<RelayCheck>("test_relay", { url, secret }),
+  testRelay: (url: string, secret: string, register = false) =>
+    invoke<RelayCheck>("test_relay", { url, secret, register }),
   listRelayDevices: () => invoke<RelayDevice[]>("list_relay_devices"),
   startHost: (monitorIndex: number, allowInput: boolean) =>
     invoke<HostStatus>("start_host", { monitorIndex, allowInput }),
