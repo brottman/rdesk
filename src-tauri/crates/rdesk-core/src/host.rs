@@ -562,6 +562,11 @@ pub async fn session(
     clipboard_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_clipboard = crate::clipboard::get();
     let mut uploads: HashMap<u64, tokio::fs::File> = HashMap::new();
+    // Liveness: current viewers ping every two seconds. Once a ping has been
+    // seen, silence means the link died silently (a half-open TCP connection
+    // would otherwise freeze the image until someone reconnected by hand).
+    let mut last_client_seen = TokioInstant::now();
+    let mut seen_client_ping = false;
 
     let result: Result<(), String> = loop {
         // Start the next display change once the previous one has finished.
@@ -588,6 +593,11 @@ pub async fn session(
                 break Err(format!("Screen capture stopped: {message}"));
             }
             _ = timer.tick() => {
+                if seen_client_ping && last_client_seen.elapsed() >= Duration::from_secs(15) {
+                    let message = "The viewer stopped responding".to_string();
+                    let _ = ctrl_tx.send(ServerMsg::Error { message: message.clone() });
+                    break Err(message);
+                }
                 let frames = frames_sent.swap(0, Ordering::Relaxed);
                 let bytes = bytes_sent.swap(0, Ordering::Relaxed);
                 let width = frame_width.load(Ordering::Relaxed);
@@ -704,6 +714,7 @@ pub async fn session(
                 }
             }
             input = input_rx.recv() => {
+                last_client_seen = TokioInstant::now();
                 match input {
                     Some(ViewerInput::Message(ClientMsg::FitDisplay { width, height })) => {
                         pending_fit = Some(display::DisplaySize { width, height });
@@ -917,6 +928,7 @@ pub async fn session(
                         }
                     }
                     Some(ViewerInput::Message(ClientMsg::Ping { stamp })) => {
+                        seen_client_ping = true;
                         let _ = ctrl_tx.send(ServerMsg::Pong { t: stamp });
                     }
                     Some(ViewerInput::Message(ClientMsg::Bye)) => break Ok(()),

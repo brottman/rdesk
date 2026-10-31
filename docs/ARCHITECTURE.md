@@ -506,6 +506,10 @@ The `connect-src` CSP allows only `ws://127.0.0.1:*` (plus the Vite dev origin).
   down is kept awake for the duration of a session.
 - A hardware H.264 encoder that stops producing access units while the desktop presents is
   rebuilt, and the viewer receives a new encoder generation.
+- The viewer pings the host every two seconds. Once a host has answered a ping, fifteen
+  seconds of silence ends the session and the app reconnects automatically, so a
+  half-open TCP connection cannot leave a frozen image on screen. The host applies the
+  same rule once the viewer has sent a ping.
 - A slow viewer fills the bounded frame channel; capture drops frames instead of blocking
   the desktop.
 - `stop_host` cancels the listener and active session, waits briefly for the port to be

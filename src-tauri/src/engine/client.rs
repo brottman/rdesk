@@ -695,6 +695,11 @@ pub async fn run(
         Duration::from_secs(2),
     );
     ping_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // A half-open connection can keep both sockets "open" while nothing gets
+    // through. Once the host has proved it answers pings, treat a long gap as
+    // a dead link so the viewer reconnects instead of showing a frozen image.
+    let mut last_pong_at = Instant::now();
+    let mut saw_pong = false;
 
     let mut end_reason = "The remote session ended".to_string();
     let result: Result<(), String> = loop {
@@ -708,6 +713,10 @@ pub async fn run(
                 break Err(error);
             }
             _ = ping_timer.tick() => {
+                if saw_pong && last_pong_at.elapsed() >= Duration::from_secs(15) {
+                    end_reason = "The remote host stopped responding".to_string();
+                    break Err(end_reason.clone());
+                }
                 let ping = ClientMsg::Ping { stamp: util::now_ms() };
                 if send_client_message(&mut write, &channel, &ping).await.is_err() {
                     end_reason = "The remote host is unreachable".to_string();
@@ -807,6 +816,8 @@ pub async fn run(
                             }
                             Ok(ServerMsg::AccessDecision { .. }) => {}
                             Ok(ServerMsg::Pong { t }) => {
+                                saw_pong = true;
+                                last_pong_at = Instant::now();
                                 let rtt = util::now_ms().saturating_sub(t);
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "latency",
