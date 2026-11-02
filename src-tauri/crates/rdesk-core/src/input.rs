@@ -331,7 +331,12 @@ impl InputState {
             let ay = (((py - vy as f64) * 65535.0) / (vh - 1).max(1) as f64).round() as i32;
             send_mouse(flags::MOVE | flags::ABSOLUTE | flags::VIRTUALDESK, ax, ay, 0)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            crate::input_linux::move_abs(&self.monitor, nx, ny);
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (nx, ny);
             Ok(())
@@ -365,7 +370,12 @@ impl InputState {
             };
             send_mouse(flag, 0, 0, data)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            crate::input_linux::button(button, down);
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (button, down);
             Ok(())
@@ -385,7 +395,12 @@ impl InputState {
             }
             Ok(())
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            crate::input_linux::wheel(dx, dy);
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (dx, dy);
             Ok(())
@@ -575,10 +590,100 @@ mod worker {
 #[cfg(windows)]
 pub use worker::InputWorker;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux_worker {
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    use super::{ClientMsg, InputState, Monitor};
+
+    enum InputCommand {
+        Apply(ClientMsg),
+        ReleaseAll,
+        SetMonitor(Monitor),
+        Stop,
+    }
+
+    /// Input thread for the uinput backend. The virtual devices are created in
+    /// this thread because they live in thread-local storage.
+    pub struct InputWorker {
+        tx: Sender<InputCommand>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl InputWorker {
+        pub fn start(monitor: Monitor) -> Self {
+            let (tx, rx) = mpsc::channel();
+            let thread = std::thread::Builder::new()
+                .name("rdesk-input".to_string())
+                .spawn(move || worker_loop(monitor, rx))
+                .ok();
+            Self { tx, thread }
+        }
+
+        pub fn secure_desktop(&self) -> bool {
+            false
+        }
+
+        pub fn apply(&self, message: ClientMsg) {
+            let _ = self.tx.send(InputCommand::Apply(message));
+        }
+
+        pub fn release_all(&self) {
+            let _ = self.tx.send(InputCommand::ReleaseAll);
+        }
+
+        pub fn set_monitor(&self, monitor: Monitor) {
+            let _ = self.tx.send(InputCommand::SetMonitor(monitor));
+        }
+
+        pub fn stop(&mut self) {
+            let _ = self.tx.send(InputCommand::Stop);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    impl Drop for InputWorker {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    fn worker_loop(monitor: Monitor, rx: Receiver<InputCommand>) {
+        if let Err(err) = crate::input_linux::init() {
+            eprintln!("input injection is unavailable: {err}");
+        }
+        let mut state = InputState::new(monitor);
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(InputCommand::Apply(message)) => {
+                    if let Err(err) = state.apply(&message) {
+                        eprintln!("input injection warning: {err}");
+                    }
+                }
+                Ok(InputCommand::ReleaseAll) => state.release_all(),
+                Ok(InputCommand::SetMonitor(monitor)) => {
+                    state.set_monitor(monitor);
+                    crate::input_linux::refresh_bounds();
+                }
+                Ok(InputCommand::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        state.release_all();
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_worker::InputWorker;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub struct InputWorker;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl InputWorker {
     pub fn start(_monitor: Monitor) -> Self {
         Self
@@ -875,7 +980,7 @@ fn send_mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn send_mouse(_flags: u32, _dx: i32, _dy: i32, _data: u32) -> Result<(), String> {
     Ok(())
 }
@@ -924,7 +1029,15 @@ fn send_key_action(action: KeyAction, up: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn send_key_action(action: KeyAction, up: bool) -> Result<(), String> {
+    match action {
+        KeyAction::Virtual(vk) => crate::input_linux::key_vk(vk, up),
+        KeyAction::Unicode(unit) => crate::input_linux::key_unicode(unit, up),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn send_key_action(_action: KeyAction, _up: bool) -> Result<(), String> {
     Ok(())
 }

@@ -1,5 +1,8 @@
 # Architecture
 
+> Windows is the reference host implementation. The Linux host (KDE ScreenShot2 +
+> uinput) and its packaging are documented in [LINUX.md](LINUX.md).
+
 ## Overview
 
 rDesk has two roles in one Tauri application:

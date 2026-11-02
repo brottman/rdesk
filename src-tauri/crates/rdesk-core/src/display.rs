@@ -1,3 +1,5 @@
+#![cfg_attr(not(windows), allow(dead_code))]
+
 //! Changes the shared monitor's display mode so the viewer can show it 1:1.
 //!
 //! The viewer reports the area it has for the remote screen. The host switches

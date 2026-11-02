@@ -60,6 +60,21 @@ Generate a secret and put the **same value** in the app under
 openssl rand -hex 24
 ```
 
+If you distribute rDesk to a fixed group (family, a small team), you can bake the
+relay into the client instead of configuring every machine by hand. Build with:
+
+```bash
+RDESK_RELAY_URL='wss://relay.example.com' \
+RDESK_RELAY_SECRET='<the same RELAY_SECRET>' \
+npm run tauri build
+```
+
+or with Nix: `rdesk.override { relayUrl = "..."; relaySecret = "..."; }`. The values
+are compiled into the binary and fill the relay fields on first launch; they remain
+editable and are not re-applied after a user clears them. A compiled-in secret is
+extractable from the binary, so it only deters casual scanning — rotate `RELAY_SECRET`
+and ship a new build if it leaks.
+
 ## Deploy with Caddy (recommended)
 
 Caddy obtains and renews the certificate and proxies WebSocket upgrades automatically.

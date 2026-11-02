@@ -20,6 +20,8 @@ export interface AppConfig {
   viewerPreset: string;
   relayUrl: string;
   relaySecret: string;
+  /** The compiled-in relay defaults were already offered to this config. */
+  relayDefaultsApplied: boolean;
 }
 
 export interface Monitor {

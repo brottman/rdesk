@@ -7,14 +7,18 @@
 ![Host approval prompt with verification code](docs/screenshots/approval.png)
 
 rDesk is an independent recreation of the RustDesk remote-control experience for
-trusted Windows PCs, on a local network or through a relay you host yourself. It
-captures a Windows desktop on the GPU with DXGI Desktop Duplication, streams JPEG crops
-or hardware H.264 over an AES-256-GCM encrypted channel, and injects mouse and keyboard
-input with Win32 `SendInput`.
+trusted machines on a local network or through a relay you host yourself. It
+captures a desktop on the GPU with DXGI Desktop Duplication on Windows, or with
+KDE's ScreenShot2 API on Linux, streams JPEG crops or hardware H.264 over an
+AES-256-GCM encrypted channel, and injects mouse and keyboard input with Win32
+`SendInput` on Windows or a uinput virtual device on Linux.
 
 This is a **working MVP**, not a drop-in RustDesk replacement. Internet sessions work
 through the optional self-hosted relay (`relay/`), but there is no hosted service, NAT
 traversal/hole punching, file transfer, audio, or clipboard sync.
+
+The Tauri viewer runs on Windows and Linux. The host is supported on Windows and on
+KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only for now.
 
 ## What works
 
@@ -33,11 +37,13 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 - **Direct-path preference** — hosts advertise their LAN and Tailscale addresses through the
   relay, and the viewer tries those before using the relay, which keeps RTT low when the
   machines can reach each other directly.
-- **Live screen streaming** at up to 30 fps. The service host captures with DXGI Desktop
-  Duplication and sends only the changed regions as cropped JPEG updates, which the viewer
-  paints onto a persistent canvas. When the host has a hardware H.264 encoder, it offers a
-  Media Foundation H.264 stream instead and the WebView2 viewer decodes it with WebCodecs.
-  The pointer is drawn locally from the host's cursor shape so it never waits for a frame.
+- **Live screen streaming** at up to 30 fps. The Windows service host captures with DXGI
+  Desktop Duplication and sends only the changed regions as cropped JPEG updates, which the
+  viewer paints onto a persistent canvas. When the host has a hardware H.264 encoder, it offers
+  a Media Foundation H.264 stream instead and the WebView2 viewer decodes it with WebCodecs.
+  The Linux host captures the KDE screen with ScreenShot2 and streams full-frame JPEG at the
+  selected preset. On Windows the pointer is drawn locally from the host's cursor shape so it
+  never waits for a frame; the Linux capture includes the pointer in the frame.
 - **Automatic display fitting** — the viewer tells the host how much room the remote screen
   has, and the host switches the shared display to the closest supported resolution for the
   viewer's window (and back to the previous mode when the session ends).
@@ -79,22 +85,39 @@ traversal/hole punching, file transfer, audio, or clipboard sync.
 | --- | --- |
 | NAT traversal / hole punching / P2P | Not implemented; a self-hosted relay covers the internet case |
 | Hosted relay / accounts | Not implemented; you run your own relay with a shared secret |
-| H.264/VP9/AV1 or hardware video encoding | Hardware H.264 via Media Foundation (NVENC/AMF/Quick Sync) with WebCodecs decode; JPEG crops remain the fallback. VP9/AV1 are not implemented |
+| H.264/VP9/AV1 or hardware video encoding | Hardware H.264 via Media Foundation (NVENC/AMF/Quick Sync) with WebCodecs decode on Windows; JPEG crops remain the fallback. The Linux host uses full-frame JPEG only. VP9/AV1 are not implemented |
 | File transfer, clipboard sync, audio, chat | Not implemented |
 | Terminal, port forwarding, camera view | Navigation placeholders only |
 | UAC secure desktop and SendSAS validation | SendSAS is implemented and policy-gated; end-to-end UAC/SAS validation is still pending. The console agent covers pre-login and lock-screen sessions |
-| Mobile / macOS / Linux host | Not implemented; Windows is the only validated host |
+| Mobile / macOS host | Not implemented; Windows and KDE Plasma 6 on Linux are the supported hosts |
+| Linux host on non-KDE desktops | Not implemented; capture uses KWin's `org.kde.KWin.ScreenShot2` API |
+| Linux H.264, display resizing, secure desktop, service mode | Not implemented; the Linux host runs in-process and uses uinput for input |
 | RustDesk protocol compatibility | Not attempted; rDesk uses its own protocol |
 
 ## Requirements
 
-- **Windows 10 1903+ or Windows 11** on the host machine (Windows 11 tested).
+**Windows host**
+
+- **Windows 10 1903+ or Windows 11** (Windows 11 tested).
 - WebView2 Runtime (included with current Windows 11; installable from Microsoft).
 - For development: Node.js 20+ and a Rust MSVC toolchain with the Visual Studio C++
   build tools.
 
-The viewer is the same Tauri app. It can be run on another Windows PC on the same LAN,
-or anywhere with internet access when a relay is configured.
+**Linux host**
+
+- **KDE Plasma 6** on Wayland or X11. Capture uses KWin's ScreenShot2 D-Bus API, so
+  GNOME, Sway, and other desktops are viewer-only for now.
+- `kscreen-doctor` (part of Plasma) for display enumeration. If it is unavailable,
+  rDesk falls back to `xrandr` or a single 1920×1080 display.
+- Read/write access to `/dev/uinput` for the user running rDesk. The NixOS module in
+  `flake.nix` installs a `uaccess` udev rule; the Steam input rule on many systems
+  already grants it.
+- WebKitGTK 4.1 and GTK 3 at runtime (provided by the Nix package).
+
+**Viewer**
+
+The viewer is the same Tauri app and runs on Windows and Linux. It can connect on the
+same LAN, or anywhere with internet access when a relay is configured.
 
 ## Quick start
 
@@ -122,6 +145,45 @@ On the other PC:
 4. A password saved from a previous session is sent with the request, so it connects
    without a prompt. A manually typed password is verified inside the live request.
 
+### Linux (NixOS)
+
+The flake builds the Tauri app and installs a desktop entry, icon, and an optional
+NixOS module that grants `/dev/uinput` access:
+
+```bash
+nix build .#rdesk
+./result/bin/rdesk
+
+# Install for the current user (appears in the KDE launcher)
+nix profile install .#rdesk
+
+# Or from a flake-based NixOS configuration
+programs.rdesk.enable = true;
+```
+
+For a plain `/etc/nixos/configuration.nix`, add the package to the user or system
+profile and make sure the `uinput` udev rule and firewall ports are present:
+
+```nix
+services.udev.extraRules = ''
+  KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
+'';
+networking.firewall.allowedTCPPorts = [ 47100 ];
+networking.firewall.allowedUDPPorts = [ 47101 ];
+```
+
+Start rDesk, click **Start** under *This device*, and share the 9-digit ID exactly as
+on Windows. The Linux host captures the KDE screen and injects input through uinput, so
+no portal permission dialog is needed after the udev rule is in place. The relay, LAN
+discovery, encryption, approval prompt, address book, and session tabs work the same way.
+
+Linux host limitations: full-frame JPEG only (no hardware H.264 or dirty-region
+crops), no automatic display resizing, no secure-desktop/login-screen capture, and no
+Windows service. The in-process host must stay running while a session is active.
+
+See [Linux notes](docs/LINUX.md) for the capture/input implementation, permissions, and
+troubleshooting.
+
 ### Over the internet
 
 Run the relay (see [`relay/README.md`](relay/README.md)), then on **both** machines set
@@ -135,6 +197,24 @@ The host makes only outbound connections to TCP 443, so no router port forward a
 Windows Firewall rule is needed for relay sessions. All session bytes — including the
 handshake — stay inside the existing end-to-end encryption; the relay cannot read frames
 or input.
+
+To hand out a build that already knows your relay, compile the URL and secret in:
+
+```bash
+RDESK_RELAY_URL='wss://relay.example.com' \
+RDESK_RELAY_SECRET='<the relay server's RELAY_SECRET>' \
+npm run tauri build
+```
+
+(On PowerShell, set `$env:RDESK_RELAY_URL` and `$env:RDESK_RELAY_SECRET` first.)
+
+With Nix, pass them to the package instead:
+`rdesk.override { relayUrl = "wss://relay.example.com"; relaySecret = "..."; }`.
+The values seed **Settings → Network** on first launch and stay editable. They are
+applied once per install, so clearing the relay in Settings is not undone on the next
+start. Anyone who has the binary can extract the secret (with Nix it is also visible in
+the derivation in the store), so treat it as a convenience default that keeps the relay
+off scanners, not as a boundary against a determined user.
 
 Leave **Remember password** enabled in the connect form and rDesk saves this machine's
 password once the host accepts the connection. Nothing is saved before authentication
@@ -160,6 +240,8 @@ when it is reachable from the internet.
 
 ### Building
 
+On Windows:
+
 ```powershell
 npm run build
 npm run tauri build -- --no-bundle
@@ -168,6 +250,22 @@ npm run tauri build -- --no-bundle
 The release executable is produced under your Cargo target directory
 (`src-tauri/target/release/rdesk.exe` by default). A full NSIS installer can be
 produced with `npm run tauri build -- --bundles nsis`.
+
+On Linux, the Tauri CLI uses `src-tauri/tauri.linux.conf.json` and skips the Windows
+service sidecars:
+
+```bash
+npm install
+npm run build
+npm run tauri build -- --no-bundle
+# or build the complete Nix package, which also installs the desktop file and icon
+nix build .#rdesk
+```
+
+The Linux binary needs GTK 3 and WebKitGTK 4.1. With Nix, `nix develop` provides the
+build environment; without Nix, install the equivalents for your distribution (for
+example `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`, `librsvg2-dev`,
+and `pkg-config`).
 
 This repository does not ship prebuilt binaries. Builds are unsigned, so Windows
 SmartScreen may warn on first launch.
@@ -179,9 +277,10 @@ Host                                              Viewer
 ┌────────────────────────────┐                    ┌────────────────────────────┐
 │ DXGI / WGC / GDI capture   │   AES-256-GCM      │ local WebSocket bridge     │
 │  → full + dirty JPEG crops  │◄──────────────────►│  → persistent canvas       │
-│  → encrypted TCP records   │   password proof   │  ← pointer/keyboard events │
-│  ← input events            │                    │                            │
-│  → Win32 SendInput         │                    │ React + Tauri UI           │
+│  (Linux: KDE ScreenShot2)   │   password proof   │  ← pointer/keyboard events │
+│  → encrypted TCP records   │                    │                            │
+│  ← input events            │                    │ React + Tauri UI           │
+│  → Win32 SendInput / uinput│                    │                            │
 └────────────────────────────┘                    └────────────────────────────┘
              ▲                                                  
              │ UDP broadcast (ID, host, port)                   
@@ -206,6 +305,11 @@ Host                                              Viewer
   rectangles become up to 12 coalesced crops per frame; full-screen changes and periodic
   refreshes still use a full JPEG. Frames are bounded by a small channel so a slow network
   drops frames instead of growing memory.
+- The Linux host asks KWin for the active screen through `org.kde.KWin.ScreenShot2`,
+  writes the raw image into a memfd, scales it to the preset width, and JPEG-encodes it.
+  Pointer and keyboard events go to a pair of uinput virtual devices, so the same path
+  works under Wayland and X11. Monitor geometry comes from `kscreen-doctor` (with an
+  `xrandr` fallback) and is used to map normalized viewer coordinates onto the desktop.
 
 See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
 
@@ -229,12 +333,15 @@ See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
 - Every record is encrypted and authenticated with **AES-256-GCM**, with a random nonce
   and the record kind as associated data.
 - The local viewer WebSocket is bound to loopback and requires a per-session random token.
-- The optional host password is stored in plaintext for the current Windows user under
-  `%APPDATA%\com.rdesk.desktop\config.json` so the host can display it. Protect the
-  account with BitLocker/ACLs and do not reuse a sensitive password.
-- Passwords saved for remote machines are **not** stored in plaintext. `saved_devices.json`
-  contains only Windows DPAPI ciphertext, scoped to the current Windows user. They can be
-  removed from **Settings → Saved machines**.
+- The optional host password is stored in plaintext for the current user under the app
+  config directory (`%APPDATA%\com.rdesk.desktop\config.json` on Windows,
+  `~/.config/com.rdesk.desktop/config.json` on Linux) so the host can display it. Protect
+  the account with BitLocker/ACLs and do not reuse a sensitive password.
+- Passwords saved for remote machines are **not** stored in plaintext. On Windows,
+  `saved_devices.json` contains only Windows DPAPI ciphertext, scoped to the current user.
+  On Linux the records are encrypted with AES-256-GCM using a random key in
+  `secrets.key` next to them (mode 0600). They can be removed from
+  **Settings → Saved machines**.
 - On first launch after the rDesk rename, existing settings and DPAPI-encrypted saved
   passwords are copied from `%APPDATA%\com.rottmandesk.desktop` (or the older
   `%APPDATA%\com.tauridesk.desktop`) to `%APPDATA%\com.rdesk.desktop`. The wire protocol is
@@ -260,20 +367,28 @@ src-tauri/
   src/commands.rs          Tauri commands and runtime lifecycle
   src/config.rs            Local config, ID/password generation
   src/state.rs             App state, host/viewer handles, event emitters
-  src/engine/
+  src/service_client.rs    Windows service UI pipe (stub on other platforms)
+  crates/rdesk-core/src/
     crypto.rs              X25519/HKDF approval, PBKDF2 fallback, AES-GCM records
     protocol.rs            Versioned control messages and capture settings
     discovery.rs           UDP LAN announcements and scanning
-    capture.rs             Monitor enumeration, DXGI/WGC/GDI capture, dirty crops
-    video.rs               Media Foundation H.264 encoder, NV12 conversion, event pump
+    capture.rs             Windows monitor enumeration, DXGI/WGC/GDI capture
+    capture_linux.rs       KDE ScreenShot2 capture and Linux monitor enumeration
+    video.rs               Media Foundation H.264 encoder (Windows)
     host.rs                Listener, session, capture pipeline, input handling
-    client.rs              Viewer connections and the local WebSocket bridge
-    input.rs               Win32 SendInput mouse/keyboard injection
+    input.rs               Win32 SendInput and the platform input workers
+    input_linux.rs         uinput virtual mouse/keyboard
+  crates/rdesk-service/    Windows host service
+  crates/rdesk-agent/      Windows console-session agent
+nix/                       Nix package and desktop entry
+flake.nix                  Nix package, dev shell, and NixOS module
 docs/                      Architecture, security, service and testing notes
 relay/                     optional self-hosted internet relay (separate crate)
 ```
 
 ## Tests
+
+On Windows:
 
 ```powershell
 cd src-tauri
@@ -285,9 +400,24 @@ cd ..
 npm run build
 ```
 
-The last verified run had 19 passing app unit tests, 4 relay tests, 1 ignored
-desktop-dependent capture test, a successful 1600×900 capture smoke test, and a successful
-Vite production build. See [Testing](docs/TESTING.md) for the two-machine and relay
+On Linux:
+
+```bash
+cd src-tauri
+cargo test -p rdesk-core --lib
+cargo test -p rdesk --lib
+cargo run -p rdesk-core --example linux_capture_session
+cd ..
+npm run build
+nix build .#rdesk
+```
+
+The Linux capture example enumerates displays, captures one frame through KWin, and
+writes `/tmp/opencode/rdesk-linux-frame.jpg`. The uinput path can be checked by starting
+the host and looking for `rDesk virtual mouse` and `rDesk virtual keyboard` in
+`/proc/bus/input/devices`.
+
+See [Testing](docs/TESTING.md) for the two-machine and relay
 checklists.
 
 ## Publishing an update
@@ -300,15 +430,23 @@ the highest one with the running build.
 
 Bump every version field and publish in one go:
 
-```powershell
+```bash
 npm run release patch
 ```
 
-That is `scripts/release.ps1`, which updates `src-tauri/tauri.conf.json` (the About card shows it
+On Windows that is `scripts/release.ps1`, which updates `src-tauri/tauri.conf.json` (the About card shows it
 at runtime), `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and the app's entry in
 `src-tauri/Cargo.lock`, then builds and publishes through `scripts/publish-update.ps1`. Use
 `minor`, `major`, or an explicit version such as `0.2.0`; add `-- -BumpOnly`, `-- -NoPublish`,
 `-- -NoBuild`, or `-- -DryRun` as needed.
+
+On Linux the NSIS installer cannot be built locally, so `scripts/release.mjs` copies the checkout
+to the starship build box over SSH, runs the same `release.ps1 -NoPublish` there, brings the
+installer back, and uploads to superheavy from the local machine. It needs key auth for
+`brian@starship` and `brian@superheavy`; `RELEASE_BUILD_HOST`, `_USER`, `_HOME` and `_DIR`
+override the build box, and `RELEASE_PUBLISH_HOST`, `_USER` and `_ROOT` the update host. The
+build box keeps its own `src-tauri/target` and Rust toolchain, so repeat builds are incremental;
+`npm ci` runs when `package-lock.json` changed. `-NoBuild` and `-Bridge` stay Windows-only.
 
 The publisher itself is `scripts/publish-update.ps1`, which:
 
@@ -334,6 +472,10 @@ are no longer useful; clients ignore anything whose name does not parse. There i
 key: the folder is only reachable from the LAN and the tailnet, and downloads are checksummed
 against the sidecar when it exists.
 
+Linux builds are updated by rebuilding or upgrading the Nix package (for example
+`nix profile upgrade rdesk` or `nixos-rebuild switch`); the `.exe` publisher below is
+Windows-only.
+
 ## Limitations and caveats
 
 - **Internet sessions need a relay.** There is no hosted service, NAT traversal, or hole
@@ -356,6 +498,17 @@ against the sidecar when it exists.
 - **Ctrl+Alt+Delete and elevated windows** are not injectable from a normal-integrity
   process. The service agent can send Ctrl+Alt+Del with `SendSAS` when the machine policy
   allows it; otherwise run rDesk at the same integrity level as the apps you control.
+- **The Linux host is KDE Plasma 6 only.** Capture calls KWin's ScreenShot2 D-Bus API, so
+  GNOME, Sway, and other compositors can run the viewer but cannot host. ScreenShot2
+  captures the active screen; multi-monitor capture follows the display selected in rDesk
+  but pointer mapping assumes the displays share a desktop origin.
+- **The Linux host streams full-frame JPEG.** There is no dirty-region crop, hardware
+  H.264, or automatic display resizing. On a large display this costs more CPU and
+  bandwidth than the Windows service host.
+- **The Linux host needs `/dev/uinput` write access.** Without it the session still works
+  view-only, but remote input is ignored. The NixOS module adds the `uaccess` rule.
+- **The Linux host is in-process.** There is no service or pre-login agent, so it stops
+  when rDesk exits and cannot control a display manager login screen.
 - **Self-connect** (`127.0.0.1` on the same machine) works for diagnostics but creates a
   mirror and a pointer feedback loop. Use two machines for a real test.
 - **JPEG is bandwidth-heavy** compared with H.264/VP9. Hardware H.264 is used when the host

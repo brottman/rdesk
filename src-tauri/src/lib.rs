@@ -3,6 +3,8 @@ mod commands;
 mod config;
 mod engine;
 mod secrets;
+#[cfg_attr(windows, path = "service_client.rs")]
+#[cfg_attr(not(windows), path = "service_client_stub.rs")]
 mod service_client;
 mod state;
 mod updates;

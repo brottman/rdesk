@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=rDesk
+GenericName=Remote Desktop
+Comment=Connect to and control another rDesk machine
+Exec=rdesk
+Icon=rdesk
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;rdp;vnc;screen;
+StartupNotify=true
+StartupWMClass=rdesk

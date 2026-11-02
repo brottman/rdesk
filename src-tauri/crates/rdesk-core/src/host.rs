@@ -276,12 +276,12 @@ pub async fn session(
         monitor: monitor_label(&cfg.monitor),
         session_id: session_id.clone(),
         input_enabled: cfg.allow_input.load(Ordering::Relaxed),
-        fit_display: true,
+        fit_display: cfg!(windows),
         // The desktop-following agent is the only path that can reach the
         // Windows sign-in and UAC secure desktops.
         secure_login: cfg.desktop_following,
         sas: cfg.desktop_following && crate::sas::allowed(),
-        clipboard: cfg!(windows),
+        clipboard: cfg!(any(windows, target_os = "linux")),
     };
     let hello_json =
         serde_json::to_vec(&hello).map_err(|e| format!("Could not encode the host hello: {e}"))?;
@@ -525,12 +525,16 @@ pub async fn session(
         writer_cancel.cancel();
     });
 
-    let mut input_state = if cfg.desktop_following {
+    // Windows can inject from any thread, so the portable host applies input
+    // directly. Linux uinput devices live in the input worker's thread-local
+    // storage, so the worker must own input there even in portable mode.
+    let use_input_worker = cfg.desktop_following || cfg!(target_os = "linux");
+    let mut input_state = if use_input_worker {
         None
     } else {
         Some(InputState::new(cfg.monitor.clone()))
     };
-    let mut input_worker = if cfg.desktop_following {
+    let mut input_worker = if use_input_worker {
         Some(InputWorker::start(cfg.monitor.clone()))
     } else {
         None

@@ -47,6 +47,8 @@ struct StoredConfig {
     allow_input: bool,
     relay_url: String,
     relay_secret_dpapi: String,
+    /// The compiled-in relay settings have been offered to this config once.
+    relay_seeded: bool,
     auto_start: bool,
 }
 
@@ -61,6 +63,7 @@ impl Default for StoredConfig {
             allow_input: true,
             relay_url: String::new(),
             relay_secret_dpapi: String::new(),
+            relay_seeded: false,
             auto_start: true,
         }
     }
@@ -112,6 +115,17 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
 
     if stored.id.trim().is_empty() {
         stored.id = util::generate_id();
+    }
+    // Offer the relay settings compiled into this build once. Service config
+    // wins over the app's copy on Windows, so seeding has to happen here too.
+    if !stored.relay_seeded {
+        stored.relay_seeded = true;
+        if stored.relay_url.trim().is_empty() {
+            if let Some((url, secret)) = rdesk_core::baked_relay() {
+                stored.relay_url = url.to_string();
+                stored.relay_secret_dpapi = protect(secret)?;
+            }
+        }
     }
     if stored.password_dpapi.is_empty() {
         stored.password_dpapi = protect(&util::generate_password())?;
@@ -214,6 +228,7 @@ fn from_legacy(legacy: LegacyConfig) -> Result<StoredConfig, String> {
         allow_input: legacy.allow_input,
         relay_url: legacy.relay_url,
         relay_secret_dpapi: protect(&legacy.relay_secret)?,
+        relay_seeded: false,
         auto_start: true,
     })
 }

@@ -55,6 +55,35 @@ pub fn input_desktop_name() -> String {
     }
 }
 
+/// Non-Windows targets have no separate input desktop, so the helpers above
+/// collapse to a single default desktop. The input worker is Windows-only, but
+/// `InputState` still references these helpers while it compiles everywhere.
+#[cfg(not(windows))]
+pub type HDESK = *mut std::ffi::c_void;
+
+#[cfg(not(windows))]
+pub fn open_input_desktop() -> Option<(String, HDESK)> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn set_thread_desktop(_handle: HDESK) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn close_desktop(_handle: HDESK) {}
+
+#[cfg(not(windows))]
+pub fn input_desktop_name() -> String {
+    "Default".to_string()
+}
+
+#[cfg(not(windows))]
+pub fn desktop_name(_handle: HDESK) -> String {
+    "Default".to_string()
+}
+
 #[cfg(windows)]
 pub fn desktop_name(handle: HDESK) -> String {
     use std::ffi::c_void;

@@ -9,3 +9,7 @@ relay/target
 .DS_Store
 Thumbs.db
 *.log
+
+# Nix build outputs
+result
+result-*

@@ -26,10 +26,25 @@ pub struct Config {
     pub viewer_preset: String,
     pub relay_url: String,
     pub relay_secret: String,
+    /// Records that the relay settings compiled into this build have already
+    /// been offered to this config. It keeps an intentional "clear the relay"
+    /// from being undone on the next launch.
+    #[serde(default = "relay_unseeded")]
+    pub relay_defaults_applied: bool,
+}
+
+/// Missing configs (and configs from older builds) start unseeded so they can
+/// pick up the relay compiled into the current build.
+fn relay_unseeded() -> bool {
+    false
 }
 
 impl Default for Config {
     fn default() -> Self {
+        let (relay_url, relay_secret) = match rdesk_core::baked_relay() {
+            Some((url, secret)) => (url.to_string(), secret.to_string()),
+            None => (String::new(), String::new()),
+        };
         Self {
             id: util::generate_id(),
             password: util::generate_password(),
@@ -39,8 +54,9 @@ impl Default for Config {
             allow_input: true,
             auto_start: false,
             viewer_preset: "balanced".to_string(),
-            relay_url: String::new(),
-            relay_secret: String::new(),
+            relay_defaults_applied: !relay_url.is_empty(),
+            relay_url,
+            relay_secret,
         }
     }
 }
@@ -94,6 +110,31 @@ impl Config {
     }
 }
 
+/// Offers the relay settings compiled into this build exactly once. A config
+/// that already has a relay URL keeps it; a config whose relay was cleared
+/// later is not overwritten because `relay_defaults_applied` stays set.
+fn seed_baked_relay(config: &mut Config) {
+    seed_relay(config, rdesk_core::baked_relay());
+}
+
+fn seed_relay(config: &mut Config, baked: Option<(&str, &str)>) {
+    if config.relay_defaults_applied {
+        return;
+    }
+    // A relay the user already configured wins and is marked as handled.
+    if !config.relay_url.trim().is_empty() {
+        config.relay_defaults_applied = true;
+        return;
+    }
+    // Nothing baked in this build: stay unseeded so a baked build can still
+    // fill the fields later.
+    if let Some((url, secret)) = baked {
+        config.relay_url = url.to_string();
+        config.relay_secret = secret.to_string();
+        config.relay_defaults_applied = true;
+    }
+}
+
 pub fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
@@ -115,6 +156,8 @@ pub fn load(app: &AppHandle) -> Result<Config, String> {
         .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
     match serde_json::from_str::<Config>(&raw) {
         Ok(config) => {
+            let mut config = config;
+            seed_baked_relay(&mut config);
             let config = config.validate()?;
             save(app, &config)?;
             Ok(config)
@@ -235,5 +278,92 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    fn blank_relay(config: &mut Config) {
+        config.relay_url.clear();
+        config.relay_secret.clear();
+        config.relay_defaults_applied = false;
+    }
+
+    #[test]
+    fn baked_relay_is_seeded_once() {
+        let baked = Some(("wss://relay.example.com", "0123456789abcdef"));
+
+        let mut config = Config::default();
+        blank_relay(&mut config);
+        seed_relay(&mut config, baked);
+        assert_eq!(config.relay_url, "wss://relay.example.com");
+        assert_eq!(config.relay_secret, "0123456789abcdef");
+        assert!(config.relay_defaults_applied);
+
+        // Clearing the relay afterwards is a deliberate choice and sticks.
+        blank_relay(&mut config);
+        config.relay_defaults_applied = true;
+        seed_relay(&mut config, baked);
+        assert!(config.relay_url.is_empty());
+    }
+
+    #[test]
+    fn existing_relay_is_never_overwritten() {
+        let mut config = Config::default();
+        config.relay_url = "wss://mine.example.com".to_string();
+        config.relay_secret = "my-own-secret-value".to_string();
+        config.relay_defaults_applied = false;
+
+        seed_relay(
+            &mut config,
+            Some(("wss://relay.example.com", "0123456789abcdef")),
+        );
+        assert_eq!(config.relay_url, "wss://mine.example.com");
+        assert_eq!(config.relay_secret, "my-own-secret-value");
+        assert!(config.relay_defaults_applied);
+    }
+
+    #[test]
+    fn default_matches_baked_relay() {
+        let config = Config::default();
+        match rdesk_core::baked_relay() {
+            Some((url, secret)) => {
+                assert_eq!(config.relay_url, url);
+                assert_eq!(config.relay_secret, secret);
+                assert!(config.relay_defaults_applied);
+            }
+            None => {
+                assert!(config.relay_url.is_empty());
+                assert!(config.relay_secret.is_empty());
+                assert!(!config.relay_defaults_applied);
+            }
+        }
+    }
+
+    #[test]
+    fn unbaked_build_leaves_config_seedable() {
+        let mut config = Config::default();
+        blank_relay(&mut config);
+
+        seed_relay(&mut config, None);
+        assert!(!config.relay_defaults_applied);
+        assert!(config.relay_url.is_empty());
+
+        // A later baked build still fills the fields.
+        seed_relay(
+            &mut config,
+            Some(("wss://relay.example.com", "0123456789abcdef")),
+        );
+        assert_eq!(config.relay_url, "wss://relay.example.com");
+        assert!(config.relay_defaults_applied);
+    }
+
+    #[test]
+    fn missing_seed_flag_deserializes_as_unseeded() {
+        // Older configs have no flag; they must still receive the baked relay.
+        let raw = r#"{"id":"123456789","relayUrl":"","relaySecret":""}"#;
+        let config: Config = serde_json::from_str(raw).unwrap();
+        assert!(!config.relay_defaults_applied);
+
+        let mut config = config;
+        seed_relay(&mut config, Some(("wss://relay.example.com", "0123456789abcdef")));
+        assert_eq!(config.relay_url, "wss://relay.example.com");
     }
 }

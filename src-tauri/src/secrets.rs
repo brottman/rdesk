@@ -25,7 +25,8 @@ struct StoredDevice {
     label: String,
     target: String,
     updated_at: u64,
-    /// Base64-encoded Windows DPAPI ciphertext. Never plaintext.
+    /// Base64-encoded DPAPI (Windows) or AES-GCM (other platforms)
+    /// ciphertext. Never plaintext.
     secret: String,
 }
 
@@ -58,7 +59,7 @@ pub struct SavedLogin {
 struct StoredLogin {
     host_id: String,
     updated_at: u64,
-    /// Base64-encoded Windows DPAPI ciphertext holding the account and
+    /// Base64-encoded DPAPI/AES-GCM ciphertext holding the account and
     /// password. Neither value is written in plaintext.
     secret: String,
 }
@@ -158,7 +159,7 @@ fn save_at(
     let label = util::sanitize_label(label, 64);
     let target = util::sanitize_target(target)
         .ok_or_else(|| "The saved device address is not valid.".to_string())?;
-    let secret = protect(password)?;
+    let secret = protect(path, password)?;
     let mut store = load_store(path);
     store.devices.retain(|device| device.host_id != host_id);
     store.devices.push(StoredDevice {
@@ -186,7 +187,7 @@ fn get_at(path: &Path, host_id: &str) -> Result<Option<String>, String> {
     let bytes = BASE64
         .decode(device.secret.as_bytes())
         .map_err(|e| format!("The saved password record is damaged: {e}"))?;
-    unprotect(&bytes).map(Some)
+    unprotect(path, &bytes).map(Some)
 }
 
 fn forget_at(path: &Path, host_id: &str) -> Result<Vec<SavedDevice>, String> {
@@ -218,7 +219,7 @@ fn get_login_at(path: &Path, host_id: &str) -> Result<Option<DeviceLogin>, Strin
     let bytes = BASE64
         .decode(login.secret.as_bytes())
         .map_err(|e| format!("The saved sign-in record is damaged: {e}"))?;
-    let plaintext = unprotect(&bytes)?;
+    let plaintext = unprotect(path, &bytes)?;
     let secret: LoginSecret = serde_json::from_str(&plaintext)
         .map_err(|e| format!("The saved sign-in record is damaged: {e}"))?;
     Ok(Some(DeviceLogin {
@@ -251,7 +252,7 @@ fn save_login_at(
         password: password.to_string(),
     })
     .map_err(|e| format!("Could not encode the saved sign-in: {e}"))?;
-    let secret = protect(&plaintext)?;
+    let secret = protect(path, &plaintext)?;
     let mut store = load_login_store(path);
     store.logins.retain(|login| login.host_id != host_id);
     store.logins.push(StoredLogin {
@@ -335,7 +336,7 @@ fn write_login_store(path: &Path, store: &LoginStore) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn protect(plaintext: &str) -> Result<String, String> {
+fn protect(_path: &Path, plaintext: &str) -> Result<String, String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -372,7 +373,7 @@ fn protect(plaintext: &str) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn unprotect(ciphertext: &[u8]) -> Result<String, String> {
+fn unprotect(_path: &Path, ciphertext: &[u8]) -> Result<String, String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -410,13 +411,93 @@ fn unprotect(ciphertext: &[u8]) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-fn protect(_plaintext: &str) -> Result<String, String> {
-    Err("Saving viewer passwords currently requires Windows DPAPI".to_string())
+fn protect(store: &Path, plaintext: &str) -> Result<String, String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use rand::RngCore;
+
+    let key = load_key(store)?;
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|_| "could not initialize the saved-password cipher".to_string())?;
+    let mut nonce = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce), plaintext.as_bytes())
+        .map_err(|_| "could not encrypt the saved password".to_string())?;
+    let mut sealed = Vec::with_capacity(nonce.len() + ciphertext.len());
+    sealed.extend_from_slice(&nonce);
+    sealed.extend_from_slice(&ciphertext);
+    Ok(BASE64.encode(sealed))
 }
 
 #[cfg(not(windows))]
-fn unprotect(_ciphertext: &[u8]) -> Result<String, String> {
-    Err("Reading saved viewer passwords currently requires Windows DPAPI".to_string())
+fn unprotect(store: &Path, sealed: &[u8]) -> Result<String, String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+
+    if sealed.len() < 12 {
+        return Err("The saved password record is damaged.".to_string());
+    }
+    let key = load_key(store)?;
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|_| "could not initialize the saved-password cipher".to_string())?;
+    let (nonce, ciphertext) = sealed.split_at(12);
+    let plaintext = cipher
+        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .map_err(|_| "The saved password could not be decrypted on this machine.".to_string())?;
+    String::from_utf8(plaintext)
+        .map_err(|_| "The saved password is not valid UTF-8.".to_string())
+}
+
+/// Per-user key for saved passwords on platforms without DPAPI. The key lives
+/// next to the encrypted records with owner-only permissions, so the passwords
+/// are not readable from a copied JSON file alone.
+#[cfg(not(windows))]
+fn load_key(store: &Path) -> Result<[u8; 32], String> {
+    use rand::RngCore;
+
+    let path = store.with_file_name("secrets.key");
+    if let Ok(bytes) = fs::read(&path) {
+        if bytes.len() == 32 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&bytes);
+            return Ok(key);
+        }
+    }
+
+    let mut key = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut key);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(&path) {
+        Ok(mut file) => {
+            use std::io::Write;
+            file.write_all(&key)
+                .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+            Ok(key)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let bytes = fs::read(&path)
+                .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+            if bytes.len() != 32 {
+                return Err(format!("{} is not a valid key file", path.display()));
+            }
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&bytes);
+            Ok(key)
+        }
+        Err(err) => Err(format!("Could not create {}: {err}", path.display())),
+    }
 }
 
 #[cfg(all(test, windows))]

@@ -79,12 +79,21 @@ pub fn set(text: &str) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn get() -> Option<String> {
-    None
+    arboard::Clipboard::new()
+        .ok()
+        .and_then(|mut clipboard| clipboard.get_text().ok())
 }
 
 #[cfg(not(windows))]
-pub fn set(_text: &str) -> Result<(), String> {
-    Err("the clipboard is only implemented on Windows".to_string())
+pub fn set(text: &str) -> Result<(), String> {
+    if text.len() > MAX_TEXT {
+        return Err("clipboard text is too large".to_string());
+    }
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|err| format!("could not open the clipboard: {err}"))?;
+    clipboard
+        .set_text(text)
+        .map_err(|err| format!("could not set the clipboard: {err}"))
 }
 
 #[cfg(all(test, windows))]

@@ -98,7 +98,9 @@ mod windows_impl {
 pub use windows_impl::{enable_dpi_awareness, list_monitors, monitor_by_name};
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+#[cfg(not(target_os = "linux"))]
+use std::sync::Arc;
 
 /// Settings shared with the capture callback. They can change while a session
 /// is live when the viewer picks a different quality preset.
@@ -2609,10 +2611,13 @@ mod stream_impl {
 #[cfg(windows)]
 pub use stream_impl::CaptureSession;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::capture_linux::CaptureSession;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub struct CaptureSession;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl CaptureSession {
     pub fn start(_monitor: &Monitor, _settings: Arc<LiveSettings>) -> Result<Self, String> {
         Err("rDesk screen capture currently supports Windows only".to_string())
@@ -2621,6 +2626,7 @@ impl CaptureSession {
     pub fn start_desktop(
         _monitor: &Monitor,
         _settings: Arc<LiveSettings>,
+        _video_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerMsg>>,
     ) -> Result<Self, String> {
         Err("rDesk screen capture currently supports Windows only".to_string())
     }
@@ -2635,17 +2641,25 @@ impl CaptureSession {
         Arc::new(std::sync::Mutex::new(None))
     }
 
+    pub fn backend_name(&self) -> &'static str {
+        "unsupported"
+    }
+
+    pub fn startup_note(&self) -> Option<&str> {
+        None
+    }
+
     pub fn stop(&mut self) {}
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod other {
     use super::*;
 
     pub fn enable_dpi_awareness() {}
 
     pub fn list_monitors() -> Result<Vec<Monitor>, String> {
-        Err("rDesk screen capture currently supports Windows only".to_string())
+        Err("rDesk screen capture currently supports Windows and Linux only".to_string())
     }
 
     pub fn monitor_by_name(_name: &str) -> Option<Monitor> {
@@ -2653,8 +2667,11 @@ mod other {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use other::{enable_dpi_awareness, list_monitors, monitor_by_name};
+
+#[cfg(target_os = "linux")]
+pub use crate::capture_linux::{enable_dpi_awareness, list_monitors, monitor_by_name};
 
 #[cfg(all(test, windows))]
 mod tests {

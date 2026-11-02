@@ -9,7 +9,34 @@
 /// workspace version.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Relay server URL compiled into this build with `RDESK_RELAY_URL`.
+///
+/// Distribution builds can set this so users never have to paste a relay URL
+/// into Settings. Empty means "no baked relay".
+pub const BAKED_RELAY_URL: &str = match option_env!("RDESK_RELAY_URL") {
+    Some(url) => url,
+    None => "",
+};
+
+/// Shared relay secret compiled into this build with `RDESK_RELAY_SECRET`.
+///
+/// This is a convenience default, not a security boundary: anyone with the
+/// binary can extract it. It only keeps the relay off casual scanners.
+pub const BAKED_RELAY_SECRET: &str = match option_env!("RDESK_RELAY_SECRET") {
+    Some(secret) => secret,
+    None => "",
+};
+
+/// The compiled-in relay settings when the build supplied a complete pair.
+pub fn baked_relay() -> Option<(&'static str, &'static str)> {
+    let url = BAKED_RELAY_URL.trim();
+    let secret = BAKED_RELAY_SECRET.trim();
+    (!url.is_empty() && !secret.is_empty()).then_some((url, secret))
+}
+
 pub mod capture;
+#[cfg(target_os = "linux")]
+pub mod capture_linux;
 pub mod clipboard;
 pub mod crypto;
 pub mod desktop;
@@ -19,6 +46,8 @@ pub mod events;
 pub mod files;
 pub mod host;
 pub mod input;
+#[cfg(target_os = "linux")]
+pub mod input_linux;
 pub mod io;
 pub mod ipc;
 pub mod protocol;

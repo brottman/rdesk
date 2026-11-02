@@ -32,9 +32,16 @@ jpeg-encoder = "0.7"
 fast_image_resize = "6.1"
 if-addrs = "0.13"
 
+[target.'cfg(not(windows))'.dependencies]
+arboard = { version = "3", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", features = ["blocking-api"] }
+evdev = "0.13"
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = [
-  "Win32_Foundation",
+windows = { version = "0.62.2", features = [  "Win32_Foundation",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dxgi",
