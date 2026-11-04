@@ -428,25 +428,27 @@ to write — the file name *is* the manifest. nginx serves the folder read-only 
 directory listing, keeps the names that start with `rdesk-` and a dotted version, and compares
 the highest one with the running build.
 
-Bump every version field and publish in one go:
+Bump every version field with the code change, then publish the version already in the tree:
 
 ```bash
-npm run release patch
+npm run publish
 ```
 
-On Windows that is `scripts/release.ps1`, which updates `src-tauri/tauri.conf.json` (the About card shows it
-at runtime), `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and the app's entry in
-`src-tauri/Cargo.lock`, then builds and publishes through `scripts/publish-update.ps1`. Use
-`minor`, `major`, or an explicit version such as `0.2.0`; add `-- -BumpOnly`, `-- -NoPublish`,
-`-- -NoBuild`, or `-- -DryRun` as needed.
+On Windows that is `scripts/release.ps1 -NoBump`, which builds and publishes the current version
+through `scripts/publish-update.ps1`. `npm run publish` takes no version argument — bump
+`src-tauri/tauri.conf.json` (the About card shows it at runtime), `package.json`,
+`package-lock.json`, `src-tauri/Cargo.toml` and the app's entry in `src-tauri/Cargo.lock`
+yourself. Add `-- -NoPublish` or `-- -DryRun` as needed; `-NoBuild` and `-Bridge` stay
+Windows-only.
 
 On Linux the NSIS installer cannot be built locally, so `scripts/release.mjs` copies the checkout
-to the starship build box over SSH, runs the same `release.ps1 -NoPublish` there, brings the
-installer back, and uploads to superheavy from the local machine. It needs key auth for
-`brian@starship` and `brian@superheavy`; `RELEASE_BUILD_HOST`, `_USER`, `_HOME` and `_DIR`
-override the build box, and `RELEASE_PUBLISH_HOST`, `_USER` and `_ROOT` the update host. The
-build box keeps its own `src-tauri/target` and Rust toolchain, so repeat builds are incremental;
-`npm ci` runs when `package-lock.json` changed. `-NoBuild` and `-Bridge` stay Windows-only.
+to a separate build directory (`projects/<app>-build`) on the starship build box over SSH, runs
+the same `release.ps1 -NoPublish -NoBump` there, brings the installer back, and uploads to
+superheavy from the local machine. The separate directory keeps the starship git checkout clean.
+It needs key auth for `brian@starship` and `brian@superheavy`; `RELEASE_BUILD_HOST`, `_USER`,
+`_HOME` and `_DIR` override the build box, and `RELEASE_PUBLISH_HOST`, `_USER` and `_ROOT` the
+update host. The build box keeps its own `src-tauri/target` and Rust toolchain, so repeat builds
+are incremental; `npm ci` runs when `package-lock.json` changed.
 
 The publisher itself is `scripts/publish-update.ps1`, which:
 

@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 /**
- * Release entry point for both platforms.
+ * Publish entry point for both platforms (`npm run publish`).
  *
- * Windows: hands straight to scripts/release.ps1, which bumps the version,
- * builds the NSIS installer and publishes it to superheavy.
+ * Windows: hands straight to scripts/release.ps1 -NoBump, which builds the
+ * NSIS installer and publishes the current version to superheavy.
  *
  * Linux: the NSIS installer can only be built on Windows, so this copies the
- * checkout to the starship build box over SSH (key auth), runs the same
- * release.ps1 -NoPublish there, brings the installer and the bumped version
- * files back, and uploads to superheavy from here. The upload rules match
+ * checkout to a dedicated build directory on the starship build box over SSH
+ * (key auth), runs the same release.ps1 -NoPublish -NoBump there, brings the
+ * installer back, and uploads to superheavy from here. The separate build
+ * directory keeps the git checkout on starship clean. The upload rules match
  * publish-update.ps1: hash sidecar first, then the installer, each replacing
  * its destination with a rename so a client never sees a partial file.
  *
- * Nothing is published if the build fails, and the local version files are
- * only bumped after the upload succeeds, so a failed upload can be retried
- * without skipping a version.
+ * The version is bumped with the code change (see AGENTS.md), not by this
+ * script. Nothing is published if the build fails.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -39,6 +39,18 @@ const app = detectAppKey();
 
 // Everything below the Windows hand-off is Linux-only.
 if (process.platform === "win32") {
+    if (process.argv.includes("--bump-only") || process.argv.includes("-BumpOnly")) {
+        abort("Version bumps are part of the code change now; -BumpOnly is no longer supported.");
+    }
+    const stray = process.argv.slice(2).find((argument) => !argument.startsWith("-"));
+    if (stray) {
+        abort(
+            [
+                `"${stray}" is not an option: publishing does not bump the version.`,
+                "Bump the version fields with the code change, then run `npm run publish`.",
+            ].join("\n"),
+        );
+    }
     const result = spawnSync(
         "powershell",
         [
@@ -48,6 +60,9 @@ if (process.platform === "win32") {
             "-File",
             releaseScript,
             ...process.argv.slice(2),
+            // Publish the version already in the tree; the agent bumps it with
+            // the code change instead of the release script bumping it again.
+            "-NoBump",
         ],
         { stdio: "inherit" },
     );
@@ -58,8 +73,11 @@ if (process.platform === "win32") {
 const buildHost = process.env.RELEASE_BUILD_HOST || "starship";
 const buildUser = process.env.RELEASE_BUILD_USER || "brian";
 const buildHome = (process.env.RELEASE_BUILD_HOME || "C:/Users/Rottmans").replace(/\\/g, "/");
+// Keep builds out of the git checkout on the build box. This directory is
+// persistent so Cargo's target cache and node_modules stay warm between
+// releases, but syncing it never makes the checkout look modified.
 const buildDir = (
-    process.env.RELEASE_BUILD_DIR || `${buildHome}/projects/${app}`
+    process.env.RELEASE_BUILD_DIR || `${buildHome}/projects/${app}-build`
 ).replace(/\\/g, "/");
 const buildTarget = `${buildUser}@${buildHost}`;
 
@@ -70,13 +88,6 @@ const publishRoot = process.env.RELEASE_PUBLISH_ROOT || "updates";
 const publishTarget = `${publishUser}@${publishHost}`;
 
 const sshOptions = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
-const versionFiles = [
-    "package.json",
-    "package-lock.json",
-    "src-tauri/tauri.conf.json",
-    "src-tauri/Cargo.toml",
-    "src-tauri/Cargo.lock",
-];
 
 function step(message) {
     console.log(`\n==> ${message}`);
@@ -87,7 +98,7 @@ function detail(message) {
 }
 
 function abort(message) {
-    console.error(`\nrelease: ${message}`);
+    console.error(`\npublish: ${message}`);
     process.exit(1);
 }
 
@@ -163,20 +174,6 @@ function posix(value) {
     return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function nextVersion(current, bump) {
-    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(current);
-    const requested = bump.trim().replace(/^v/i, "");
-    if (/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(requested)) return requested;
-    if (!match) return requested;
-    const major = Number(match[1]);
-    const minor = Number(match[2]);
-    const patch = Number(match[3]);
-    if (requested === "patch") return `${major}.${minor}.${patch + 1}`;
-    if (requested === "minor") return `${major}.${minor + 1}.0`;
-    if (requested === "major") return `${major + 1}.0.0`;
-    return requested;
-}
-
 function localVersion() {
     const config = JSON.parse(
         fs.readFileSync(path.join(repoRoot, "src-tauri/tauri.conf.json"), "utf8"),
@@ -185,12 +182,12 @@ function localVersion() {
 }
 
 function parseOptions(argv) {
-    const options = { bump: "patch", dryRun: false, bumpOnly: false, noPublish: false };
-    const positional = [];
+    const options = { dryRun: false, noPublish: false };
     for (const argument of argv) {
         if (argument === "--dry-run" || argument === "-DryRun") options.dryRun = true;
-        else if (argument === "--bump-only" || argument === "-BumpOnly") options.bumpOnly = true;
-        else if (argument === "--no-publish" || argument === "-NoPublish") options.noPublish = true;
+        else if (argument === "--bump-only" || argument === "-BumpOnly") {
+            abort("Version bumps are part of the code change now; -BumpOnly is no longer supported.");
+        } else if (argument === "--no-publish" || argument === "-NoPublish") options.noPublish = true;
         else if (argument === "-NoBuild") {
             abort("-NoBuild is Windows-only; on Linux the installer is always built on the build host.");
         } else if (argument === "-Bridge") {
@@ -198,36 +195,39 @@ function parseOptions(argv) {
         } else if (argument === "--help" || argument === "-h") {
             console.log(
                 [
-                    "Usage: npm run release [patch|minor|major|X.Y.Z] [options]",
+                    "Usage: npm run publish [options]",
                     "",
-                    "  -BumpOnly    update the version fields, skip the build",
+                    "Publishes the version already in the tree. Bump the version with the",
+                    "code change first; publishing never changes it.",
+                    "",
                     "  -NoPublish   build the installer, do not upload it",
                     "  -DryRun      show what would happen",
                     "",
-                    "Windows builds locally; Linux builds on starship over SSH.",
+                    "Windows builds locally; Linux builds in a separate directory on starship over SSH.",
                     "Env: RELEASE_BUILD_HOST/_USER/_HOME/_DIR,",
                     "     RELEASE_PUBLISH_HOST/_USER/_ROOT",
                 ].join("\n"),
             );
             process.exit(0);
-        } else if (argument.startsWith("-")) abort(`Unknown option: ${argument}`);
-        else positional.push(argument);
-    }
-    if (positional.length) options.bump = positional[0];
-    if (!/^(patch|minor|major|v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$/i.test(options.bump)) {
-        abort(`Bump must be patch, minor, major, or an explicit version such as 0.2.0.`);
+        } else if (!argument.startsWith("-")) {
+            abort(
+                [
+                    `"${argument}" is not an option: publishing does not bump the version.`,
+                    "Bump the version fields with the code change, then run `npm run publish`.",
+                ].join("\n"),
+            );
+        } else abort(`Unknown option: ${argument}`);
     }
     return options;
 }
 
 const options = parseOptions(process.argv.slice(2));
 const current = localVersion();
-const target = nextVersion(current, options.bump);
 
 if (options.dryRun) {
-    step(`Would release ${app} ${current} -> ${target}`);
+    step(`Would publish ${app} ${current} (no version bump)`);
     detail(`build on ${buildTarget} at ${buildDir}`);
-    detail(`publish ${options.noPublish || options.bumpOnly ? "(skipped)" : `to ${publishTarget}:${publishRoot}/${app}`}`);
+    detail(`publish ${options.noPublish ? "(skipped)" : `to ${publishTarget}:${publishRoot}/${app}`}`);
     process.exit(0);
 }
 
@@ -249,8 +249,8 @@ let tempDir = null;
 
 try {
     step(`Copying ${repoRoot} to ${buildDir}`);
-    const archive = path.join(os.tmpdir(), `rterminal-release-${randomUUID()}.tgz`);
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "rterminal-release-"));
+    const archive = path.join(os.tmpdir(), `${app}-release-${randomUUID()}.tgz`);
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `${app}-release-`));
     const tar = run(
         "tar",
         [
@@ -325,13 +325,9 @@ try {
     }
 
     // The build box only builds: uploading happens from this machine, which is
-    // the side that is guaranteed to have a key for the update host.
-    const remoteFlag = options.bumpOnly ? "-BumpOnly" : "-NoPublish";
-    step(
-        options.bumpOnly
-            ? `Bumping version fields to ${target} on ${buildHost}`
-            : `Building ${app} ${target} on ${buildHost}`,
-    );
+    // the side that is guaranteed to have a key for the update host. The build
+    // directory keeps the version already in the tree, so release never bumps.
+    step(`Building ${app} ${current} on ${buildHost}`);
     const build = await stream(
         buildTarget,
         powershellCommand(
@@ -341,7 +337,7 @@ try {
                 `$env:RUSTUP_HOME = '${buildHome}/.rustup'`,
                 `$env:CARGO_HOME = '${buildHome}/.cargo'`,
                 `$env:PATH = '${buildHome}/.cargo/bin;' + $env:PATH`,
-                `& '${buildDir}/scripts/release.ps1' -Bump '${options.bump}'${remoteFlag ? ` ${remoteFlag}` : ""}`,
+                `& '${buildDir}/scripts/release.ps1' -NoPublish -NoBump`,
                 "exit 0",
             ].join("\n"),
         ),
@@ -364,54 +360,42 @@ try {
     } catch {
         abort(`Could not read the build result:\n${cleanOutput(info)}`);
     }
-    if (remote.version !== target) {
-        abort(`The build host reports version ${remote.version}, expected ${target}.`);
+    if (remote.version !== current) {
+        abort(`The build host reports version ${remote.version}, expected ${current}.`);
     }
 
-    if (!options.bumpOnly) {
-        const find = powershell(
-            buildTarget,
-            [
-                `$installer = Get-ChildItem -LiteralPath '${buildDir}/src-tauri/target/release/bundle/nsis' -Filter ('*_${target}_*-setup.exe') | Sort-Object LastWriteTime -Descending | Select-Object -First 1`,
-                "if (-not $installer) { throw 'No installer for this version.' }",
-                "$installer.FullName -replace '\\\\', '/'",
-            ].join("\n"),
-        );
-        const remoteInstaller = find.stdout.trim().split(/\r?\n/).pop();
-        if (find.status !== 0 || !remoteInstaller) {
-            abort(`Could not find the installer on ${buildHost}:\n${cleanOutput(find)}`);
-        }
-        remote.installer = remoteInstaller;
-
-        step(`Copying ${path.basename(remote.installer)} back`);
-        const download = scp([`${buildTarget}:${remote.installer}`, tempDir], {
-            stdio: ["ignore", "inherit", "inherit"],
-        });
-        if (download.status !== 0) abort("Could not copy the installer back.");
-
-        installerName = `${app}-${remote.version}.exe`;
-        localExe = path.join(tempDir, installerName);
-        fs.renameSync(path.join(tempDir, path.basename(remote.installer)), localExe);
-        detail(`${installerName} (${(fs.statSync(localExe).size / 1024 / 1024).toFixed(1)} MB)`);
+    const find = powershell(
+        buildTarget,
+        [
+            `$installer = Get-ChildItem -LiteralPath '${buildDir}/src-tauri/target/release/bundle/nsis' -Filter ('*_${current}_*-setup.exe') | Sort-Object LastWriteTime -Descending | Select-Object -First 1`,
+            "if (-not $installer) { throw 'No installer for this version.' }",
+            "$installer.FullName -replace '\\\\', '/'",
+        ].join("\n"),
+    );
+    const remoteInstaller = find.stdout.trim().split(/\r?\n/).pop();
+    if (find.status !== 0 || !remoteInstaller) {
+        abort(`Could not find the installer on ${buildHost}:\n${cleanOutput(find)}`);
     }
+    remote.installer = remoteInstaller;
 
-    if (options.bumpOnly || options.noPublish) {
-        // Keep the local checkout and bundle folder in step with the build.
-        for (const file of versionFiles) {
-            const result = scp([`${buildTarget}:${buildDir}/${file}`, path.join(repoRoot, file)]);
-            if (result.status !== 0) abort(`Could not copy ${file} back.`);
-        }
-        if (localExe) {
-            const bundle = path.join(repoRoot, "src-tauri/target/release/bundle/nsis");
-            fs.mkdirSync(bundle, { recursive: true });
-            const kept = path.join(bundle, path.basename(remote.installer));
-            fs.copyFileSync(localExe, kept);
-            step(`Built ${app} ${remote.version} (not published)`);
-            detail(kept);
-        } else {
-            step(`Bumped ${app} to ${remote.version} (build skipped)`);
-        }
-        detail("Commit the version files when you are ready.");
+    step(`Copying ${path.basename(remote.installer)} back`);
+    const download = scp([`${buildTarget}:${remote.installer}`, tempDir], {
+        stdio: ["ignore", "inherit", "inherit"],
+    });
+    if (download.status !== 0) abort("Could not copy the installer back.");
+
+    installerName = `${app}-${remote.version}.exe`;
+    localExe = path.join(tempDir, installerName);
+    fs.renameSync(path.join(tempDir, path.basename(remote.installer)), localExe);
+    detail(`${installerName} (${(fs.statSync(localExe).size / 1024 / 1024).toFixed(1)} MB)`);
+
+    if (options.noPublish) {
+        const bundle = path.join(repoRoot, "src-tauri/target/release/bundle/nsis");
+        fs.mkdirSync(bundle, { recursive: true });
+        const kept = path.join(bundle, path.basename(remote.installer));
+        fs.copyFileSync(localExe, kept);
+        step(`Built ${app} ${remote.version} (not published)`);
+        detail(kept);
         process.exit(0);
     }
 
@@ -452,18 +436,10 @@ try {
     );
     if (move.status !== 0) abort(`Could not move the files into place:\n${cleanOutput(move)}`);
 
-    // Only now bump the checkout: a failed upload above left it untouched, so a
-    // retry targets the same version instead of skipping one.
-    for (const file of versionFiles) {
-        const result = scp([`${buildTarget}:${buildDir}/${file}`, path.join(repoRoot, file)]);
-        if (result.status !== 0) abort(`Could not copy ${file} back.`);
-    }
-
     step(`Published ${app} ${remote.version}`);
     detail(`Installer: http://${publishHost}:8099/${app}/${installerName}`);
     detail(`Checksum:  http://${publishHost}:8099/${app}/${installerName}.sha256`);
     detail("Running copies offer it on their next launch (Settings > About > Check for updates tests it now).");
-    detail("Commit the version files when you are ready.");
 } finally {
     if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
 }

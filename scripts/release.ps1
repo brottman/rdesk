@@ -1,9 +1,13 @@
 <#
 .SYNOPSIS
-Bumps the app version, builds the bundle, and publishes the update.
+Bumps the app version when asked, builds the bundle, and publishes the update.
 
 .DESCRIPTION
-Bumps every version field a Tauri v2 checkout keeps in sync:
+With -NoBump, builds and publishes the version already in the tree. This is
+what `npm run publish` uses, because the agent bumps the version with each code
+change instead of the release script bumping it again.
+
+Without -NoBump, bumps every version field a Tauri v2 checkout keeps in sync:
 
   src-tauri/tauri.conf.json
   package.json
@@ -18,15 +22,18 @@ checkouts use that publisher, so this script works in any of them.
 .PARAMETER Bump
 patch, minor, major, or an explicit version such as 0.2.0. Defaults to patch.
 
+.PARAMETER NoBump
+Publish the version already in the tree. Do not change any version field.
+
 .PARAMETER RepoRoot
 Checkout to release. Defaults to the parent of this script, so the script can
 be copied into each project's scripts folder.
 
 .PARAMETER NoBuild
-Bump, then publish the installer already in the bundle folder.
+Publish the installer already in the bundle folder.
 
 .PARAMETER NoPublish
-Bump and build, but do not upload anything.
+Build, but do not upload anything.
 
 .PARAMETER BumpOnly
 Only update the version files. Do not build or publish.
@@ -44,21 +51,20 @@ Passed through to publish-update.ps1.
 Passed through to publish-update.ps1 for apps that support the update bridge.
 
 .EXAMPLE
-npm run release patch
+npm run publish
 
 .EXAMPLE
-npm run release minor
+powershell -File scripts/release.ps1 -Bump minor
 
 .EXAMPLE
-npm run release 0.2.0 -- -BumpOnly
-
-.EXAMPLE
-npm run release patch -- -DryRun
+powershell -File scripts/release.ps1 -NoBump -DryRun
 #>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
     [string]$Bump = 'patch',
+
+    [switch]$NoBump,
 
     [string]$RepoRoot,
 
@@ -246,9 +252,17 @@ if ($distinct.Count -gt 1) {
     throw "Version fields disagree ($details). Fix them before releasing."
 }
 $currentVersion = $distinct[0]
-$newVersion = Get-NextVersion -Current $currentVersion -Bump $Bump
+if ($NoBump -and $BumpOnly) {
+    throw '-BumpOnly cannot be used with -NoBump.'
+}
+$newVersion = if ($NoBump) {
+    $currentVersion
+}
+else {
+    Get-NextVersion -Current $currentVersion -Bump $Bump
+}
 
-if ($currentVersion -eq $newVersion) {
+if (-not $NoBump -and $currentVersion -eq $newVersion) {
     throw "The version is already $newVersion."
 }
 
@@ -260,7 +274,12 @@ else {
     $crateName
 }
 
-Write-Step "Releasing $appName $currentVersion -> $newVersion"
+if ($NoBump) {
+    Write-Step "Publishing $appName $currentVersion (version unchanged)"
+}
+else {
+    Write-Step "Releasing $appName $currentVersion -> $newVersion"
+}
 
 $updates = @()
 if ($tauriVersion) {
@@ -277,14 +296,16 @@ $updates += $cargoUpdates
 if ($cargoLockPattern) {
     $updates += [pscustomobject]@{ Path = $cargoLockPath; Pattern = $cargoLockPattern; Label = 'src-tauri/Cargo.lock' }
 }
-if ($updates.Count -eq 0) {
+if (-not $NoBump -and $updates.Count -eq 0) {
     throw 'No version fields were found to update.'
 }
 
 if ($DryRun) {
-    foreach ($update in $updates) {
-        if (Test-Path -LiteralPath $update.Path -PathType Leaf) {
-            Write-Detail "would set $($update.Label)"
+    if (-not $NoBump) {
+        foreach ($update in $updates) {
+            if (Test-Path -LiteralPath $update.Path -PathType Leaf) {
+                Write-Detail "would set $($update.Label)"
+            }
         }
     }
     if ($BumpOnly) {
@@ -302,34 +323,36 @@ if ($DryRun) {
     return
 }
 
-# Validate every pattern before writing, so a missing lockfile field cannot
-# leave half of the version bump behind.
-foreach ($update in $updates) {
-    if (-not (Test-Path -LiteralPath $update.Path -PathType Leaf)) {
-        continue
+if (-not $NoBump) {
+    # Validate every pattern before writing, so a missing lockfile field cannot
+    # leave half of the version bump behind.
+    foreach ($update in $updates) {
+        if (-not (Test-Path -LiteralPath $update.Path -PathType Leaf)) {
+            continue
+        }
+        $text = [System.IO.File]::ReadAllText($update.Path)
+        if (-not [regex]::IsMatch($text, $update.Pattern)) {
+            throw "Could not find the version field for $($update.Label)."
+        }
     }
-    $text = [System.IO.File]::ReadAllText($update.Path)
-    if (-not [regex]::IsMatch($text, $update.Pattern)) {
-        throw "Could not find the version field for $($update.Label)."
-    }
-}
 
-$changed = @()
-foreach ($update in $updates) {
-    if (Set-FileVersion -Path $update.Path -Pattern $update.Pattern -Version $newVersion) {
-        $changed += $update.Label
+    $changed = @()
+    foreach ($update in $updates) {
+        if (Set-FileVersion -Path $update.Path -Pattern $update.Pattern -Version $newVersion) {
+            $changed += $update.Label
+        }
     }
-}
-if ($changed.Count -eq 0) {
-    throw "No version files were updated. Nothing was built or published."
-}
-foreach ($label in $changed) {
-    Write-Detail "updated $label"
-}
+    if ($changed.Count -eq 0) {
+        throw "No version files were updated. Nothing was built or published."
+    }
+    foreach ($label in $changed) {
+        Write-Detail "updated $label"
+    }
 
-if ($BumpOnly) {
-    Write-Step "Bumped $appName to $newVersion (build and publish skipped)"
-    return
+    if ($BumpOnly) {
+        Write-Step "Bumped $appName to $newVersion (build and publish skipped)"
+        return
+    }
 }
 
 Push-Location -LiteralPath $RepoRoot
