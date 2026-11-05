@@ -82,10 +82,16 @@ pub enum ClientMsg {
         stamp: u64,
     },
     /// Asks the host to switch the shared display to a mode that fits the
-    /// viewer's available area. Width and height are physical pixels.
+    /// viewer's available area. Older viewers send physical pixels. Newer
+    /// viewers set `logical` and send CSS pixels, letting the host scale by its
+    /// own display scaling so mixed-DPI sessions keep the remote UI readable.
+    /// Older hosts ignore `logical` and treat the smaller logical area as the
+    /// requested physical size, which is the preferred fallback.
     FitDisplay {
         width: u32,
         height: u32,
+        #[serde(default)]
+        logical: bool,
     },
     /// Types into the remote desktop, for example to fill a sign-in form. The
     /// text is only sent after an explicit viewer action and is never logged.
@@ -577,6 +583,21 @@ mod tests {
         assert!(matches!(typed, ClientMsg::TypeText { text } if text == "hi"));
         let sas: ClientMsg = serde_json::from_str(r#"{"t":"send_sas"}"#).unwrap();
         assert!(matches!(sas, ClientMsg::SendSas));
+    }
+
+    #[test]
+    fn fit_display_distinguishes_logical_from_physical_areas() {
+        let old: ClientMsg =
+            serde_json::from_str(r#"{"t":"fit_display","width":2400,"height":1500}"#).unwrap();
+        assert!(
+            matches!(old, ClientMsg::FitDisplay { width: 2400, height: 1500, logical } if !logical)
+        );
+
+        let new: ClientMsg = serde_json::from_str(
+            r#"{"t":"fit_display","width":1600,"height":1000,"logical":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(new, ClientMsg::FitDisplay { logical, .. } if logical));
     }
 
     #[test]

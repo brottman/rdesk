@@ -720,8 +720,17 @@ pub async fn session(
             input = input_rx.recv() => {
                 last_client_seen = TokioInstant::now();
                 match input {
-                    Some(ViewerInput::Message(ClientMsg::FitDisplay { width, height })) => {
-                        pending_fit = Some(display::DisplaySize { width, height });
+                    Some(ViewerInput::Message(ClientMsg::FitDisplay {
+                        width,
+                        height,
+                        logical,
+                    })) => {
+                        pending_fit = Some(display::desired_for_viewer(
+                            width,
+                            height,
+                            logical,
+                            cfg.monitor.scale,
+                        ));
                     }
                     Some(ViewerInput::Message(ClientMsg::SendSas)) => {
                         if cfg.allow_input.load(Ordering::Relaxed) {

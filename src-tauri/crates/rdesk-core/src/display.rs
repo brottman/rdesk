@@ -55,6 +55,40 @@ fn display_score(mode: DisplaySize, desired: DisplaySize) -> f64 {
     fill_ratio(mode, desired) - SCALE_PENALTY * fit_scale(mode, desired).ln().abs()
 }
 
+/// Converts the viewer's reported area into a desired mode. New viewers send
+/// their logical (CSS) size and set `logical`; the host then scales by its own
+/// display scaling so the remote UI keeps the same apparent size. Older
+/// viewers send physical pixels and keep the original behavior.
+pub fn desired_for_viewer(
+    width: u32,
+    height: u32,
+    logical: bool,
+    host_scale: f32,
+) -> DisplaySize {
+    if !logical {
+        return DisplaySize {
+            width: width.max(1),
+            height: height.max(1),
+        };
+    }
+    let host_scale = usable_scale(host_scale);
+    let convert = |value: u32| ((value as f64 * host_scale).round() as u32).max(1);
+    DisplaySize {
+        width: convert(width),
+        height: convert(height),
+    }
+}
+
+/// Keeps a bad or missing scale from producing absurd display modes, while
+/// still allowing the common Windows scaling steps (100% through 400%).
+fn usable_scale(scale: f32) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        f64::from(scale.clamp(0.5, 4.0))
+    } else {
+        1.0
+    }
+}
+
 /// Picks the mode that fills `desired` best. `current` is kept unless another
 /// mode scores clearly better.
 fn best_mode(
@@ -440,5 +474,45 @@ mod tests {
         assert!((fill_ratio(size(1280, 720), desired) - 1.0).abs() < 1e-9);
         assert!((fill_ratio(size(1920, 1080), desired) - 1.0).abs() < 1e-9);
         assert!(fill_ratio(size(1024, 768), desired) < 0.8);
+    }
+
+    #[test]
+    fn logical_viewer_area_follows_the_host_scale() {
+        // A 150% viewer on a 100% host sends its CSS size unchanged.
+        assert_eq!(
+            desired_for_viewer(1640, 1000, true, 1.0),
+            size(1640, 1000)
+        );
+        // Equal scaling on a 150% host needs the physical mode.
+        assert_eq!(
+            desired_for_viewer(1640, 1000, true, 1.5),
+            size(2460, 1500)
+        );
+        // Older viewers already send physical pixels; never scale them again.
+        assert_eq!(
+            desired_for_viewer(2460, 1500, false, 1.5),
+            size(2460, 1500)
+        );
+    }
+
+    #[test]
+    fn invalid_host_scales_fall_back_to_one() {
+        assert_eq!(
+            desired_for_viewer(1920, 1080, true, 0.0),
+            size(1920, 1080)
+        );
+        assert_eq!(
+            desired_for_viewer(1920, 1080, true, f32::NAN),
+            size(1920, 1080)
+        );
+        assert_eq!(desired_for_viewer(0, 0, true, 1.0), size(1, 1));
+    }
+
+    #[test]
+    fn mixed_dpi_viewer_does_not_oversize_the_host_display() {
+        // The reported case: a 150% viewer attached to a 100% host used to ask
+        // for 2460x1500 and get 2560x1440, shrinking the remote UI.
+        let desired = desired_for_viewer(1640, 1000, true, 1.0);
+        assert_eq!(best_mode(&modes(), desired, None), Some(size(1600, 900)));
     }
 }

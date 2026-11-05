@@ -70,6 +70,7 @@ pub fn list_monitors() -> Result<Vec<Monitor>, String> {
         width: 1920,
         height: 1080,
         primary: true,
+        scale: 1.0,
     }])
 }
 
@@ -135,6 +136,7 @@ fn parse_kscreen(bytes: &[u8]) -> Result<Vec<Monitor>, String> {
             width: output.size.width,
             height: output.size.height,
             primary: output.priority == 1,
+            scale: 1.0,
         })
         .collect();
     monitors.sort_by_key(|monitor| (monitor.y, monitor.x));
@@ -161,6 +163,7 @@ fn parse_xrandr(text: &str) -> Result<Vec<Monitor>, String> {
             width,
             height,
             primary,
+            scale: 1.0,
         });
     }
     monitors.sort_by_key(|monitor| (monitor.y, monitor.x));

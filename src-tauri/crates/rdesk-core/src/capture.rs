@@ -12,6 +12,10 @@ pub struct Monitor {
     pub width: u32,
     pub height: u32,
     pub primary: bool,
+    /// Windows display scaling for this monitor (`1.0` at 100%). Display
+    /// fitting uses it to keep the remote desktop's logical size equal to the
+    /// viewer's window instead of matching the viewer's physical pixels.
+    pub scale: f32,
 }
 
 #[cfg(windows)]
@@ -24,7 +28,8 @@ mod windows_impl {
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
     };
     use windows_sys::Win32::UI::HiDpi::{
-        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        MDT_EFFECTIVE_DPI,
     };
 
     const MONITORINFOF_PRIMARY: u32 = 1;
@@ -54,6 +59,15 @@ mod windows_impl {
             );
             let rect = info.monitorInfo.rcMonitor;
             let index = monitors.len();
+            let mut dpi_x = 96u32;
+            let mut dpi_y = 96u32;
+            let dpi_ok =
+                unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) } == 0;
+            let scale = if dpi_ok && dpi_x >= 48 {
+                dpi_x as f32 / 96.0
+            } else {
+                1.0
+            };
             monitors.push(Monitor {
                 index,
                 name,
@@ -62,6 +76,7 @@ mod windows_impl {
                 width: (rect.right - rect.left).max(1) as u32,
                 height: (rect.bottom - rect.top).max(1) as u32,
                 primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                scale,
             });
         }
         1
