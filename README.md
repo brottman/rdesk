@@ -15,7 +15,7 @@ AES-256-GCM encrypted channel, and injects mouse and keyboard input with Win32
 
 This is a **working MVP**, not a drop-in RustDesk replacement. Internet sessions work
 through the optional self-hosted relay (`relay/`), but there is no hosted service, NAT
-traversal/hole punching, file transfer, audio, or clipboard sync.
+traversal/hole punching, or audio/chat.
 
 The Tauri viewer runs on Windows and Linux. The host is supported on Windows and on
 KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only for now.
@@ -46,7 +46,9 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
   never waits for a frame; the Linux capture includes the pointer in the frame.
 - **Automatic display fitting** — the viewer tells the host how much room the remote screen
   has, and the host switches the shared display to the closest supported resolution for the
-  viewer's window (and back to the previous mode when the session ends).
+  viewer's window (and back to the previous mode when the session ends). The size is reported
+  in logical pixels and newer hosts also apply their own display scaling, so a high-DPI
+  viewer does not shrink the remote UI.
 - **Mouse and keyboard control** through Win32 `SendInput`.
 - **Remote Windows sign-in** — the service host follows the lock and sign-in screens, swipes
   up the lock-screen curtain when needed, and the viewer can type a saved account and
@@ -86,7 +88,7 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
 | NAT traversal / hole punching / P2P | Not implemented; a self-hosted relay covers the internet case |
 | Hosted relay / accounts | Not implemented; you run your own relay with a shared secret |
 | H.264/VP9/AV1 or hardware video encoding | Hardware H.264 via Media Foundation (NVENC/AMF/Quick Sync) with WebCodecs decode on Windows; JPEG crops remain the fallback. The Linux host uses full-frame JPEG only. VP9/AV1 are not implemented |
-| File transfer, clipboard sync, audio, chat | Not implemented |
+| Audio, chat | Not implemented |
 | Terminal, port forwarding, camera view | Navigation placeholders only |
 | UAC secure desktop and SendSAS validation | SendSAS is implemented and policy-gated; end-to-end UAC/SAS validation is still pending. The console agent covers pre-login and lock-screen sessions |
 | Mobile / macOS host | Not implemented; Windows and KDE Plasma 6 on Linux are the supported hosts |

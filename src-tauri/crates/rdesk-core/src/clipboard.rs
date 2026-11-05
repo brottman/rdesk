@@ -79,9 +79,18 @@ pub fn set(text: &str) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn get() -> Option<String> {
-    arboard::Clipboard::new()
-        .ok()
-        .and_then(|mut clipboard| clipboard.get_text().ok())
+    #[cfg(target_os = "linux")]
+    {
+        return with_linux_clipboard(|clipboard| Ok(clipboard.get_text().ok()))
+            .ok()
+            .flatten();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        arboard::Clipboard::new()
+            .ok()
+            .and_then(|mut clipboard| clipboard.get_text().ok())
+    }
 }
 
 #[cfg(not(windows))]
@@ -89,11 +98,42 @@ pub fn set(text: &str) -> Result<(), String> {
     if text.len() > MAX_TEXT {
         return Err("clipboard text is too large".to_string());
     }
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|err| format!("could not open the clipboard: {err}"))?;
-    clipboard
-        .set_text(text)
-        .map_err(|err| format!("could not set the clipboard: {err}"))
+    #[cfg(target_os = "linux")]
+    {
+        return with_linux_clipboard(|clipboard| {
+            clipboard
+                .set_text(text.to_string())
+                .map_err(|err| err.to_string())
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut clipboard = arboard::Clipboard::new()
+            .map_err(|err| format!("could not open the clipboard: {err}"))?;
+        clipboard
+            .set_text(text)
+            .map_err(|err| format!("could not set the clipboard: {err}"))
+    }
+}
+
+#[cfg(target_os = "linux")]
+static LINUX_CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> =
+    std::sync::Mutex::new(None);
+
+/// Runs one clipboard operation on a long-lived handle. Wayland and X11 make
+/// the setting process responsible for serving the data, so dropping the
+/// handle immediately after `set_text` can make the copied text disappear.
+#[cfg(target_os = "linux")]
+fn with_linux_clipboard<R>(
+    action: impl FnOnce(&mut arboard::Clipboard) -> Result<R, String>,
+) -> Result<R, String> {
+    let mut guard = LINUX_CLIPBOARD
+        .lock()
+        .map_err(|_| "The system clipboard is unavailable".to_string())?;
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|err| err.to_string())?);
+    }
+    action(guard.as_mut().expect("clipboard initialized"))
 }
 
 #[cfg(all(test, windows))]

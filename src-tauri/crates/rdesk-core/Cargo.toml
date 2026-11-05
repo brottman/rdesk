@@ -33,7 +33,7 @@ fast_image_resize = "6.1"
 if-addrs = "0.13"
 
 [target.'cfg(not(windows))'.dependencies]
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", features = ["blocking-api"] }

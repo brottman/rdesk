@@ -19,7 +19,7 @@ backend, which is deliberately small compared with the Windows service/agent des
 | Capture | `org.kde.KWin.ScreenShot2.CaptureScreen` (or `CaptureActiveScreen`) writes a raw image into a `memfd`; rDesk scales it to the preset width and JPEG-encodes it |
 | Display enumeration | `kscreen-doctor -j`, then `xrandr --query`, then a 1920×1080 fallback |
 | Input | `/dev/uinput` virtual mouse and keyboard created by `evdev` |
-| Clipboard | `arboard` (X11/XWayland clipboard) |
+| Clipboard | `arboard`, using the Wayland data-control protocol with an X11/XWayland fallback |
 | Saved passwords | AES-256-GCM with a per-user `secrets.key` (mode 0600) in the app config directory |
 | Display resizing | Not supported; the viewer scales the frame |
 | H.264 | Not supported; the host always sends full-frame JPEG |
