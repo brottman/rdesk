@@ -16,7 +16,7 @@
 }:
 
 let
-  version = "0.3.8";
+  version = "0.3.16";
 
   # The frontend is built once and embedded by Tauri's build script. Excluding
   # build outputs and VCS metadata keeps the store path small and deterministic.
@@ -40,7 +40,7 @@ let
   frontend = buildNpmPackage {
     pname = "rdesk-frontend";
     inherit version src;
-    npmDepsHash = "sha256-sxWca9TuyBJcMIJjCD9gjIMRE9477WCc9Si1T+cnfgA=";
+    npmDepsHash = "sha256-Cp/VVL9gcxt9blJEGZuXZPyWQ9Sj8F1wsQV3nVVAB3c=";
     npmBuildScript = "build";
     installPhase = ''
       runHook preInstall
