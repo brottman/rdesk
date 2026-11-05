@@ -32,6 +32,10 @@ pub fn run() {
             app.manage(state);
             let service = service_client::ServiceClient::start(app.handle().clone());
             app.manage(service);
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                apply_opaque_title_bar(&window);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -77,4 +81,42 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running rdesk");
+}
+
+/// Keeps the native caption solid instead of letting Windows 11 draw its
+/// automatic Mica/backdrop material behind it. The client area is already
+/// painted by the webview; this only touches the non-client title bar.
+#[cfg(windows)]
+fn apply_opaque_title_bar(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR,
+    };
+
+    // `DWMSBT_NONE`: no system backdrop behind the title bar.
+    const DWMSBT_NONE: u32 = 1;
+    // DWM colors are COLORREF: 0x00BBGGRR.
+    const CAPTION: u32 = 0x001e_1918; // #18191e
+    const TEXT: u32 = 0x00f8_f3f1; // #f1f3f8
+    const BORDER: u32 = 0x0038_2f2d; // #2d2f38
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let attributes = [
+        (DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE),
+        (DWMWA_CAPTION_COLOR, CAPTION),
+        (DWMWA_TEXT_COLOR, TEXT),
+        (DWMWA_BORDER_COLOR, BORDER),
+    ];
+    for (attribute, value) in attributes {
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                attribute as u32,
+                &value as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
 }

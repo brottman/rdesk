@@ -849,19 +849,60 @@ pub fn touch_address_entry(
 /// Reads the local system clipboard as plain text.
 #[tauri::command]
 pub fn read_clipboard() -> Result<Option<String>, String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
-    match clipboard.get_text() {
-        Ok(text) => Ok(Some(text)),
-        Err(arboard::Error::ContentNotAvailable) => Ok(None),
-        Err(err) => Err(err.to_string()),
+    #[cfg(target_os = "linux")]
+    {
+        // Keep one clipboard handle alive: under Wayland the object owns the
+        // selection and must stay around to serve paste requests.
+        return with_linux_clipboard(|clipboard| match clipboard.get_text() {
+            Ok(text) => Ok(Some(text)),
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
+        match clipboard.get_text() {
+            Ok(text) => Ok(Some(text)),
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
     }
 }
 
 /// Replaces the local system clipboard with plain text.
 #[tauri::command]
 pub fn write_clipboard(text: String) -> Result<(), String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
-    clipboard.set_text(text).map_err(|err| err.to_string())
+    #[cfg(target_os = "linux")]
+    {
+        return with_linux_clipboard(|clipboard| {
+            clipboard.set_text(text).map_err(|err| err.to_string())
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
+        clipboard.set_text(text).map_err(|err| err.to_string())
+    }
+}
+
+#[cfg(target_os = "linux")]
+static LINUX_CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
+/// Runs one clipboard operation on a long-lived handle. Wayland and X11 make
+/// the setting process responsible for serving the data, so dropping the
+/// handle immediately after `set_text` can make the copied text disappear.
+#[cfg(target_os = "linux")]
+fn with_linux_clipboard<R>(
+    action: impl FnOnce(&mut arboard::Clipboard) -> Result<R, String>,
+) -> Result<R, String> {
+    let mut guard = LINUX_CLIPBOARD
+        .lock()
+        .map_err(|_| "The system clipboard is unavailable".to_string())?;
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|err| err.to_string())?);
+    }
+    action(guard.as_mut().expect("clipboard initialized"))
 }
 
 /// Native Save As dialog for a downloaded remote file.

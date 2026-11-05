@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
+  ChevronUp,
   Download,
   Eye,
   EyeOff,
   FileText,
   Folder,
   FolderPlus,
+  Fullscreen,
   HardDrive,
   KeyRound,
   Keyboard,
   Loader2,
+  Maximize2,
+  Minimize2,
   RefreshCw,
+  Settings2,
   ShieldCheck,
+  Shrink,
   Star,
   Trash2,
   Upload,
@@ -174,6 +180,7 @@ export function ViewerPage({
   const [frameReady, setFrameReady] = useState(false);
   const [ended, setEnded] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [maximized, setMaximized] = useState(false);
   const [fitSupported, setFitSupported] = useState(false);
   const [quality, setQuality] = useState<QualityChoice>("auto");
   const [autoPreset, setAutoPreset] = useState<PresetId>(presetId(session.preset));
@@ -188,6 +195,7 @@ export function ViewerPage({
   const [hasSavedCredentials, setHasSavedCredentials] = useState(false);
   const [videoCodec, setVideoCodec] = useState("");
   const [filesOpen, setFilesOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [filesPath, setFilesPath] = useState("");
   const [filesHome, setFilesHome] = useState("");
   const [filesDrives, setFilesDrives] = useState<string[]>([]);
@@ -200,6 +208,7 @@ export function ViewerPage({
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const aliveRef = useRef(true);
@@ -266,7 +275,7 @@ export function ViewerPage({
   const fitSupportedRef = useRef(fitSupported);
   fitSupportedRef.current = fitSupported;
   const fitTimerRef = useRef<number | null>(null);
-  const lastFitRef = useRef<{ width: number; height: number; ratio: number } | null>(null);
+  const lastFitRef = useRef<{ width: number; height: number } | null>(null);
 
   const sendJson = useCallback((payload: unknown) => {
     const ws = wsRef.current;
@@ -443,7 +452,8 @@ export function ViewerPage({
     try {
       const text = await api.readClipboard();
       if (text === null || text.length > 512 * 1024) return;
-      if (text === lastLocalClipboardRef.current) return;
+      // An explicit paste always wins: the clipboard may have been set before
+      // the session started, so it would otherwise look unchanged.
       lastLocalClipboardRef.current = text;
       sendJson({ t: "clipboard", text });
     } catch {
@@ -486,21 +496,22 @@ export function ViewerPage({
     const width = stage.clientWidth;
     const height = stage.clientHeight;
     if (width < 320 || height < 240) return;
-    const ratio = window.devicePixelRatio || 1;
     const last = lastFitRef.current;
     if (
       last &&
-      last.ratio === ratio &&
       Math.abs(last.width - width) < 24 &&
       Math.abs(last.height - height) < 24
     ) {
       return;
     }
-    lastFitRef.current = { width, height, ratio };
+    lastFitRef.current = { width, height };
     sendJson({
       t: "fit_display",
-      width: Math.round(width * ratio),
-      height: Math.round(height * ratio),
+      // Send the logical size; the host scales it by its own display scaling.
+      // An older host treats it as physical and simply picks a smaller mode.
+      width: Math.round(width),
+      height: Math.round(height),
+      logical: true,
     });
   }, [sendJson]);
 
@@ -1285,23 +1296,6 @@ export function ViewerPage({
     return () => window.clearTimeout(timer);
   }, [phase, requestFit, fitSupported]);
 
-  // Moving the window to a display with different scaling changes the physical
-  // size without changing the CSS size, so watch devicePixelRatio as well.
-  useEffect(() => {
-    let query: MediaQueryList | null = null;
-    function onChange() {
-      listen();
-      requestFit();
-    }
-    function listen() {
-      query?.removeEventListener("change", onChange);
-      query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
-      query.addEventListener("change", onChange);
-    }
-    listen();
-    return () => query?.removeEventListener("change", onChange);
-  }, [requestFit]);
-
   useEffect(() => {
     if (!stats.inputEnabled) releaseRemoteInput();
   }, [stats.inputEnabled, releaseRemoteInput]);
@@ -1375,6 +1369,36 @@ export function ViewerPage({
     document.addEventListener("fullscreenchange", onFullscreen);
     return () => document.removeEventListener("fullscreenchange", onFullscreen);
   }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    document.body.classList.toggle("viewer-maximized", maximized);
+    return () => document.body.classList.remove("viewer-maximized");
+  }, [active, maximized]);
+
+  useEffect(() => {
+    if (!active) setMenuOpen(false);
+  }, [active]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     const onUp = (event: MouseEvent) => {
@@ -1467,7 +1491,7 @@ export function ViewerPage({
   function fromViewerControls(target: EventTarget) {
     return (
       target instanceof HTMLElement &&
-      !!target.closest(".viewer-toolbar, .signin-panel")
+      !!target.closest(".signin-panel")
     );
   }
 
@@ -1625,11 +1649,51 @@ export function ViewerPage({
     setLoginStatus(null);
   }
 
+  function handleSignInAction() {
+    if (signInOpen) {
+      closeSignIn();
+      return;
+    }
+    if (hasSavedCredentials && loginPassword) {
+      sendJson({
+        t: "viewer_log",
+        message: `sign-in: one-click attempt (secure ${secureRef.current})`,
+      });
+      autoSignInPendingRef.current = true;
+      sendLogin();
+      window.setTimeout(() => {
+        if (!autoSignInPendingRef.current) return;
+        autoSignInPendingRef.current = false;
+        if (secureRef.current) {
+          setSignInOpen(true);
+          setLoginStatus("Sign-in did not complete. Check the account and password.");
+        }
+      }, 5000);
+      return;
+    }
+    sendJson({
+      t: "viewer_log",
+      message: `sign-in: opening panel (saved ${hasSavedCredentials}, password ${!!loginPassword}, secure ${secureRef.current})`,
+    });
+    setSignInOpen(true);
+    setLoginStatus(null);
+  }
+
   function closeViewer() {
     releaseRemoteInput();
     wsRef.current?.close();
     onClose();
   }
+
+  const toggleFullscreen = useCallback(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => undefined);
+    } else {
+      void root.requestFullscreen().catch(() => undefined);
+    }
+  }, []);
 
   const activePreset: PresetId = quality === "auto" ? autoPreset : quality;
   const qualityMeta = PRESETS[activePreset];
@@ -1668,100 +1732,6 @@ export function ViewerPage({
           onContextMenu={(event) => event.preventDefault()}
         />
 
-        <div
-          className="viewer-toolbar"
-          onMouseDown={(event) => event.stopPropagation()}
-        >
-          {inputAllowed && (
-            <button
-              type="button"
-              className={`viewer-tool ${signInOpen ? "active" : ""}`}
-              onClick={() => {
-                if (signInOpen) {
-                  closeSignIn();
-                  return;
-                }
-                if (hasSavedCredentials && loginPassword) {
-                  sendJson({
-                    t: "viewer_log",
-                    message: `sign-in: one-click attempt (secure ${secureRef.current})`,
-                  });
-                  autoSignInPendingRef.current = true;
-                  sendLogin();
-                  window.setTimeout(() => {
-                    if (!autoSignInPendingRef.current) return;
-                    autoSignInPendingRef.current = false;
-                    if (secureRef.current) {
-                      setSignInOpen(true);
-                      setLoginStatus(
-                        "Sign-in did not complete. Check the account and password.",
-                      );
-                    }
-                  }, 5000);
-                  return;
-                }
-                sendJson({
-                  t: "viewer_log",
-                  message: `sign-in: opening panel (saved ${hasSavedCredentials}, password ${!!loginPassword}, secure ${secureRef.current})`,
-                });
-                setSignInOpen(true);
-                setLoginStatus(null);
-              }}
-              title="Sign in to the remote lock screen with the saved account"
-            >
-              <KeyRound size={14} />
-              Sign in
-            </button>
-          )}
-          {sasSupported && inputAllowed && (
-            <button
-              type="button"
-              className="viewer-tool"
-              onClick={sendSas}
-              title="Send Ctrl+Alt+Del to the remote machine. At the lock screen this shows the sign-in/security options; on the desktop it opens the Ctrl+Alt+Del menu."
-            >
-              Ctrl+Alt+Del
-            </button>
-          )}
-          <button
-            type="button"
-            className={`viewer-tool ${filesOpen ? "active" : ""}`}
-            onClick={() => {
-              if (filesOpen) {
-                setFilesOpen(false);
-              } else {
-                openFiles();
-              }
-            }}
-            title="Browse the remote filesystem and transfer files"
-          >
-            <Folder size={14} />
-            Files
-          </button>
-          <div className="viewer-quality">
-            <label htmlFor="viewer-quality-select">Quality</label>
-            <select
-              id="viewer-quality-select"
-              value={quality}
-              disabled={!!videoCodec}
-              onChange={(event) => chooseQuality(event.target.value as QualityChoice)}
-              title={
-                videoCodec
-                  ? "Hardware H.264 uses the native display size and the session's starting quality"
-                  : quality === "auto"
-                    ? `Adaptive is using ${qualityMeta.label.toLowerCase()} right now`
-                    : qualityMeta.hint
-              }
-            >
-              <option value="auto">Adaptive — {PRESETS[autoPreset].label}</option>
-              {Object.entries(PRESETS).map(([id, item]) => (
-                <option key={id} value={id}>
-                  {item.label} · {item.fps} fps
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
 
         {filesOpen && !ended && (
           <div
@@ -2151,16 +2121,127 @@ export function ViewerPage({
           <span className="dot-sep">·</span>
           <span>{formatRate(stats.kbps)}</span>
         </div>
-        <div>
-          {latency !== null && (
-            <>
-              <span>{latency} ms</span>
-              <span className="dot-sep">·</span>
-            </>
-          )}
-          <span>Session {session.sessionId.slice(0, 8)}</span>
-          <span className="dot-sep">·</span>
-          <span>{session.peerAddr.includes("via relay") ? "Relay" : "Direct"}</span>
+        <div className="viewer-status-right">
+          <div className="viewer-status-meta">
+            {latency !== null && (
+              <>
+                <span>{latency} ms</span>
+                <span className="dot-sep">·</span>
+              </>
+            )}
+            <span>Session {session.sessionId.slice(0, 8)}</span>
+            <span className="dot-sep">·</span>
+            <span>{session.peerAddr.includes("via relay") ? "Relay" : "Direct"}</span>
+          </div>
+          <div className="viewer-menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className={`viewer-menu-button ${menuOpen ? "active" : ""}`}
+              onClick={() => setMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              title="Viewer controls"
+            >
+              <Settings2 size={13} />
+              <span>Controls</span>
+              <ChevronUp size={12} />
+            </button>
+            {menuOpen && (
+              <div className="viewer-menu" role="menu">
+                {inputAllowed && (
+                  <button
+                    type="button"
+                    className="viewer-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleSignInAction();
+                    }}
+                  >
+                    <KeyRound size={14} />
+                    <span>{signInOpen ? "Close sign-in" : "Sign in"}</span>
+                  </button>
+                )}
+                {sasSupported && inputAllowed && (
+                  <button
+                    type="button"
+                    className="viewer-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      sendSas();
+                    }}
+                  >
+                    <Keyboard size={14} />
+                    <span>Ctrl+Alt+Del</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="viewer-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    if (filesOpen) setFilesOpen(false);
+                    else openFiles();
+                  }}
+                >
+                  <Folder size={14} />
+                  <span>{filesOpen ? "Close files" : "Files"}</span>
+                </button>
+                <div className="viewer-menu-sep" />
+                <label className="viewer-menu-row">
+                  <span>Quality</span>
+                  <select
+                    value={quality}
+                    disabled={!!videoCodec}
+                    onChange={(event) =>
+                      chooseQuality(event.target.value as QualityChoice)
+                    }
+                    title={
+                      videoCodec
+                        ? "Hardware H.264 uses the native display size and the session's starting quality"
+                        : quality === "auto"
+                          ? `Adaptive is using ${qualityMeta.label.toLowerCase()} right now`
+                          : qualityMeta.hint
+                    }
+                  >
+                    <option value="auto">Adaptive — {PRESETS[autoPreset].label}</option>
+                    {Object.entries(PRESETS).map(([id, item]) => (
+                      <option key={id} value={id}>
+                        {item.label} · {item.fps} fps
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="viewer-menu-sep" />
+                <button
+                  type="button"
+                  className="viewer-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setMaximized((value) => !value);
+                  }}
+                >
+                  {maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                  <span>{maximized ? "Restore app chrome" : "Maximize remote"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="viewer-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    toggleFullscreen();
+                  }}
+                >
+                  {fullscreen ? <Shrink size={14} /> : <Fullscreen size={14} />}
+                  <span>{fullscreen ? "Exit fullscreen" : "Fullscreen"}</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </footer>
 
