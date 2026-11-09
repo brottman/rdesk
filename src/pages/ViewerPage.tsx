@@ -22,7 +22,6 @@ import {
   Star,
   Trash2,
   Upload,
-  WifiOff,
   X,
 } from "lucide-react";
 import { api, errorText } from "../lib/api";
@@ -34,6 +33,7 @@ import {
   samePath,
   type SavedPlace,
 } from "../lib/places";
+import { Switch } from "../components/Switch";
 import {
   PRESETS,
   formatRate,
@@ -155,11 +155,16 @@ export function ViewerPage({
   onClose,
   active = true,
   reconnecting = false,
+  viewOnly = false,
+  onViewOnlyChange,
 }: {
   session: ConnectInfo;
   onClose: () => void;
   active?: boolean;
   reconnecting?: boolean;
+  /** Local viewer mode that suppresses all mouse and keyboard input. */
+  viewOnly?: boolean;
+  onViewOnlyChange?: (viewOnly: boolean) => void;
 }) {
   const [phase, setPhase] = useState<"connecting" | "live">("connecting");
   const [hostname, setHostname] = useState(session.hostname);
@@ -247,6 +252,7 @@ export function ViewerPage({
   const pressedKeysRef = useRef(new Map<string, { key: string }>());
   const pressedButtonsRef = useRef(new Set<string>());
   const inputAllowedRef = useRef(false);
+  const viewOnlyRef = useRef(viewOnly);
   const autoPresetRef = useRef<PresetId>(presetId(session.preset));
   const qualityRef = useRef<QualityChoice>("auto");
   qualityRef.current = quality;
@@ -267,8 +273,9 @@ export function ViewerPage({
   const canvasLayoutRef = useRef({ stageWidth: 0, stageHeight: 0, width: 0, height: 0 });
 
   const inputAllowed =
-    phase === "live" && !ended && !reconnecting && stats.inputEnabled;
+    phase === "live" && !ended && !reconnecting && stats.inputEnabled && !viewOnly;
   inputAllowedRef.current = inputAllowed;
+  viewOnlyRef.current = viewOnly;
 
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
@@ -429,7 +436,12 @@ export function ViewerPage({
 
   /** Pushes the local clipboard text to the host when it changes. */
   const syncLocalClipboard = useCallback(async () => {
-    if (!clipboardEnabledRef.current || !activeRef.current || clipboardBusyRef.current) {
+    if (
+      !clipboardEnabledRef.current ||
+      !activeRef.current ||
+      viewOnlyRef.current ||
+      clipboardBusyRef.current
+    ) {
       return;
     }
     clipboardBusyRef.current = true;
@@ -448,7 +460,7 @@ export function ViewerPage({
 
   /** Reads the clipboard now and sends it, bypassing the poll's busy guard. */
   const syncLocalClipboardNow = useCallback(async () => {
-    if (!clipboardEnabledRef.current || !activeRef.current) return;
+    if (!clipboardEnabledRef.current || !activeRef.current || viewOnlyRef.current) return;
     try {
       const text = await api.readClipboard();
       if (text === null || text.length > 512 * 1024) return;
@@ -1300,6 +1312,19 @@ export function ViewerPage({
     if (!stats.inputEnabled) releaseRemoteInput();
   }, [stats.inputEnabled, releaseRemoteInput]);
 
+  // Entering view-only mode must not leave a remote key or button held down,
+  // and a pointer message queued for the next animation frame must not slip
+  // through after the switch.
+  useEffect(() => {
+    if (!viewOnly) return;
+    releaseRemoteInput();
+    setFocused(false);
+    if (pointerRafRef.current !== null) {
+      cancelAnimationFrame(pointerRafRef.current);
+      pointerRafRef.current = null;
+    }
+  }, [releaseRemoteInput, viewOnly]);
+
   // "Adaptive" nurses the stream between the fixed presets. It steps down when
   // frames are dropped, decode is slow, or the host cannot sustain the frame
   // rate it was asked for; it steps back up only after a quiet stretch and
@@ -1458,6 +1483,7 @@ export function ViewerPage({
     if (pointerRafRef.current === null) {
       pointerRafRef.current = requestAnimationFrame(() => {
         pointerRafRef.current = null;
+        if (!inputAllowedRef.current) return;
         const latest = lastPointerRef.current;
         if (latest) sendJson({ t: "pointer", ...latest });
       });
@@ -2093,10 +2119,12 @@ export function ViewerPage({
             </div>
           )}
 
-        {phase === "live" && !stats.inputEnabled && !ended && (
+        {phase === "live" && !ended && (viewOnly || !stats.inputEnabled) && (
           <div className="view-only-banner">
-            <WifiOff size={15} />
-            The host has disabled remote input. You are in view-only mode.
+            <EyeOff size={15} />
+            {viewOnly
+              ? "View-only mode — mouse and keyboard input is not sent to the remote."
+              : "The host has disabled remote input. You are in view-only mode."}
           </div>
         )}
       </div>
@@ -2123,6 +2151,14 @@ export function ViewerPage({
         </div>
         <div className="viewer-status-right">
           <div className="viewer-status-meta">
+            {viewOnly && (
+              <>
+                <span className="viewer-viewonly-pill">
+                  <EyeOff size={10} /> View only
+                </span>
+                <span className="dot-sep">·</span>
+              </>
+            )}
             {latency !== null && (
               <>
                 <span>{latency} ms</span>
@@ -2148,6 +2184,18 @@ export function ViewerPage({
             </button>
             {menuOpen && (
               <div className="viewer-menu" role="menu">
+                <div
+                  className="viewer-menu-row"
+                  title="Stop sending mouse and keyboard input to the remote"
+                >
+                  <span>View only</span>
+                  <Switch
+                    checked={viewOnly}
+                    label="View only — do not send mouse or keyboard input"
+                    onChange={(next) => onViewOnlyChange?.(next)}
+                  />
+                </div>
+                <div className="viewer-menu-sep" />
                 {inputAllowed && (
                   <button
                     type="button"

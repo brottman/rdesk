@@ -2761,6 +2761,21 @@ body.viewer-maximized .session-tabs {
   white-space: nowrap;
 }
 
+.viewer-viewonly-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(229, 163, 59, 0.3);
+  background: rgba(229, 163, 59, 0.12);
+  color: #e7bd78;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .viewer-statusbar {
   height: 28px;
   flex: none;
@@ -2785,10 +2800,12 @@ body.viewer-maximized .session-tabs {
   text-overflow: ellipsis;
 }
 
-.viewer-status-right {
+.viewer-statusbar > .viewer-status-right {
   flex: 1;
   min-width: 0;
   justify-content: flex-end;
+  /* Beat `.viewer-statusbar > div`'s `overflow: hidden`; the Controls popup
+     opens upward outside the 28 px bar and must not be clipped. */
   overflow: visible;
   gap: 10px;
 }

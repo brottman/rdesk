@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -3379,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-agent"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "rdesk-core",
  "serde",
@@ -3390,7 +3390,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-core"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -3423,7 +3423,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-probe"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "rdesk-core",
  "serde_json",
@@ -3433,7 +3433,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-service"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "base64 0.22.1",
  "rdesk-core",

@@ -45,6 +45,8 @@ interface SessionTab {
   info: ConnectInfo;
   reconnect?: ReconnectTarget;
   reconnecting?: boolean;
+  /** Viewer-side mode that stops all mouse and keyboard input. */
+  viewOnly?: boolean;
 }
 
 export default function App() {
@@ -136,7 +138,7 @@ export default function App() {
           setSessions((current) =>
             current.map((item) =>
               item.info.viewerId === oldViewerId
-                ? { info: next, reconnect, reconnecting: false }
+                ? { ...item, info: next, reconnect, reconnecting: false }
                 : item,
             ),
           );
@@ -520,6 +522,16 @@ export default function App() {
     [dropSession],
   );
 
+  // View-only is a property of the tab, so it survives React re-renders and a
+  // reconnect after a brief outage.
+  const setSessionViewOnly = useCallback((viewerId: number, viewOnly: boolean) => {
+    setSessions((current) =>
+      current.map((session) =>
+        session.info.viewerId === viewerId ? { ...session, viewOnly } : session,
+      ),
+    );
+  }, []);
+
   // Keep a valid active tab when the current one is closed.
   useEffect(() => {
     if (activeViewerId === null) return;
@@ -774,6 +786,10 @@ export default function App() {
                   session={session.info}
                   active={isActive}
                   reconnecting={session.reconnecting}
+                  viewOnly={session.viewOnly ?? false}
+                  onViewOnlyChange={(viewOnly) =>
+                    setSessionViewOnly(session.info.viewerId, viewOnly)
+                  }
                   onClose={() => closeSession(session.info.viewerId)}
                 />
               </div>

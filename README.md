@@ -55,7 +55,8 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
   password into them, optionally pressing Ctrl+Alt+Del first. The credentials are encrypted
   with Windows DPAPI on the viewer and sent only on the explicit **Sign in** action. The
   panel closes automatically once the host leaves the secure desktop.
-- **Host-controlled view-only mode** — turn remote input off without ending the session.
+- **View-only mode** — a viewer can stop sending mouse and keyboard input from the session
+  controls, and the host can disable remote input for everyone without ending the session.
 - **Hardware H.264** — on machines with an NVENC/AMF/Quick Sync Media Foundation encoder,
   the host streams H.264 at the preset width (1600 px for Speed/Balanced, 1920 for Quality)
   and the viewer decodes it in WebView2. Hosts without a hardware encoder (for example the

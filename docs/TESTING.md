@@ -84,6 +84,9 @@ testing is recommended for latency/input evaluation.
    - host cursor is visible,
    - clicking and typing works after focusing the remote screen,
    - `Allow remote input` off switches the viewer to view-only,
+   - the viewer's **Controls › View only** switch stops mouse, keyboard, wheel, and
+     clipboard input while frames keep streaming; turning it off restores control,
+   - moving the mouse or typing while view-only sends nothing to the host,
    - Speed/Balanced/Quality changes update the stream,
    - disconnecting returns to home and the host returns to listening.
 7. Check latency by moving a window on the host and observing the viewer.
@@ -122,6 +125,6 @@ with the same 16+ character relay secret.
 | Password rejected | Wrong password or host busy | Re-read the host password; wait for the active session to end |
 | No frames | WGC failure, secure desktop, display disconnected | Check host status/toast; unlock the desktop; select the right display |
 | Black frames | Protected content / lock screen / UAC secure desktop | Unlock; capture cannot bypass protected surfaces |
-| Input does nothing | Host view-only, viewer not focused, or elevated target | Enable input, click the remote canvas, run at matching integrity |
+| Input does nothing | Host view-only, viewer's **View only** switch on, viewer not focused, or elevated target | Enable input, turn the viewer switch off, click the remote canvas, run at matching integrity |
 | Low FPS when idle | WGC is change-driven | Expected; move the mouse/windows to generate frames |
 | Stuck modifier key | Viewer closed while a key was held | Reconnect; press/release the key; backend releases on session end |

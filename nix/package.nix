@@ -16,7 +16,9 @@
 }:
 
 let
-  version = "0.3.16";
+  # Keep the Nix package version in lockstep with the app manifest: the update
+  # folder compares file names, and npm rejects a mismatched package version.
+  version = (lib.importJSON ../package.json).version;
 
   # The frontend is built once and embedded by Tauri's build script. Excluding
   # build outputs and VCS metadata keeps the store path small and deterministic.
@@ -40,7 +42,7 @@ let
   frontend = buildNpmPackage {
     pname = "rdesk-frontend";
     inherit version src;
-    npmDepsHash = "sha256-Cp/VVL9gcxt9blJEGZuXZPyWQ9Sj8F1wsQV3nVVAB3c=";
+    npmDepsHash = "sha256-CNaEHTt/welbskfURLTJtYbMk2cy77Br32IFYJwQczU=";
     npmBuildScript = "build";
     installPhase = ''
       runHook preInstall
