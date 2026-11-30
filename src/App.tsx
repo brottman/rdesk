@@ -237,15 +237,18 @@ export default function App() {
     let disposed = false;
     (async () => {
       try {
-        const [nextConfig, nextLocal, nextMonitors, nextStatus, nextSaved, nextAddress] =
+        // Load in parallel, but keep the mandatory pieces separate from the
+        // optional ones: capture is desktop-only, so an unsupported platform
+        // must not turn "there are no monitors" into a failed start.
+        const [nextConfig, nextLocal, nextStatus, nextSaved, nextAddress] =
           await Promise.all([
             api.getConfig(),
             api.getLocalInfo(),
-            api.listMonitors(),
             api.getHostStatus(),
             api.listSavedDevices(),
             api.listAddressBook(),
           ]);
+        const nextMonitors = await api.listMonitors().catch(() => []);
         if (disposed) return;
         setConfig(nextConfig);
         setLocal(nextLocal);

@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "publish": "node scripts/release.mjs",
-    "publish:update": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-update.ps1"
+    "publish:update": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-update.ps1",
+    "build:apk": "bash scripts/build-apk.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

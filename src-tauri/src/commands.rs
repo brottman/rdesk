@@ -31,7 +31,24 @@ pub struct LocalInfo {
     pub version: String,
     pub protocol_version: u16,
     pub service_mode: bool,
+    /// `"windows"`, `"linux"`, `"macos"`, `"android"`, or `"ios"`. The viewer
+    /// runs everywhere, but capture, input, the service, and the update prompt
+    /// are desktop-only, so the UI keys those off this.
+    pub platform: String,
 }
+
+/// Compile-time target name, reported to the UI by `get_local_info`.
+pub const PLATFORM: &str = if cfg!(target_os = "windows") {
+    "windows"
+} else if cfg!(target_os = "android") {
+    "android"
+} else if cfg!(target_os = "ios") {
+    "ios"
+} else if cfg!(target_os = "macos") {
+    "macos"
+} else {
+    "linux"
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +132,7 @@ pub async fn get_local_info(service: State<'_, Arc<ServiceClient>>) -> Result<Lo
         version: APP_VERSION.to_string(),
         protocol_version: rdesk_core::crypto::VERSION,
         service_mode: service.connected(),
+        platform: PLATFORM.to_string(),
     })
 }
 
@@ -273,6 +291,17 @@ pub async fn start_host(
             .lock()
             .expect("host status lock poisoned")
             .clone());
+    }
+
+    // Hosting needs a capture backend and input injection, which only exist on
+    // Windows and Linux. Say so directly instead of failing further down on a
+    // missing display.
+    if !cfg!(any(windows, target_os = "linux")) {
+        return Err(
+            "Hosting is not available on this platform. This build can connect to a \
+             Windows or Linux host but cannot share its own screen."
+                .to_string(),
+        );
     }
 
     let mut config = state.config();
@@ -849,6 +878,12 @@ pub fn touch_address_entry(
 /// Reads the local system clipboard as plain text.
 #[tauri::command]
 pub fn read_clipboard() -> Result<Option<String>, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        // rdesk_core::clipboard is the mobile source of truth; the platform
+        // has no clipboard backend, so this is simply empty.
+        return Ok(rdesk_core::clipboard::get());
+    }
     #[cfg(target_os = "linux")]
     {
         // Keep one clipboard handle alive: under Wayland the object owns the
@@ -859,7 +894,7 @@ pub fn read_clipboard() -> Result<Option<String>, String> {
             Err(err) => Err(err.to_string()),
         });
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
     {
         let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
         match clipboard.get_text() {
@@ -873,13 +908,17 @@ pub fn read_clipboard() -> Result<Option<String>, String> {
 /// Replaces the local system clipboard with plain text.
 #[tauri::command]
 pub fn write_clipboard(text: String) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        return rdesk_core::clipboard::set(&text);
+    }
     #[cfg(target_os = "linux")]
     {
         return with_linux_clipboard(|clipboard| {
             clipboard.set_text(text).map_err(|err| err.to_string())
         });
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
     {
         let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
         clipboard.set_text(text).map_err(|err| err.to_string())
@@ -906,12 +945,22 @@ fn with_linux_clipboard<R>(
 }
 
 /// Native Save As dialog for a downloaded remote file.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 pub fn pick_save_path(suggested: String) -> Option<String> {
     rfd::FileDialog::new()
         .set_file_name(&suggested)
         .save_file()
         .map(|path| path.to_string_lossy().to_string())
+}
+
+/// `rfd` has no mobile backend. Returning `None` makes the viewer skip the
+/// prompt and fall back to its own default path, which is what the UI already
+/// does when the user cancels the desktop dialog.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn pick_save_path(_suggested: String) -> Option<String> {
+    None
 }
 
 /// Appends one base64-encoded download chunk to a local file.

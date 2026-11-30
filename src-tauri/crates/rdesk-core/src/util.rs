@@ -57,11 +57,29 @@ pub fn normalize_id(raw: &str) -> Option<String> {
 }
 
 pub fn hostname() -> String {
-    std::env::var("COMPUTERNAME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| sanitize_label(&s, 64))
-        .unwrap_or_else(|| "Windows PC".to_string())
+    #[cfg(windows)]
+    {
+        return std::env::var("COMPUTERNAME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| sanitize_label(&s, 64))
+            .unwrap_or_else(|| "Windows PC".to_string());
+    }
+    // Android has no COMPUTERNAME, and the model name is not worth a JNI call:
+    // the device advertises as what it is rather than as a Windows machine.
+    #[cfg(target_os = "android")]
+    {
+        return "Android phone".to_string();
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
+    {
+        std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| sanitize_label(&s, 64))
+            .unwrap_or_else(|| "rDesk device".to_string())
+    }
 }
 
 pub fn sanitize_label(raw: &str, max: usize) -> String {

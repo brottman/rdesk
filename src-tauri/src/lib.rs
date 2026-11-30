@@ -6,7 +6,12 @@ mod secrets;
 #[cfg_attr(windows, path = "service_client.rs")]
 #[cfg_attr(not(windows), path = "service_client_stub.rs")]
 mod service_client;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod platform;
 mod state;
+/// Shape of `check_for_update`, shared by both update implementations.
+mod update_check;
+#[cfg_attr(any(target_os = "android", target_os = "ios"), path = "updates_mobile.rs")]
 mod updates;
 pub use rdesk_core::util;
 
@@ -14,6 +19,11 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // A panic on a phone leaves no console behind, so record one before
+    // anything else can fail.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    platform::install_crash_logging();
+
     // tokio-tungstenite enables rustls without selecting a crypto provider.
     // Install one before any relay (`wss://`) connection is attempted.
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -21,15 +31,22 @@ pub fn run() {
     #[cfg(windows)]
     engine::capture::enable_dpi_awareness();
 
-    tauri::Builder::default()
-        // Restore the last window size, position, and maximized/fullscreen
-        // state, and save it again when the window closes. The window starts
-        // hidden (see tauri.conf.json) so the plugin can apply the saved
-        // geometry before it is shown, avoiding a flash at the default size.
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+    // Restore the last window size, position, and maximized/fullscreen state,
+    // and save it again when the window closes. The window starts hidden (see
+    // tauri.conf.json) so the plugin can apply the saved geometry before it is
+    // shown, avoiding a flash at the default size. Desktop only: the plugin has
+    // no mobile implementation, and Android owns the one window's size.
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder =
+        builder.plugin(tauri_plugin_window_state::Builder::default().build());
+
+    builder
         .setup(|app| {
             let state = state::AppState::new(app.handle()).map_err(std::io::Error::other)?;
             app.manage(state);
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            platform::setup(app.handle());
             let service = service_client::ServiceClient::start(app.handle().clone());
             app.manage(service);
             #[cfg(windows)]
@@ -80,6 +97,14 @@ pub fn run() {
             updates::install_update,
         ])
         .run(tauri::generate_context!())
+        .map_err(|error| {
+            // `run` returning an error means the runtime could not start (a
+            // missing activity, a bad asset URI, a webview failure). Report it
+            // through the crash log instead of aborting with no trace.
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            platform::record("rdesk failed to start", &error.to_string());
+            error
+        })
         .expect("error while running rdesk");
 }
 

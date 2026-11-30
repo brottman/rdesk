@@ -17,7 +17,6 @@ import {
   RefreshCw,
   ShieldCheck,
   Square,
-  Wifi,
 } from "lucide-react";
 import { CopyButton } from "../components/CopyButton";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -27,6 +26,7 @@ import { readRecent, relativeTime, type RecentSession } from "../lib/recent";
 import {
   PRESETS,
   formatId,
+  isMobilePlatform,
   presetId,
   type AppConfig,
   type HostStatus,
@@ -42,6 +42,11 @@ import {
   type SavedDevice,
 } from "../lib/types";
 import type { ToastKind } from "../components/Toast";
+
+/** Capture and input injection are desktop-only, so the host card is too. */
+function hostingSupported(local: LocalInfo | null): boolean {
+  return !isMobilePlatform(local?.platform);
+}
 
 interface HomePageProps {
   config: AppConfig;
@@ -470,29 +475,6 @@ export function HomePage({
 
   return (
     <div className="page home-page">
-      <header className="page-header">
-        <div>
-          <div className="eyebrow-row">
-            <span className="eyebrow">Remote control</span>
-            <span className="mini-pill">
-              <Wifi size={13} /> LAN + relay
-            </span>
-          </div>
-          <h1>Your desktop, within reach.</h1>
-          <p className="page-sub">
-            Securely view and control another PC on your local network or through your
-            own relay. No account.
-          </p>
-        </div>
-        <div className={`security-pill ${running ? "active" : ""}`}>
-          <ShieldCheck size={17} />
-          <div>
-            <strong>{running ? "Encrypted and listening" : "Encrypted sessions"}</strong>
-            <span>X25519 approval · AES-256-GCM</span>
-          </div>
-        </div>
-      </header>
-
       {connected && (
         <div className="session-banner" role="status">
           <span className="pulse-dot" />
@@ -520,6 +502,9 @@ export function HomePage({
       )}
 
       <div className="home-grid">
+        {/* Android and iOS run the viewer only: capture and input injection have
+            no backend there, so the host half of this card is meaningless. */}
+        {hostingSupported(local) && (
         <section className="card device-card">
           <div className="card-topline">
             <span className="panel-kicker">This device</span>
@@ -769,6 +754,7 @@ export function HomePage({
             <span>Keys never leave this device in plaintext.</span>
           </div>
         </section>
+        )}
 
         <section className="card connect-card">
           <div className="card-topline">

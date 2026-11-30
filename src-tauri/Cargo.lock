@@ -3346,16 +3346,14 @@ dependencies = [
 
 [[package]]
 name = "rdesk"
-version = "0.3.17"
+version = "0.3.27"
 dependencies = [
  "aes-gcm",
  "arboard",
  "base64 0.22.1",
- "fast_image_resize",
  "futures-util",
  "hkdf",
  "hmac",
- "jpeg-encoder",
  "pbkdf2",
  "rand 0.8.8",
  "rdesk-core",

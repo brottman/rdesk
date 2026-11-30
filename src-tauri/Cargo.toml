@@ -29,7 +29,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 rdesk-core = { path = "crates/rdesk-core" }
 tauri = { version = "2", features = [] }
-tauri-plugin-window-state = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -45,13 +44,19 @@ sha2 = "0.10"
 hkdf = "0.12"
 x25519-dalek = "2.0"
 rand = "0.8"
-jpeg-encoder = "0.7"
-fast_image_resize = "6.1"
 base64 = "0.22"
 thiserror = "2"
-ureq = "2"
+
+# Desktop-only helpers: window geometry persistence, the native Save As dialog,
+# the system clipboard, and the GitHub update check. None of them have an
+# Android backend (`arboard` and `rfd` do not implement it,
+# `tauri-plugin-window-state` is compiled out on mobile, and the update asset is
+# a Windows NSIS `.exe`), so they must stay off the mobile build entirely.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-window-state = "2"
 arboard = { version = "3", features = ["wayland-data-control"] }
 rfd = "0.15"
+ureq = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

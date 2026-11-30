@@ -6,9 +6,9 @@ import type { UpdateCheck } from "../lib/types";
 const CHECK_DELAY_MS = 2500;
 
 /**
- * Asks the update folder (superheavy) whether a newer build exists and offers
- * to download and run the installer. Stays silent when the server cannot be
- * reached - an offline machine must never see an error dialog on startup.
+ * Asks GitHub whether a newer release exists and offers to download and run the
+ * installer. Stays silent when GitHub cannot be reached - an offline machine
+ * must never see an error dialog on startup.
  */
 export function UpdatePrompt() {
   const [update, setUpdate] = useState<UpdateCheck | null>(null);
@@ -17,6 +17,8 @@ export function UpdatePrompt() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    // On Android and iOS the backend reports no update (those builds come from
+    // the platform's store), so this stays silent there by itself.
     let cancelled = false;
     const timer = window.setTimeout(() => {
       api
@@ -25,7 +27,7 @@ export function UpdatePrompt() {
           if (!cancelled && result.available) setUpdate(result);
         })
         .catch(() => {
-          // Offline, or the update folder is not reachable from here.
+          // Offline, or GitHub is not reachable from here.
         });
     }, CHECK_DELAY_MS);
 

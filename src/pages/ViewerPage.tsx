@@ -133,6 +133,11 @@ interface AutoStats {
   lastChange: number;
 }
 
+/** Hold a touch this long without moving to send a right click instead. */
+const LONG_PRESS_MS = 500;
+/** Movement (in canvas pixels) before a touch counts as a drag, not a tap. */
+const DRAG_THRESHOLD_PX = 6;
+
 const MOUSE_BUTTONS: Record<number, string> = {
   0: "left",
   1: "middle",
@@ -251,6 +256,16 @@ export function ViewerPage({
   const pointerRafRef = useRef<number | null>(null);
   const pressedKeysRef = useRef(new Map<string, { key: string }>());
   const pressedButtonsRef = useRef(new Set<string>());
+  // Touch contact that is currently held down, so a drag keeps the same button
+  // and a long press can be upgraded to a right click in place.
+  const touchRef = useRef<{
+    id: number;
+    start: { x: number; y: number };
+    point: { x: number; y: number };
+    moved: boolean;
+    timer: number | null;
+    button: string;
+  } | null>(null);
   const inputAllowedRef = useRef(false);
   const viewOnlyRef = useRef(viewOnly);
   const autoPresetRef = useRef<PresetId>(presetId(session.preset));
@@ -1452,6 +1467,8 @@ export function ViewerPage({
   useEffect(() => {
     return () => {
       releaseRemoteInput();
+      if (touchRef.current?.timer != null) window.clearTimeout(touchRef.current.timer);
+      touchRef.current = null;
       if (pointerRafRef.current !== null) cancelAnimationFrame(pointerRafRef.current);
     };
   }, [releaseRemoteInput]);
@@ -1475,10 +1492,8 @@ export function ViewerPage({
     };
   }
 
-  function onMouseMove(event: React.MouseEvent<HTMLCanvasElement>) {
-    if (!inputAllowed) return;
-    const point = mapPoint(event.clientX, event.clientY);
-    if (!point) return;
+  /** Move the remote cursor, coalesced to one message per frame. */
+  function movePointer(point: { x: number; y: number }) {
     lastPointerRef.current = point;
     if (pointerRafRef.current === null) {
       pointerRafRef.current = requestAnimationFrame(() => {
@@ -1490,6 +1505,24 @@ export function ViewerPage({
     }
   }
 
+  function pressButton(button: string, point: { x: number; y: number }) {
+    lastPointerRef.current = point;
+    pressedButtonsRef.current.add(button);
+    sendJson({ t: "button", button, down: true, ...point });
+  }
+
+  function releaseButton(button: string, point: { x: number; y: number }) {
+    pressedButtonsRef.current.delete(button);
+    sendJson({ t: "button", button, down: false, ...point });
+  }
+
+  function onMouseMove(event: React.MouseEvent<HTMLCanvasElement>) {
+    if (!inputAllowed) return;
+    const point = mapPoint(event.clientX, event.clientY);
+    if (!point) return;
+    movePointer(point);
+  }
+
   function onMouseDown(event: React.MouseEvent<HTMLCanvasElement>) {
     stageRef.current?.focus();
     if (!inputAllowed) return;
@@ -1497,9 +1530,7 @@ export function ViewerPage({
     const point = mapPoint(event.clientX, event.clientY);
     if (!button || !point) return;
     event.preventDefault();
-    lastPointerRef.current = point;
-    pressedButtonsRef.current.add(button);
-    sendJson({ t: "button", button, down: true, ...point });
+    pressButton(button, point);
   }
 
   function onMouseUp(event: React.MouseEvent<HTMLCanvasElement>) {
@@ -1510,8 +1541,88 @@ export function ViewerPage({
       mapPoint(event.clientX, event.clientY) ??
       lastPointerRef.current ?? { x: 0.5, y: 0.5 };
     event.preventDefault();
-    pressedButtonsRef.current.delete(button);
-    sendJson({ t: "button", button, down: false, ...point });
+    releaseButton(button, point);
+  }
+
+  /**
+   * Touch maps onto the left mouse button: a tap clicks, a drag moves the remote
+   * cursor, and holding still turns the press into a right click (the usual
+   * remote-desktop gesture for a phone). Scroll and keyboard still come from the
+   * mouse wheel and an on-screen keyboard.
+   */
+  function onTouchStart(event: React.TouchEvent<HTMLCanvasElement>) {
+    stageRef.current?.focus();
+    if (!inputAllowed || touchRef.current) return;
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const point = mapPoint(touch.clientX, touch.clientY);
+    if (!point) return;
+    event.preventDefault();
+    movePointer(point);
+    pressButton("left", point);
+    const timer = window.setTimeout(() => {
+      const held = touchRef.current;
+      if (!held || held.moved) return;
+      // Long press with no movement: release the left click and send a right
+      // click at the same spot.
+      held.button = "right";
+      releaseButton("left", held.point);
+      pressButton("right", held.point);
+    }, LONG_PRESS_MS);
+    touchRef.current = {
+      id: touch.identifier,
+      start: point,
+      point,
+      moved: false,
+      timer,
+      button: "left",
+    };
+  }
+
+  function onTouchMove(event: React.TouchEvent<HTMLCanvasElement>) {
+    const held = touchRef.current;
+    if (!held) return;
+    const touch = Array.from(event.changedTouches).find(
+      (candidate) => candidate.identifier === held.id,
+    );
+    if (!touch) return;
+    const point = mapPoint(touch.clientX, touch.clientY);
+    if (!point) return;
+    event.preventDefault();
+    if (!held.moved) {
+      // A little slack so a shaky tap is not read as a drag. Measured in canvas
+      // pixels, because the normalized coordinates have no scale of their own.
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const dx = (point.x - held.start.x) * (rect?.width ?? 0);
+      const dy = (point.y - held.start.y) * (rect?.height ?? 0);
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+      held.moved = true;
+      if (held.timer !== null) window.clearTimeout(held.timer);
+      held.timer = null;
+    }
+    held.point = point;
+    movePointer(point);
+  }
+
+  function onTouchEnd(event: React.TouchEvent<HTMLCanvasElement>) {
+    const held = touchRef.current;
+    if (!held) return;
+    // Release when this contact is the one that ended. A cancel can be delivered
+    // without the identifier, so anything still down also ends the press.
+    const ended = Array.from(event.changedTouches).some(
+      (candidate) => candidate.identifier === held.id,
+    );
+    const stillDown = Array.from(event.touches).some(
+      (candidate) => candidate.identifier === held.id,
+    );
+    if (!ended && (stillDown || event.type !== "touchcancel")) return;
+    event.preventDefault();
+    if (held.timer !== null) window.clearTimeout(held.timer);
+    touchRef.current = null;
+    releaseButton(
+      held.button,
+      held.point ?? lastPointerRef.current ?? { x: 0.5, y: 0.5 },
+    );
   }
 
   function fromViewerControls(target: EventTarget) {
@@ -1524,6 +1635,7 @@ export function ViewerPage({
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (fromViewerControls(event.target)) return;
     if (!inputAllowed) return;
+    if (event.code === "F11") return;
     if (event.code === "F12") return;
     if (event.code === "Escape" && fullscreen) return;
     // Push the local clipboard before the remote sees Ctrl+V, so a paste right
@@ -1721,6 +1833,19 @@ export function ViewerPage({
     }
   }, []);
 
+  useEffect(() => {
+    // F11 works wherever focus is, including before the stage has been clicked.
+    // Capture phase: the stage forwards keys to the host, so this must run first.
+    const onKey = (event: KeyboardEvent) => {
+      if (!active || event.code !== "F11") return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleFullscreen();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active, toggleFullscreen]);
+
   const activePreset: PresetId = quality === "auto" ? autoPreset : quality;
   const qualityMeta = PRESETS[activePreset];
 
@@ -1755,6 +1880,10 @@ export function ViewerPage({
           onMouseMove={onMouseMove}
           onMouseDown={onMouseDown}
           onMouseUp={onMouseUp}
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
+          onTouchEnd={onTouchEnd}
+          onTouchCancel={onTouchEnd}
           onContextMenu={(event) => event.preventDefault()}
         />
 
@@ -2169,6 +2298,16 @@ export function ViewerPage({
             <span className="dot-sep">·</span>
             <span>{session.peerAddr.includes("via relay") ? "Relay" : "Direct"}</span>
           </div>
+          <button
+            type="button"
+            className={`viewer-menu-button ${fullscreen ? "active" : ""}`}
+            onClick={toggleFullscreen}
+            title={fullscreen ? "Exit fullscreen (Esc)" : "Go fullscreen (F11)"}
+            aria-pressed={fullscreen}
+          >
+            {fullscreen ? <Shrink size={13} /> : <Fullscreen size={13} />}
+            <span>{fullscreen ? "Exit fullscreen" : "Fullscreen"}</span>
+          </button>
           <div className="viewer-menu-wrap" ref={menuRef}>
             <button
               type="button"

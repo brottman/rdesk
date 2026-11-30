@@ -81,6 +81,9 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
 - **Session tabs** — keep several remote connections open and switch between them; background
   tabs stay connected without decoding frames.
 - **Full-window viewer** with no toolbar chrome; close a session from its tab.
+- **Android viewer APK** — the same UI runs on Android phones and tablets. Tap to
+  click, drag to move the pointer, and hold still to right-click; desktop-only
+  sections (hosting, the Windows service, updates) are hidden there.
 
 ## What is intentionally missing
 
@@ -92,7 +95,8 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
 | Audio, chat | Not implemented |
 | Terminal, port forwarding, camera view | Navigation placeholders only |
 | UAC secure desktop and SendSAS validation | SendSAS is implemented and policy-gated; end-to-end UAC/SAS validation is still pending. The console agent covers pre-login and lock-screen sessions |
-| Mobile / macOS host | Not implemented; Windows and KDE Plasma 6 on Linux are the supported hosts |
+| Mobile / macOS host | Not implemented; Windows and KDE Plasma 6 on Linux are the supported hosts. The Android build is a **viewer only** |
+| Android hosting | Not implemented; capture needs MediaProjection and input needs an AccessibilityService, so the APK can connect to a host but not serve as one |
 | Linux host on non-KDE desktops | Not implemented; capture uses KWin's `org.kde.KWin.ScreenShot2` API |
 | Linux H.264, display resizing, secure desktop, service mode | Not implemented; the Linux host runs in-process and uses uinput for input |
 | RustDesk protocol compatibility | Not attempted; rDesk uses its own protocol |
@@ -420,16 +424,32 @@ writes `/tmp/opencode/rdesk-linux-frame.jpg`. The uinput path can be checked by 
 the host and looking for `rDesk virtual mouse` and `rDesk virtual keyboard` in
 `/proc/bus/input/devices`.
 
+### Android APK
+
+The Android build is a viewer. It needs the Android SDK with an NDK, a JDK 17, and a
+rustup toolchain with the Android targets (`rustup target add aarch64-linux-android
+armv7-linux-androideabi i686-linux-android x86_64-linux-android`):
+
+```bash
+npm run build:apk                        # universal signed release APK
+npm run build:apk -- --target aarch64    # one ABI, much faster
+npm run build:apk -- --install           # and `adb install -r` it
+```
+
+The deliverable is always `~/projects/rDesk-release.apk`. The script generates the
+Android project on first use (`src-tauri/gen/android`, gitignored), builds, zipaligns,
+and signs with `~/.android-keys/rdesk-release.jks`, which it creates once. **Back that
+keystore up**: it is the only key that can update an APK already installed.
+
 See [Testing](docs/TESTING.md) for the two-machine and relay
 checklists.
 
 ## Publishing an update
 
-Updates come from one folder on superheavy: `~/updates`. There is no manifest and no catalog
-to write — the file name *is* the manifest. nginx serves the folder read-only at
-`http://superheavy:8099`, and rDesk reads `~/updates/rdesk/` (and the shared root) as a JSON
-directory listing, keeps the names that start with `rdesk-` and a dotted version, and compares
-the highest one with the running build.
+Updates are GitHub releases on `brottman/rdesk`. There is no manifest, catalog, or server to
+maintain — the release *is* the update. Each release carries a `rdesk-<version>.exe` asset, and
+rDesk asks the public releases API for the newest non-draft, non-prerelease release whose asset
+matches that name and compares its version with the running build.
 
 Bump every version field with the code change, then publish the version already in the tree:
 

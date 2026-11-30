@@ -11,11 +11,18 @@ import { Logo } from "./Logo";
 export type NavPage = "home" | "address" | "settings";
 export type NavItem = "remote" | "files" | "address" | "settings";
 
-const ITEMS: { id: NavItem; label: string; icon: typeof Monitor; page?: NavPage }[] = [
-  { id: "remote", label: "Remote Control", icon: Monitor, page: "home" },
-  { id: "files", label: "File Transfer", icon: Folder },
-  { id: "address", label: "Address Book", icon: BookUser, page: "address" },
-  { id: "settings", label: "Settings", icon: Settings, page: "settings" },
+/** `short` labels the phone tab bar, where four tabs share ~400 px. */
+const ITEMS: {
+  id: NavItem;
+  label: string;
+  short: string;
+  icon: typeof Monitor;
+  page?: NavPage;
+}[] = [
+  { id: "remote", label: "Remote Control", short: "Remote", icon: Monitor, page: "home" },
+  { id: "files", label: "File Transfer", short: "Files", icon: Folder },
+  { id: "address", label: "Address Book", short: "Contacts", icon: BookUser, page: "address" },
+  { id: "settings", label: "Settings", short: "Settings", icon: Settings, page: "settings" },
 ];
 
 export function Sidebar({
@@ -74,7 +81,10 @@ export function Sidebar({
               aria-current={active ? "page" : undefined}
             >
               <Icon size={19} strokeWidth={active ? 2.2 : 1.8} />
-              <span>{item.label}</span>
+              {/* Both labels are in the DOM; CSS shows one per breakpoint, so
+                  there is no layout shift or resize listener. */}
+              <span className="nav-text-long">{item.label}</span>
+              <span className="nav-text-short">{item.short}</span>
               {!item.page && item.id !== "files" && <span className="soon">Soon</span>}
             </button>
           );

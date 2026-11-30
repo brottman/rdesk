@@ -77,7 +77,21 @@ pub fn set(text: &str) -> Result<(), String> {
     result
 }
 
-#[cfg(not(windows))]
+/// Android and iOS have no `arboard` backend. The viewer still runs there, so
+/// clipboard sync reports "unavailable" instead of failing to build. A mobile
+/// build of the *host* is not supported anyway (capture and input are
+/// desktop-only), so nothing here can silently drop remote clipboard traffic.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn get() -> Option<String> {
+    None
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn set(_text: &str) -> Result<(), String> {
+    Err("Clipboard sync is not available on this platform".to_string())
+}
+
+#[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
 pub fn get() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -93,7 +107,7 @@ pub fn get() -> Option<String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
 pub fn set(text: &str) -> Result<(), String> {
     if text.len() > MAX_TEXT {
         return Err("clipboard text is too large".to_string());

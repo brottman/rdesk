@@ -26,6 +26,7 @@ import { copyText } from "../lib/clipboard";
 import {
   PRESETS,
   formatId,
+  isMobilePlatform,
   presetId,
   type AppConfig,
   type HostStatus,
@@ -132,12 +133,12 @@ export function SettingsPage({
       }
       setUpdateState({
         status: "current",
-        message: `${result.currentVersion} is the newest build in the update folder.`,
+        message: `${result.currentVersion} is the newest published release.`,
       });
     } catch (reason) {
       setUpdateState({
         status: "error",
-        message: `Could not reach the update folder: ${errorText(reason)}`,
+        message: `Could not reach GitHub: ${errorText(reason)}`,
       });
     }
   }
@@ -774,6 +775,9 @@ export function SettingsPage({
           </p>
         </section>
 
+        {/* Mobile builds are updated through the platform, not by downloading an
+            installer, so `check_for_update` reports nothing there. */}
+        {!isMobilePlatform(local?.platform) && (
         <section className="card settings-card about-card">
           <div className="settings-card-head">
             <div className="settings-icon">
@@ -781,14 +785,14 @@ export function SettingsPage({
             </div>
             <div>
               <h2>Updates</h2>
-              <p>Every copy checks the update folder on superheavy when it starts.</p>
+              <p>Every copy checks GitHub for a newer release when it starts.</p>
             </div>
           </div>
 
           <p className="settings-hint" style={{ marginTop: 0 }}>
             <Info size={14} />
-            A newer installer in ~/updates/rdesk is offered on the next launch. Nothing is
-            downloaded until you accept, and an unreachable folder is ignored.
+            A newer release on github.com/brottman/rdesk is offered on the next launch.
+            Nothing is downloaded until you accept, and an unreachable GitHub is ignored.
           </p>
 
           <div className="about-links">
@@ -826,6 +830,7 @@ export function SettingsPage({
             </p>
           ) : null}
         </section>
+        )}
 
         <section className="card settings-card about-card">
           <div className="settings-card-head">

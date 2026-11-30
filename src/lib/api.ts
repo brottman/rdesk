@@ -102,9 +102,10 @@ export const api = {
     invoke<void>("write_file_chunk", { path, data, append }),
   checkForUpdate: () => invoke<UpdateCheck>("check_for_update"),
   /**
-   * Download the newest installer, verifying its `.sha256` sidecar when one is
-   * published, then start it. The app quits so the installer can replace the
-   * running build, which means this call does not resolve on success.
+   * Download the newest installer, verifying the checksum GitHub reports for the
+   * asset (or a published `.sha256` sidecar), then start it. The app quits so
+   * the installer can replace the running build, which means this call does not
+   * resolve on success.
    */
   installUpdate: async (update: UpdateCheck) => {
     if (!update.downloadUrl || !update.fileName) {

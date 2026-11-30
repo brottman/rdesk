@@ -95,6 +95,8 @@ code,
 
 .app-shell {
   height: 100vh;
+  /* `vh` overflows under the mobile browser chrome; `dvh` follows it. */
+  height: 100dvh;
   display: flex;
   background: var(--bg);
 }
@@ -176,6 +178,10 @@ code,
     background 150ms ease,
     color 150ms ease,
     border-color 150ms ease;
+}
+
+.nav-text-short {
+  display: none;
 }
 
 .nav-item svg {
@@ -456,6 +462,11 @@ code,
   justify-content: space-between;
   gap: 26px;
   margin-bottom: 24px;
+}
+
+/* The home page has no header block, so it starts with its cards. */
+.home-page {
+  padding-top: 26px;
 }
 
 .eyebrow-row {
@@ -2446,6 +2457,7 @@ code,
 
 .boot-screen {
   height: 100vh;
+  height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2568,6 +2580,8 @@ body.viewer-maximized .session-tabs {
   position: relative;
   z-index: 1;
   cursor: default;
+  /* Touch control needs the raw drag, not the browser's scroll or pinch. */
+  touch-action: none;
 }
 
 .remote-canvas.controlling {
@@ -2830,6 +2844,7 @@ body.viewer-maximized .session-tabs {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex: none;
   height: 22px;
   padding: 0 7px;
   border-radius: 6px;
@@ -3040,7 +3055,8 @@ body.viewer-maximized .session-tabs {
   }
   .brand-text,
   .nav-label,
-  .nav-item span,
+  .nav-text-long,
+  .nav-text-short,
   .nav-item::after,
   .help-link span,
   .host-card {
@@ -3574,4 +3590,213 @@ body.viewer-maximized .session-tabs {
 
 .file-transfer.error .file-transfer-state {
   color: #f08b96;
+}
+
+/* ------------------------------------------------------------------ */
+/* Phones and tablets (the Android APK)                                */
+/* ------------------------------------------------------------------ */
+/*
+ * The desktop shell is a 234 px sidebar beside a 1230 px content column, and
+ * every breakpoint above only narrows those. A phone is ~400 px wide with a
+ * 24 px gesture inset, so the sidebar becomes a bottom tab bar and the content
+ * column drops its desktop padding. `touch-action` is set on the canvas itself
+ * in the viewer section; these rules cover the surrounding chrome.
+ */
+
+@media (max-width: 560px), (pointer: coarse) and (max-height: 900px) {
+  /* The OS draws the status bar and gesture pill over the webview. */
+  .app-shell,
+  .boot-screen {
+    height: 100dvh;
+  }
+
+  .app-shell {
+    flex-direction: column;
+  }
+
+  /* Sidebar -> bottom tab bar. */
+  .sidebar {
+    order: 2;
+    width: 100%;
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 2px;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    border-right: 0;
+    border-top: 1px solid var(--border-soft);
+    background: var(--sidebar);
+  }
+
+  .brand,
+  .sidebar-spacer,
+  .help-link,
+  .host-card,
+  .nav-label {
+    display: none;
+  }
+
+  .nav {
+    display: flex;
+    flex: 1;
+    /* `.nav` is a column on desktop; the tab bar is a row. */
+    flex-direction: row;
+    justify-content: space-between;
+    gap: 2px;
+  }
+
+  .nav-item {
+    flex: 1;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    height: auto;
+    padding: 7px 2px;
+    border-radius: 9px;
+    font-size: 9.5px;
+    text-align: center;
+  }
+
+  /* Short labels only: four tabs across 400 px. */
+  .nav-text-long {
+    display: none;
+  }
+
+  .nav-text-short {
+    display: block;
+    font-size: 9.5px;
+    line-height: 1.15;
+  }
+
+  .nav-item .soon {
+    display: none;
+  }
+
+  .workspace {
+    order: 1;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .page {
+    padding: 14px 13px 18px;
+    max-width: none;
+  }
+
+  .page-header {
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .page-header h1 {
+    font-size: 21px;
+    letter-spacing: -0.4px;
+  }
+
+  .security-pill {
+    align-self: flex-start;
+    min-width: 0;
+  }
+
+  .home-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .card {
+    padding: 15px 15px 16px;
+    border-radius: 13px;
+  }
+
+  /* 36 px inputs are hard to hit; 44 px is the platform minimum. */
+  .input-shell input,
+  .input-shell,
+  .password-input,
+  .mini-field select {
+    min-height: 44px;
+    font-size: 14px;
+  }
+
+  .button {
+    min-height: 44px;
+    font-size: 13.5px;
+  }
+
+  .icon-button {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* Session tabs: scroll horizontally instead of wrapping. */
+  .session-tabs {
+    height: 44px;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
+
+  /* Toasts sit above the tab bar, not under it. */
+  .toast-stack {
+    left: 12px;
+    right: 12px;
+    bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+    max-width: none;
+  }
+
+  .boot-card {
+    width: calc(100vw - 26px);
+    padding: 22px 18px;
+  }
+
+  /* The viewer's status bar carries five fields; the session id and path are
+     noise on a phone, and the controls must stay reachable. */
+  .viewer-status-meta {
+    display: none;
+  }
+
+  .viewer-statusbar {
+    padding: 0 10px;
+    height: 34px;
+  }
+
+  .viewer-menu-button {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  .viewer-menu {
+    width: min(300px, calc(100vw - 24px));
+  }
+
+  /* Dialogs and the sign-in panel should use the screen, not float inside it. */
+  .signin-panel {
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    width: auto;
+    max-height: calc(100dvh - 90px);
+    overflow-y: auto;
+  }
+
+  .file-panel {
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    bottom: 8px;
+    width: auto;
+  }
+
+  /* The remote screen is the whole point: no rounded corners or gaps. */
+  .viewer-stage {
+    border-radius: 0;
+  }
+}
+
+/* Keep the tab bar out of the gesture area on gesture-nav devices. */
+@media (max-width: 560px) {
+  .sidebar {
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  }
 }

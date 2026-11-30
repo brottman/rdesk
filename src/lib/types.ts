@@ -1,4 +1,4 @@
-/** What `check_for_update` reports about the update folder on superheavy. */
+/** What `check_for_update` reports about the newest GitHub release. */
 export interface UpdateCheck {
   available: boolean;
   currentVersion: string;
@@ -67,6 +67,17 @@ export interface LocalInfo {
   version: string;
   protocolVersion: number;
   serviceMode: boolean;
+  /**
+   * `"windows" | "linux" | "macos" | "android" | "ios"`. The viewer runs on
+   * every platform, but hosting, the Windows service, and the GitHub update
+   * check are desktop-only, so the UI keys those off this.
+   */
+  platform: string;
+}
+
+/** True on Android and iOS, where rDesk is a viewer only. */
+export function isMobilePlatform(platform: string | undefined): boolean {
+  return platform === "android" || platform === "ios";
 }
 
 export type PresetId = "speed" | "balanced" | "quality";

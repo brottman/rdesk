@@ -48,6 +48,21 @@ copies the checkout to `C:/Users/Rottmans/projects/rdesk-build` on starship and 
 the separate build directory keeps the starship git checkout clean. Never edit files on starship
 by hand to make a release work.
 
+Publishing creates a GitHub release (`v<version>`) with the installer attached, so it needs a
+`GITHUB_TOKEN` (or `GH_TOKEN`) with `contents: write` on `brottman/rdesk`. The repository must
+stay public: the update check is unauthenticated and the app ships no token.
+
+## Android
+
+`npm run build:apk` builds a signed release APK and copies it to `~/projects/rDesk-release.apk`.
+The Android build is a viewer only: `arboard`, `rfd`, `tauri-plugin-window-state`, and `ureq`
+are desktop-only dependencies, capture and input fall back to the `not(any(windows, linux))`
+stubs, and `updates_mobile.rs` stands in for the GitHub updater. Keep new UI code behind
+`isMobilePlatform(local.platform)` when it assumes a host or the Windows service.
+
+Signing uses `~/.android-keys/rdesk-release.jks`, created on first build. It is the only key
+that can update an installed APK; losing it means those copies can never be updated in place.
+
 ## Git workflow
 
 Do not commit or push unless the user explicitly asks. When asked to "commit everything" or

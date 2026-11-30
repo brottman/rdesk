@@ -49,6 +49,9 @@ fn sign_in_note(message: &str) {
     }
 }
 
+// The fields are read by the Windows and Linux injection code. Platforms with no
+// input backend only build the enum, never drain it.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 enum KeyAction {
     Virtual(u16),
@@ -980,7 +983,10 @@ fn send_mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// No input backend on this platform, so nothing can call it. Kept so the
+/// callers above stay free of platform branches.
 #[cfg(not(any(windows, target_os = "linux")))]
+#[allow(dead_code)]
 fn send_mouse(_flags: u32, _dx: i32, _dy: i32, _data: u32) -> Result<(), String> {
     Ok(())
 }

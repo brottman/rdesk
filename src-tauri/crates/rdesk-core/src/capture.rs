@@ -2635,7 +2635,7 @@ pub struct CaptureSession;
 #[cfg(not(any(windows, target_os = "linux")))]
 impl CaptureSession {
     pub fn start(_monitor: &Monitor, _settings: Arc<LiveSettings>) -> Result<Self, String> {
-        Err("rDesk screen capture currently supports Windows only".to_string())
+        Err("Screen capture is not available on this platform".to_string())
     }
 
     pub fn start_desktop(
@@ -2643,7 +2643,7 @@ impl CaptureSession {
         _settings: Arc<LiveSettings>,
         _video_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerMsg>>,
     ) -> Result<Self, String> {
-        Err("rDesk screen capture currently supports Windows only".to_string())
+        Err("Screen capture is not available on this platform".to_string())
     }
 
     pub fn take_frames(
@@ -2673,8 +2673,10 @@ mod other {
 
     pub fn enable_dpi_awareness() {}
 
+    /// No capture backend, so there is nothing to enumerate. This is not an
+    /// error: the viewer app starts on these platforms and simply has no host.
     pub fn list_monitors() -> Result<Vec<Monitor>, String> {
-        Err("rDesk screen capture currently supports Windows and Linux only".to_string())
+        Ok(Vec::new())
     }
 
     pub fn monitor_by_name(_name: &str) -> Option<Monitor> {
