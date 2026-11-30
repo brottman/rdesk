@@ -16,7 +16,7 @@ Without -NoBump, bumps every version field a Tauri v2 checkout keeps in sync:
   src-tauri/Cargo.lock
 
 It then runs scripts/publish-update.ps1, which builds the NSIS installer and
-uploads it to the update host. All recent rDesktop/rPDF/rTerminal/rText style
+publishes it as a GitHub release. All recent rDesktop/rPDF/rTerminal/rText style
 checkouts use that publisher, so this script works in any of them.
 
 .PARAMETER Bump
@@ -41,11 +41,17 @@ Only update the version files. Do not build or publish.
 .PARAMETER DryRun
 Show the version bump and the publish command without changing any files.
 
-.PARAMETER SshHost
-Passed through to publish-update.ps1. Defaults to that script's own setting.
+.PARAMETER Repo
+Passed through to publish-update.ps1: owner/name of the GitHub repository.
 
-.PARAMETER RemoteRoot
-Passed through to publish-update.ps1.
+.PARAMETER Tag
+Passed through to publish-update.ps1. Defaults to v<version>.
+
+.PARAMETER Draft
+Passed through to publish-update.ps1 (clients skip drafts).
+
+.PARAMETER Prerelease
+Passed through to publish-update.ps1 (clients skip prereleases).
 
 .PARAMETER Bridge
 Passed through to publish-update.ps1 for apps that support the update bridge.
@@ -76,9 +82,13 @@ param(
 
     [switch]$DryRun,
 
-    [string]$SshHost,
+    [string]$Repo,
 
-    [string]$RemoteRoot,
+    [string]$Tag,
+
+    [switch]$Draft,
+
+    [switch]$Prerelease,
 
     [switch]$Bridge
 )
@@ -375,8 +385,10 @@ try {
 
     $publishArguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $publishScript)
     if ($NoBuild) { $publishArguments += '-NoBuild' }
-    if ($SshHost) { $publishArguments += @('-SshHost', $SshHost) }
-    if ($RemoteRoot) { $publishArguments += @('-RemoteRoot', $RemoteRoot) }
+    if ($Repo) { $publishArguments += @('-Repo', $Repo) }
+    if ($Tag) { $publishArguments += @('-Tag', $Tag) }
+    if ($Draft) { $publishArguments += '-Draft' }
+    if ($Prerelease) { $publishArguments += '-Prerelease' }
     if ($Bridge) { $publishArguments += '-Bridge' }
 
     Write-Step "Building and publishing $appName $newVersion"

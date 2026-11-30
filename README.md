@@ -464,13 +464,17 @@ through `scripts/publish-update.ps1`. `npm run publish` takes no version argumen
 yourself. Add `-- -NoPublish` or `-- -DryRun` as needed; `-NoBuild` and `-Bridge` stay
 Windows-only.
 
+Publishing needs a GitHub token with `contents: write` on the repository, in `GITHUB_TOKEN` (or
+`GH_TOKEN`). The repository has to stay **public**: the check is unauthenticated and the app
+ships no token.
+
 On Linux the NSIS installer cannot be built locally, so `scripts/release.mjs` copies the checkout
 to a separate build directory (`projects/<app>-build`) on the starship build box over SSH, runs
-the same `release.ps1 -NoPublish -NoBump` there, brings the installer back, and uploads to
-superheavy from the local machine. The separate directory keeps the starship git checkout clean.
-It needs key auth for `brian@starship` and `brian@superheavy`; `RELEASE_BUILD_HOST`, `_USER`,
-`_HOME` and `_DIR` override the build box, and `RELEASE_PUBLISH_HOST`, `_USER` and `_ROOT` the
-update host. The build box keeps its own `src-tauri/target` and Rust toolchain, so repeat builds
+the same `release.ps1 -NoPublish -NoBump` there, brings the installer back, and uploads the
+release from the local machine. The separate directory keeps the starship git checkout clean.
+It needs key auth for `brian@starship`; `RELEASE_BUILD_HOST`, `_USER`, `_HOME` and `_DIR` override
+the build box, and `RELEASE_PUBLISH_REPO` the release repository. The build box keeps its own
+`src-tauri/target` and Rust toolchain, so repeat builds
 are incremental; `npm ci` runs when `package-lock.json` changed.
 
 The publisher itself is `scripts/publish-update.ps1`, which:
@@ -479,23 +483,22 @@ The publisher itself is `scripts/publish-update.ps1`, which:
 2. renames `src-tauri\target\release\bundle\nsis\rDesk_<version>_x64-setup.exe` to
    `rdesk-<version>.exe`,
 3. writes `rdesk-<version>.exe.sha256` next to it, so downloads are checksum-checked,
-4. copies both to `superheavy:~/updates/rdesk/`, checksum first, each landing with a `mv` so
-   a client never sees a half-written installer.
+4. creates the GitHub release `v<version>` (or reuses it when republishing that version) and
+   uploads the installer plus its checksum. Same-named assets are replaced, so a retry never
+   leaves two installers behind.
 
 Useful switches: `-NoBuild` to publish a setup.exe that is already built, `-DryRun` to build
-and hash without uploading, `-SshHost` and `-RemoteRoot` to publish somewhere else. The script
-refuses to upload when the bundle's file name does not carry the version in
-`tauri.conf.json`, because publishing an old build under a new number would make every copy
-offer the same update forever.
+and hash without uploading, `-Repo` and `-Tag` to publish somewhere else, and `-Draft` or
+`-Prerelease` (clients skip both). The script refuses to upload when the bundle's file name does
+not carry the version in `tauri.conf.json`, because publishing an old build under a new number
+would make every copy offer the same update forever.
 
 A copy running anything older opens the update prompt on its next launch and can also be
 checked by hand from Settings → **Updates** → **Check for updates**. **Install now** downloads
-the installer, verifies the sidecar hash when one is present, and starts it in silent update
-mode (`/S /UPDATE /R`): the app quits, the NSIS installer replaces the old build without any
-dialog, and the new build reopens when it is done. Old installers can be deleted whenever they
-are no longer useful; clients ignore anything whose name does not parse. There is no signing
-key: the folder is only reachable from the LAN and the tailnet, and downloads are checksummed
-against the sidecar when it exists.
+the installer, verifies the SHA-256 GitHub reports for the asset (or the published sidecar), and
+starts it in silent update mode (`/S /UPDATE /R`): the app quits, the NSIS installer replaces the
+old build without any dialog, and the new build reopens when it is done. There is no signing key:
+downloads are checksummed, and the release assets are public but unsigned.
 
 Linux builds are updated by rebuilding or upgrading the Nix package (for example
 `nix profile upgrade rdesk` or `nixos-rebuild switch`); the `.exe` publisher below is

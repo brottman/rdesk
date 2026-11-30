@@ -1,27 +1,29 @@
 <#
 .SYNOPSIS
-Builds the NSIS installer and publishes it to the update folder on superheavy.
+Builds the NSIS installer and publishes it as a GitHub release.
 
 .DESCRIPTION
-Publishing is just a file copy. On launch every copy of rDesk reads the folder
-listing at http://superheavy:8099/rdesk/ and offers the highest
-rdesk-<version>.exe it finds there, so no manifest or catalog is written.
+Releases live on https://github.com/brottman/rdesk/releases, which every copy of
+rDesk reads through the public releases API (src-tauri/src/updates.rs). There is
+no server to keep running and no folder listing to maintain.
 
-This script builds the bundle, renames the NSIS setup to that convention,
-writes the .sha256 sidecar the app checks before installing, and copies both
-to ~/updates/rdesk on the update host over your OpenSSH alias. The sidecar is
-uploaded first and both files replace their destination in one rename, so a
-client never sees a newer installer without its checksum.
+Publishing creates the release for the version in src-tauri/tauri.conf.json
+(tag `v<version>`), names the setup `rdesk-<version>.exe`, and uploads it
+together with a `.sha256` sidecar. Republishing the same version replaces the
+existing asset, so a failed upload can simply be retried.
+
+Needs a GitHub token with `contents: write` on the repository, in GITHUB_TOKEN or
+GH_TOKEN. A release is published, not drafted, so running copies see it
+immediately: bump the version before publishing.
 
 The version comes from src-tauri/tauri.conf.json, which is also what the app
-reports at runtime; bump it before publishing.
+reports at runtime.
 
-.PARAMETER SshHost
-OpenSSH host or alias of the update host. Defaults to superheavy.
+.PARAMETER Repo
+owner/name of the repository. Defaults to brottman/rdesk.
 
-.PARAMETER RemoteRoot
-Directory on the host, relative to the SSH user's home. Defaults to "updates",
-so builds land in ~/updates/rdesk/.
+.PARAMETER Tag
+Release tag. Defaults to v<version>.
 
 .PARAMETER NoBuild
 Publish the setup.exe already in the bundle folder instead of building.
@@ -32,7 +34,14 @@ embeds the setup instead of the setup itself. Needed while clients older than
 0.1.10 exist: those builds start the download with CreateProcess, which fails
 with error 740 for the per-machine installer and never shows UAC. The wrapper
 is asInvoker, re-launches itself through the shell, and then runs the embedded
-setup. The plain setup is uploaded alongside for manual installs.
+setup. The plain setup is published as a second asset for manual installs.
+
+.PARAMETER Draft
+Create the release as a draft. Clients do not see drafts, so this is for a
+staged upload you publish by hand on github.com.
+
+.PARAMETER Prerelease
+Mark the release as a prerelease. Clients skip prereleases.
 
 .PARAMETER DryRun
 Build and hash locally, print what would be uploaded, upload nothing.
@@ -48,24 +57,30 @@ npm run publish:update
 #>
 [CmdletBinding()]
 param(
-    [string]$SshHost = 'superheavy',
+    [string]$Repo = 'brottman/rdesk',
 
-    [string]$RemoteRoot = 'updates',
+    [string]$Tag,
 
     [switch]$NoBuild,
 
     [switch]$Bridge,
+
+    [switch]$Draft,
+
+    [switch]$Prerelease,
 
     [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
 
-# Must match APP_KEY in src-tauri/src/updates.rs: the client only reads names
-# that start with "<app>-<version>".
+# Must match APP_KEY in src-tauri/src/updates.rs: the client only reads assets
+# named "<app>-<version>.exe".
 $app = 'rdesk'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$apiRoot = "https://api.github.com/repos/$Repo"
+$uploadRoot = "https://uploads.github.com/repos/$Repo"
 
 function Write-Step {
     param([string]$Message)
@@ -77,31 +92,44 @@ function Write-Detail {
     Write-Host "    $Message" -ForegroundColor DarkGray
 }
 
-# Quote a value for the POSIX shell used by ssh. Ported from the usual
-# single-quote trick so paths with spaces or apostrophes survive.
-function Quote-Posix {
-    param([string]$Value)
-    return "'" + $Value.Replace("'", "'\''") + "'"
-}
-
-function Invoke-Remote {
-    param([Parameter(Mandatory = $true)][string]$Command)
-
-    & ssh $SshHost $Command
-    if ($LASTEXITCODE -ne 0) {
-        throw "ssh failed on ${SshHost}: $Command"
+function Get-Token {
+    foreach ($name in 'GITHUB_TOKEN', 'GH_TOKEN') {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value) { return $value.Trim() }
     }
+    if ($DryRun) { return $null }
+    throw 'Set GITHUB_TOKEN (or GH_TOKEN) to a token with contents:write on the repository.'
 }
 
-function Send-File {
+function Invoke-GitHub {
     param(
-        [Parameter(Mandatory = $true)][string]$LocalPath,
-        [Parameter(Mandatory = $true)][string]$RemotePath
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [string]$Body,
+        [switch]$AllowMissing
     )
 
-    & scp $LocalPath "${SshHost}:${RemotePath}"
-    if ($LASTEXITCODE -ne 0) {
-        throw "scp failed while uploading to ${SshHost}:${RemotePath}"
+    $headers = @{
+        Authorization          = "Bearer $script:token"
+        Accept                 = 'application/vnd.github+json'
+        'X-GitHub-Api-Version' = '2022-11-28'
+        'User-Agent'           = 'rdesk-publisher'
+    }
+
+    try {
+        if ($Body) {
+            return Invoke-RestMethod -Method $Method -Uri $Uri -Headers $headers -Body $Body `
+                -ContentType 'application/json; charset=utf-8'
+        }
+        return Invoke-RestMethod -Method $Method -Uri $Uri -Headers $headers
+    }
+    catch {
+        $status = $null
+        if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) {
+            $status = [int]$_.Exception.Response.StatusCode
+        }
+        if ($AllowMissing -and $status -eq 404) { return $null }
+        throw
     }
 }
 
@@ -130,6 +158,9 @@ if ($version.StartsWith('v') -or $version.StartsWith('V')) {
 if (-not $version) {
     throw 'src-tauri/tauri.conf.json has no version.'
 }
+if (-not $Tag) {
+    $Tag = "v$version"
+}
 # Tauri names the NSIS output after productName ("rDesk"), so the bundle is
 # matched on that name plus the version below.
 $productName = [string]$config.productName
@@ -138,22 +169,14 @@ if (-not $productName) {
 }
 
 $releaseName = "$app-$version.exe"
-$remoteDir = "$RemoteRoot/$app"
-$remoteExe = "$remoteDir/$releaseName"
-$remoteSidecar = "$remoteExe.sha256"
+$sidecarName = "$releaseName.sha256"
 $bundleDir = Join-Path $repoRoot 'src-tauri/target/release/bundle/nsis'
+
+$script:token = Get-Token
 
 Push-Location -LiteralPath $repoRoot
 $tempDir = $null
 try {
-    if (-not $DryRun) {
-        foreach ($tool in 'ssh', 'scp') {
-            if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-                throw "$tool was not found on PATH. Install the OpenSSH client or use -DryRun."
-            }
-        }
-    }
-
     if ($NoBuild) {
         Write-Step 'Skipping the build (-NoBuild)'
     }
@@ -186,6 +209,7 @@ try {
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 
     $localExe = Join-Path $tempDir $releaseName
+    $uploads = @()
     if ($Bridge) {
         Write-Step 'Wrapping the setup in the self-elevating update bridge'
         $makensis = Find-Makensis
@@ -201,53 +225,97 @@ try {
             throw "The bridge was not created at $localExe."
         }
         Write-Detail ("bridge {0:N1} MB" -f ((Get-Item -LiteralPath $localExe).Length / 1MB))
+        # The plain setup goes alongside it, for installs done by hand.
+        $uploads += [pscustomobject]@{
+            Path = $setup.FullName
+            Name = "${app}_setup-$version.exe"
+        }
     }
     else {
         Copy-Item -LiteralPath $setup.FullName -Destination $localExe
     }
+    $uploads = @([pscustomobject]@{ Path = $localExe; Name = $releaseName }) + $uploads
 
     $hash = (Get-FileHash -LiteralPath $localExe -Algorithm SHA256).Hash.ToLowerInvariant()
     $size = (Get-Item -LiteralPath $localExe).Length
     $localSidecar = "$localExe.sha256"
     Set-Content -LiteralPath $localSidecar -Value "$hash  $releaseName" -NoNewline -Encoding ascii
+    $uploads += [pscustomobject]@{ Path = $localSidecar; Name = $sidecarName }
 
     Write-Step "Hashed $releaseName"
     Write-Detail "SHA-256 $hash"
     Write-Detail ("{0:N1} MB" -f ($size / 1MB))
 
     if ($DryRun) {
-        Write-Step 'Dry run: nothing was uploaded'
-        Write-Detail "would upload ${SshHost}:$remoteExe"
-        Write-Detail "would upload ${SshHost}:$remoteSidecar"
+        Write-Step 'Dry run: nothing was published'
+        Write-Detail "would create release $Tag on $Repo"
+        foreach ($upload in $uploads) {
+            Write-Detail "would upload $($upload.Name)"
+        }
         return
     }
 
-    Write-Step "Creating $remoteDir"
-    Invoke-Remote -Command "mkdir -p $(Quote-Posix $remoteDir)"
+    $body = @"
+rDesk $version
 
-    # Upload next to the destination, then rename into place: the sidecar first
-    # so a checksum is always available, the installer second so a listing that
-    # shows the new file already has its hash.
-    $stamp = [Guid]::NewGuid().ToString('N')
-    Write-Step 'Uploading the checksum'
-    Send-File -LocalPath $localSidecar -RemotePath "$remoteSidecar.$stamp.tmp"
-    Write-Step "Uploading $releaseName"
-    Send-File -LocalPath $localExe -RemotePath "$remoteExe.$stamp.tmp"
-    Invoke-Remote -Command (
-        "mv -f $(Quote-Posix "$remoteSidecar.$stamp.tmp") $(Quote-Posix $remoteSidecar) && " +
-        "mv -f $(Quote-Posix "$remoteExe.$stamp.tmp") $(Quote-Posix $remoteExe)"
-    )
+Copies of rDesk older than this version offer it on their next launch.
+"@
 
-    if ($Bridge) {
-        Write-Step 'Uploading the plain setup for manual installs'
-        Send-File -LocalPath $setup.FullName -RemotePath "$remoteDir/rdesk_setup-$version.exe"
+    Write-Step "Creating release $Tag on $Repo"
+    $payload = @{
+        tag_name   = $Tag
+        name       = "rDesk $version"
+        body       = $body
+        draft      = [bool]$Draft
+        prerelease = [bool]$Prerelease
+    } | ConvertTo-Json -Compress
+
+    $release = $null
+    try {
+        $release = Invoke-GitHub -Method Post -Uri "$apiRoot/releases" -Body $payload
+    }
+    catch {
+        # A republish of the same version reuses the existing release.
+        $existing = Invoke-GitHub -Method Get -Uri "$apiRoot/releases/tags/$Tag" -AllowMissing
+        if (-not $existing) { throw }
+        $release = $existing
+        Write-Detail "reusing the existing release (id $($release.id))"
+    }
+    if (-not $release.id) {
+        throw 'GitHub did not return a release id.'
     }
 
-    $url = "http://superheavy:8099/$app/$releaseName"
+    # Same-name assets are replaced so a retry never leaves two installers.
+    $assets = Invoke-GitHub -Method Get -Uri "$apiRoot/releases/$($release.id)/assets"
+    foreach ($upload in $uploads) {
+        $stale = $assets | Where-Object { $_.name -eq $upload.Name }
+        foreach ($asset in $stale) {
+            Write-Detail "removing the previous $($asset.name)"
+            Invoke-GitHub -Method Delete -Uri "$apiRoot/releases/$($release.id)/assets/$($asset.id)" | Out-Null
+        }
+    }
+
+    foreach ($upload in $uploads) {
+        Write-Step "Uploading $($upload.Name)"
+        # curl.exe (shipped with Windows) streams the file; Invoke-RestMethod would
+        # buffer 100+ MB of installer into a string first.
+        & curl.exe -sS -f -X POST `
+            -H "Authorization: Bearer $script:token" `
+            -H 'Content-Type: application/octet-stream' `
+            -H 'User-Agent: rdesk-publisher' `
+            --data-binary "@$($upload.Path)" `
+            "$uploadRoot/releases/$($release.id)/assets?name=$([uri]::EscapeDataString($upload.Name))"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Uploading $($upload.Name) failed with exit code $LASTEXITCODE."
+        }
+        Write-Host ''
+    }
+
+    $url = "https://github.com/$Repo/releases/tag/$Tag"
     Write-Host ''
     Write-Host "Published $app $version" -ForegroundColor Green
-    Write-Detail "Installer: $url"
-    Write-Detail "Checksum:  $url.sha256"
+    Write-Detail "Release:   $url"
+    Write-Detail "Installer: https://github.com/$Repo/releases/download/$Tag/$releaseName"
     Write-Detail 'Running copies offer it on their next launch (Settings > Updates > Check for updates tests it now).'
 }
 finally {

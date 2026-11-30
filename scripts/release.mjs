@@ -3,15 +3,15 @@
  * Publish entry point for both platforms (`npm run publish`).
  *
  * Windows: hands straight to scripts/release.ps1 -NoBump, which builds the
- * NSIS installer and publishes the current version to superheavy.
+ * NSIS installer and publishes the current version as a GitHub release.
  *
  * Linux: the NSIS installer can only be built on Windows, so this copies the
  * checkout to a dedicated build directory on the starship build box over SSH
  * (key auth), runs the same release.ps1 -NoPublish -NoBump there, brings the
- * installer back, and uploads to superheavy from here. The separate build
- * directory keeps the git checkout on starship clean. The upload rules match
- * publish-update.ps1: hash sidecar first, then the installer, each replacing
- * its destination with a rename so a client never sees a partial file.
+ * installer back, and publishes the GitHub release from here. The separate build
+ * directory keeps the git checkout on starship clean. Like publish-update.ps1 it
+ * uploads the checksum next to the installer, and republishing a version
+ * replaces same-named assets so a retry never leaves two of them behind.
  *
  * The version is bumped with the code change (see AGENTS.md), not by this
  * script. Nothing is published if the build fails.
@@ -81,11 +81,10 @@ const buildDir = (
 ).replace(/\\/g, "/");
 const buildTarget = `${buildUser}@${buildHost}`;
 
-/** Update host. Override with RELEASE_PUBLISH_HOST / _USER / _ROOT. */
-const publishHost = process.env.RELEASE_PUBLISH_HOST || "superheavy";
-const publishUser = process.env.RELEASE_PUBLISH_USER || "brian";
-const publishRoot = process.env.RELEASE_PUBLISH_ROOT || "updates";
-const publishTarget = `${publishUser}@${publishHost}`;
+/** Release target. Override with RELEASE_PUBLISH_REPO. */
+const publishRepo = process.env.RELEASE_PUBLISH_REPO || "brottman/rdesk";
+const publishApi = `https://api.github.com/repos/${publishRepo}`;
+const publishUploads = `https://uploads.github.com/repos/${publishRepo}`;
 
 const sshOptions = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
 
@@ -139,6 +138,102 @@ function powershell(target, script, options = {}) {
     return ssh(target, powershellCommand(script), options);
 }
 
+/** GitHub API headers. Returns the status and the parsed body, if any. */
+async function githubRequest(token, method, url, body) {
+    const headers = {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": `${app}-publisher`,
+    };
+    if (body !== undefined) headers["Content-Type"] = "application/json; charset=utf-8";
+    const response = await fetch(url, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await response.text();
+    let parsed = null;
+    try {
+        parsed = text ? JSON.parse(text) : null;
+    } catch {
+        parsed = null;
+    }
+    return { ok: response.ok, status: response.status, text, data: parsed };
+}
+
+/**
+ * Create (or reuse) the release for this version and upload its assets.
+ *
+ * A release is published rather than drafted, so running copies see it on their
+ * next check. The tag is created from the version, which is why the version has
+ * to be bumped before publishing. Republishing the same version replaces
+ * same-named assets and leaves the rest alone, so a failed upload can simply be
+ * retried. Runs on the release machine, so the installer is read into memory
+ * once rather than streamed.
+ */
+async function publishRelease({ token, tag, version, assets }) {
+    step(`Creating release ${tag} on ${publishRepo}`);
+    const created = await githubRequest(token, "POST", `${publishApi}/releases`, {
+        tag_name: tag,
+        name: `${app} ${version}`,
+        body: [
+            `${app} ${version}`,
+            "",
+            `Copies of ${app} older than this version offer it on their next launch.`,
+        ].join("\n"),
+        draft: false,
+        prerelease: false,
+    });
+
+    let release = created.data;
+    if (!created.ok) {
+        const existing = await githubRequest(token, "GET", `${publishApi}/releases/tags/${tag}`);
+        if (!existing.ok || !existing.data?.id) {
+            abort(`Could not create the release:\n${created.text.trim()}`);
+        }
+        release = existing.data;
+        detail(`reusing the existing release (id ${release.id})`);
+    }
+    if (!release?.id) abort("GitHub did not return a release id.");
+
+    const listed = await githubRequest(token, "GET", `${publishApi}/releases/${release.id}/assets`);
+    const previous = listed.ok && Array.isArray(listed.data) ? listed.data : [];
+    for (const [name] of assets) {
+        for (const asset of previous.filter((item) => item.name === name)) {
+            detail(`removing the previous ${asset.name}`);
+            await githubRequest(token, "DELETE", `${publishApi}/releases/${release.id}/assets/${asset.id}`);
+        }
+    }
+
+    const uploaded = [];
+    for (const [name, file] of assets) {
+        step(`Uploading ${name}`);
+        detail(`${(fs.statSync(file).size / 1024 / 1024).toFixed(1)} MB`);
+        const body = fs.readFileSync(file);
+        const response = await fetch(
+            `${publishUploads}/releases/${release.id}/assets?name=${encodeURIComponent(name)}`,
+            {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    Accept: "application/vnd.github+json",
+                    "Content-Type": "application/octet-stream",
+                    "User-Agent": `${app}-publisher`,
+                },
+                body,
+            },
+        );
+        if (!response.ok) {
+            abort(`Uploading ${name} failed (${response.status}):\n${await response.text()}`);
+        }
+        const asset = await response.json();
+        uploaded.push(asset.browser_download_url ?? name);
+    }
+
+    return uploaded;
+}
+
 /**
  * Stream a remote command to this terminal. PowerShell repeats every Write-Host
  * line as a serialised CLIXML blob on stderr when its output is redirected, so
@@ -167,11 +262,6 @@ function stream(target, command) {
             resolve(code ?? 1);
         });
     });
-}
-
-/** Quote for the POSIX shell used by ssh on the Linux update host. */
-function posix(value) {
-    return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 function localVersion() {
@@ -205,7 +295,8 @@ function parseOptions(argv) {
                     "",
                     "Windows builds locally; Linux builds in a separate directory on starship over SSH.",
                     "Env: RELEASE_BUILD_HOST/_USER/_HOME/_DIR,",
-                    "     RELEASE_PUBLISH_HOST/_USER/_ROOT",
+                    "     RELEASE_PUBLISH_REPO",
+                    "     GITHUB_TOKEN (or GH_TOKEN) with contents:write on the repository",
                 ].join("\n"),
             );
             process.exit(0);
@@ -227,7 +318,7 @@ const current = localVersion();
 if (options.dryRun) {
     step(`Would publish ${app} ${current} (no version bump)`);
     detail(`build on ${buildTarget} at ${buildDir}`);
-    detail(`publish ${options.noPublish ? "(skipped)" : `to ${publishTarget}:${publishRoot}/${app}`}`);
+    detail(`publish ${options.noPublish ? "(skipped)" : `to ${publishRepo} releases`}`);
     process.exit(0);
 }
 
@@ -399,10 +490,16 @@ try {
         process.exit(0);
     }
 
-    step(`Publishing ${installerName} to ${publishTarget}`);
-    const publishLogin = ssh(publishTarget, "true");
-    if (publishLogin.status !== 0) {
-        abort(`Cannot log in to ${publishTarget}:\n${cleanOutput(publishLogin)}`);
+    step(`Publishing ${installerName} to ${publishRepo} releases`);
+
+    const token = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "").trim();
+    if (!token) {
+        abort(
+            [
+                "Set GITHUB_TOKEN (or GH_TOKEN) to a token with contents:write on the repository.",
+                "Nothing was published; the installer is still in the bundle folder.",
+            ].join("\n"),
+        );
     }
 
     const hash = createHash("sha256").update(fs.readFileSync(localExe)).digest("hex");
@@ -410,36 +507,21 @@ try {
     fs.writeFileSync(sidecar, `${hash}  ${installerName}`);
     detail(`SHA-256 ${hash}`);
 
-    const remoteDir = `${publishRoot}/${app}`;
-    const remoteExe = `${remoteDir}/${installerName}`;
-    const remoteSidecar = `${remoteExe}.sha256`;
-    const mkdir = ssh(publishTarget, `mkdir -p ${posix(remoteDir)}`);
-    if (mkdir.status !== 0) abort(`Could not create ${remoteDir}:\n${cleanOutput(mkdir)}`);
-
-    const stamp = randomUUID().replace(/-/g, "");
-    const tmpSidecar = `${remoteSidecar}.${stamp}.tmp`;
-    const tmpExe = `${remoteExe}.${stamp}.tmp`;
-    for (const [local, remotePath, label] of [
-        [sidecar, tmpSidecar, "checksum"],
-        [localExe, tmpExe, "installer"],
-    ]) {
-        const sent = scp([local, `${publishTarget}:${remotePath}`], {
-            stdio: ["ignore", "inherit", "inherit"],
-        });
-        if (sent.status !== 0) abort(`Could not upload the ${label}.`);
-    }
-    // nginx runs as its own user under a 0755 tree, and scp lands files 0600;
-    // make them world-readable or the update folder answers 403.
-    const move = ssh(
-        publishTarget,
-        `mv -f ${posix(tmpSidecar)} ${posix(remoteSidecar)} && mv -f ${posix(tmpExe)} ${posix(remoteExe)} && chmod 644 ${posix(remoteSidecar)} ${posix(remoteExe)}`,
-    );
-    if (move.status !== 0) abort(`Could not move the files into place:\n${cleanOutput(move)}`);
+    const tag = `v${remote.version}`;
+    const uploaded = await publishRelease({
+        token,
+        tag,
+        version: remote.version,
+        assets: [
+            [installerName, localExe],
+            [`${installerName}.sha256`, sidecar],
+        ],
+    });
 
     step(`Published ${app} ${remote.version}`);
-    detail(`Installer: http://${publishHost}:8099/${app}/${installerName}`);
-    detail(`Checksum:  http://${publishHost}:8099/${app}/${installerName}.sha256`);
-    detail("Running copies offer it on their next launch (Settings > About > Check for updates tests it now).");
+    detail(`Release:   https://github.com/${publishRepo}/releases/tag/${tag}`);
+    for (const asset of uploaded) detail(`Installer: ${asset}`);
+    detail("Running copies offer it on their next launch (Settings > Updates > Check for updates tests it now).");
 } finally {
     if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
 }

@@ -7,7 +7,7 @@ side owns the capture, input, transport, relay, and agent code; the React side o
 
 Bump the patch version after every change to source, configuration, build scripts, or release
 scripts. Do not leave a code change sitting under a version that has already been published:
-the update folder compares file names, so an old version is invisible to running copies.
+each release is tagged with its version, so an old tag is invisible to running copies.
 
 This is a Cargo workspace, so the crate version lives in one place and every member inherits it:
 
