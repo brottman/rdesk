@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build rDesk as a signed Android *release* APK and publish it to ~/projects.
+# Build rDesk as a signed Android *release* APK and publish it to the home folder.
 #
 #   npm run build:apk                      # universal APK (runs on any device)
 #   npm run build:apk -- --target aarch64  # one ABI: smaller, faster to build
 #   npm run build:apk -- --install         # also `adb install -r` it afterwards
 #
-# The deliverable is always ~/projects/rDesk-release.apk. Nothing else counts.
+# The deliverable is always ~/rDesk-release.apk. Nothing else counts.
 #
 # rDesk is a viewer on Android: capture and input injection have no backend
 # there, so the APK can connect to a Windows or Linux host but cannot host.
@@ -14,8 +14,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT_NAME="rdesk"
 APK_NAME="rDesk-release.apk"
-PROJECTS_DIR="${SYSMGR_PROJECTS_DIR:-$HOME/projects}"
-APK_DEST="$PROJECTS_DIR/$APK_NAME"
+APK_DIR="${SYSMGR_APK_DIR:-$HOME}"
+APK_DEST="$APK_DIR/$APK_NAME"
 ANDROID_DIR="$ROOT_DIR/src-tauri/gen/android"
 KEY_DIR="${RDESK_KEY_DIR:-$HOME/.android-keys}"
 KEYSTORE="$KEY_DIR/rdesk-release.jks"
@@ -207,7 +207,7 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 "$JAVA_HOME/bin/java" -jar "$APKSIGNER_JAR" verify --print-certs "$WORK_DIR/signed.apk" >/dev/null \
   || die "signed APK failed verification."
 
-mkdir -p "$PROJECTS_DIR"
+mkdir -p "$APK_DIR"
 cp -f "$WORK_DIR/signed.apk" "$APK_DEST"
 
 # Fail loudly if the published file is not a signed release APK, so a debug or

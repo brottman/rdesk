@@ -54,7 +54,7 @@ stay public: the update check is unauthenticated and the app ships no token.
 
 ## Android
 
-`npm run build:apk` builds a signed release APK and copies it to `~/projects/rDesk-release.apk`.
+`npm run build:apk` builds a signed release APK and copies it to `~/rDesk-release.apk`.
 The Android build is a viewer only: `arboard`, `rfd`, `tauri-plugin-window-state`, and `ureq`
 are desktop-only dependencies, capture and input fall back to the `not(any(windows, linux))`
 stubs, and `updates_mobile.rs` stands in for the GitHub updater. Keep new UI code behind

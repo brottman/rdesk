@@ -436,7 +436,7 @@ npm run build:apk -- --target aarch64    # one ABI, much faster
 npm run build:apk -- --install           # and `adb install -r` it
 ```
 
-The deliverable is always `~/projects/rDesk-release.apk`. The script generates the
+The deliverable is always `~/rDesk-release.apk`. The script generates the
 Android project on first use (`src-tauri/gen/android`, gitignored), builds, zipaligns,
 and signs with `~/.android-keys/rdesk-release.jks`, which it creates once. **Back that
 keystore up**: it is the only key that can update an APK already installed.
