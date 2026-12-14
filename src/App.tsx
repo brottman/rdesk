@@ -9,6 +9,10 @@ import {
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { MasterPasswordDialog } from "./components/MasterPasswordDialog";
 import { Logo } from "./components/Logo";
+import {
+  PendingConnectionView,
+  type PendingSession,
+} from "./components/PendingConnectionView";
 import { SessionTabs } from "./components/SessionTabs";
 import { Sidebar, type NavPage } from "./components/Sidebar";
 import { ToastStack, type ToastData, type ToastKind } from "./components/Toast";
@@ -33,6 +37,7 @@ import {
   type SavedDevice,
   type ViewerClosed,
   isMobilePlatform,
+  presetId,
 } from "./lib/types";
 
 interface ReconnectTarget {
@@ -58,16 +63,21 @@ export default function App() {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [savedDevices, setSavedDevices] = useState<SavedDevice[]>([]);
   const [addressBook, setAddressBook] = useState<AddressBookEntry[]>([]);
-  const [pendingTarget, setPendingTarget] = useState<string | null>(null);
   const [status, setStatus] = useState<HostStatus | null>(null);
   const [sessions, setSessions] = useState<SessionTab[]>([]);
+  const [pendingSessions, setPendingSessions] = useState<PendingSession[]>([]);
+  const pendingSessionsRef = useRef<PendingSession[]>([]);
+  const pendingSeq = useRef(0);
+  const savedDevicesRef = useRef<SavedDevice[]>([]);
+  savedDevicesRef.current = savedDevices;
+  const configRef = useRef<AppConfig | null>(null);
+  configRef.current = config;
   const [activeViewerId, setActiveViewerId] = useState<number | null>(null);
   const [approvalWaiting, setApprovalWaiting] = useState<ApprovalWaiting | null>(
     null,
   );
   const [incomingRequest, setIncomingRequest] =
     useState<ConnectionRequest | null>(null);
-  const [connectError, setConnectError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastData[]>([]);
   const [bootError, setBootError] = useState<string | null>(null);
   const [booted, setBooted] = useState(false);
@@ -436,59 +446,6 @@ export default function App() {
     [config, notify],
   );
 
-  const connect = useCallback(
-    async (
-      target: string,
-      password: string,
-      preset: PresetId,
-      address: string,
-      mode: AuthMode,
-    ) => {
-      setApprovalWaiting(null);
-      setConnectError(null);
-      try {
-        const info = await api.connectPeer(
-          target,
-          address,
-          mode,
-          password,
-          preset,
-        );
-        // Connecting to this same machine (a loopback test) stays out of the
-        // pickers and the address book.
-        if (!config || info.hostId !== config.id) {
-          addRecent(target, info.hostname || target, info.hostId);
-          void api
-            .touchAddressEntry(target, info.hostname || target, info.hostId)
-            .then(setAddressBook)
-            .catch(() => undefined);
-        }
-        setApprovalWaiting(null);
-        const reconnect: ReconnectTarget = {
-          target,
-          address,
-          mode,
-          password,
-          preset,
-        };
-        setSessions((current) => [
-          ...current.filter((session) => session.info.viewerId !== info.viewerId),
-          { info, reconnect },
-        ]);
-        setActiveViewerId(info.viewerId);
-        notify(`Connected to ${info.hostname}`, "success");
-        return info;
-      } catch (error) {
-        const message = errorText(error);
-        setApprovalWaiting(null);
-        setConnectError(message);
-        notify(message, "error");
-        return null;
-      }
-    },
-    [notify, config?.id],
-  );
-
   const respondToRequest = useCallback(
     async (accept: boolean) => {
       if (!incomingRequest) return;
@@ -508,31 +465,6 @@ export default function App() {
     },
     [incomingRequest, notify],
   );
-
-  const rememberSessionPassword = useCallback(
-    (viewerId: number, password: string) => {
-      setSessions((current) =>
-        current.map((session) =>
-          session.info.viewerId === viewerId && session.reconnect
-            ? {
-                ...session,
-                reconnect: { ...session.reconnect, password },
-              }
-            : session,
-        ),
-      );
-    },
-    [],
-  );
-
-  const loadSavedPassword = useCallback(async (hostId: string) => {
-    try {
-      return await api.getSavedPassword(hostId);
-    } catch (error) {
-      notify(errorText(error), "error");
-      return null;
-    }
-  }, [notify]);
 
   const forgetSavedPassword = useCallback(
     async (hostId: string) => {
@@ -564,6 +496,198 @@ export default function App() {
     [notify],
   );
 
+  const patchPending = useCallback(
+    (
+      id: number,
+      patch:
+        | Partial<PendingSession>
+        | ((pending: PendingSession) => Partial<PendingSession>),
+    ) => {
+      const next = pendingSessionsRef.current.map((pending) =>
+        pending.id === id
+          ? {
+              ...pending,
+              ...(typeof patch === "function" ? patch(pending) : patch),
+            }
+          : pending,
+      );
+      pendingSessionsRef.current = next;
+      setPendingSessions(next);
+    },
+    [],
+  );
+
+  const removePending = useCallback((id: number) => {
+    const next = pendingSessionsRef.current.filter((pending) => pending.id !== id);
+    pendingSessionsRef.current = next;
+    setPendingSessions(next);
+  }, []);
+
+  const startPendingConnect = useCallback(
+    async (id: number, password: string, mode: AuthMode, fromSaved: boolean) => {
+      const pending = pendingSessionsRef.current.find((item) => item.id === id);
+      if (!pending) return;
+      patchPending(id, {
+        password,
+        mode,
+        phase: "connecting",
+        error: null,
+        saved: fromSaved,
+      });
+      setApprovalWaiting(null);
+      try {
+        const info = await api.connectPeer(
+          pending.target,
+          pending.address || pending.target,
+          mode,
+          password,
+          pending.preset,
+        );
+        const latest = pendingSessionsRef.current.find((item) => item.id === id);
+        if (!latest) {
+          // The tab was closed while the connection was completing.
+          void api.disconnectPeer(info.viewerId).catch(() => undefined);
+          return;
+        }
+        removePending(id);
+        if (!configRef.current || info.hostId !== configRef.current.id) {
+          addRecent(pending.target, info.hostname || pending.target, info.hostId);
+          void api
+            .touchAddressEntry(
+              pending.target,
+              info.hostname || pending.target,
+              info.hostId,
+            )
+            .then(setAddressBook)
+            .catch(() => undefined);
+        }
+        const finalPassword = latest.password;
+        const reconnect: ReconnectTarget = {
+          target: pending.target,
+          address: pending.address || pending.target,
+          mode: latest.mode,
+          password: finalPassword,
+          preset: pending.preset,
+        };
+        setApprovalWaiting(null);
+        setSessions((current) => [
+          ...current.filter((session) => session.info.viewerId !== info.viewerId),
+          { info, reconnect },
+        ]);
+        setActiveViewerId(info.viewerId);
+        notify(`Connected to ${info.hostname}`, "success");
+        if (latest.remember && finalPassword && !latest.saved) {
+          void saveDevicePassword(
+            info.hostId || pending.target,
+            info.hostname || pending.target,
+            pending.target,
+            finalPassword,
+          );
+        }
+      } catch (error) {
+        if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
+        const message = errorText(error);
+        setApprovalWaiting(null);
+        patchPending(id, { phase: "error", error: message });
+        notify(message, "error");
+      }
+    },
+    [notify, patchPending, removePending, saveDevicePassword],
+  );
+
+  const runPendingContact = useCallback(
+    async (id: number) => {
+      const pending = pendingSessionsRef.current.find((item) => item.id === id);
+      if (!pending) return;
+      patchPending(id, { phase: "contacting", error: null });
+      try {
+        const found = await api.contactPeer(pending.target);
+        if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
+        patchPending(id, {
+          hostname: found.hostname || pending.hostname || pending.target,
+          hostId: found.hostId || pending.hostId,
+          address: found.address || "",
+        });
+        const hostId = found.hostId || pending.hostId;
+        const savedDevice = savedDevicesRef.current.find(
+          (device) =>
+            (hostId && device.hostId === hostId) || device.target === pending.target,
+        );
+        let initialPassword = "";
+        if (savedDevice) {
+          try {
+            initialPassword = (await api.getSavedPassword(savedDevice.hostId)) || "";
+          } catch {
+            // A read failure just means asking for the password.
+          }
+        }
+        if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
+        if (initialPassword) {
+          notify("Saved password loaded", "success");
+          await startPendingConnect(id, initialPassword, "password", true);
+        } else {
+          patchPending(id, { phase: "password" });
+        }
+      } catch (error) {
+        if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
+        patchPending(id, { phase: "error", error: errorText(error) });
+      }
+    },
+    [notify, patchPending, startPendingConnect],
+  );
+
+  const openConnection = useCallback(
+    (request: {
+      target: string;
+      hostname?: string;
+      hostId?: string;
+      preset?: PresetId;
+    }) => {
+      const id = --pendingSeq.current;
+      const pending: PendingSession = {
+        id,
+        target: request.target,
+        hostname: request.hostname || "",
+        hostId: request.hostId || "",
+        address: "",
+        preset: request.preset || presetId(configRef.current?.viewerPreset || "balanced"),
+        password: "",
+        remember: true,
+        mode: "password",
+        phase: "contacting",
+        error: null,
+        saved: false,
+      };
+      pendingSessionsRef.current = [...pendingSessionsRef.current, pending];
+      setPendingSessions(pendingSessionsRef.current);
+      setActiveViewerId(id);
+      void runPendingContact(id);
+    },
+    [runPendingContact],
+  );
+
+  const sendPendingProof = useCallback(
+    async (id: number, password: string) => {
+      patchPending(id, { password });
+      try {
+        await api.sendPasswordProof(password);
+      } catch (error) {
+        const message = errorText(error);
+        patchPending(id, { error: message });
+        notify(message, "error");
+      }
+    },
+    [notify, patchPending],
+  );
+
+  const cancelPending = useCallback(
+    (id: number) => {
+      removePending(id);
+      setApprovalWaiting(null);
+    },
+    [removePending],
+  );
+
   const saveAddressEntry = useCallback(
     async (draft: AddressEntryDraft) => {
       try {
@@ -592,11 +716,16 @@ export default function App() {
     [notify],
   );
 
-  const connectFromAddressBook = useCallback((entry: AddressBookEntry) => {
-    setActiveViewerId(null);
-    setPendingTarget(entry.target);
-    setPage("home");
-  }, []);
+  const connectFromAddressBook = useCallback(
+    (entry: AddressBookEntry) => {
+      openConnection({
+        target: entry.target,
+        hostname: entry.label,
+        hostId: entry.hostId || undefined,
+      });
+    },
+    [openConnection],
+  );
 
   const closeSession = useCallback(
     (viewerId: number) => {
@@ -625,13 +754,19 @@ export default function App() {
   useEffect(() => {
     if (activeViewerId === null) return;
     if (sessions.some((session) => session.info.viewerId === activeViewerId)) return;
+    if (pendingSessions.some((pending) => pending.id === activeViewerId)) return;
+    const lastSession = sessions[sessions.length - 1];
+    const lastPending = pendingSessions[pendingSessions.length - 1];
     setActiveViewerId(
-      sessions.length > 0 ? sessions[sessions.length - 1].info.viewerId : null,
+      lastSession?.info.viewerId ?? lastPending?.id ?? null,
     );
-  }, [sessions, activeViewerId]);
+  }, [sessions, pendingSessions, activeViewerId]);
 
   const activeSession =
     sessions.find((session) => session.info.viewerId === activeViewerId) ?? null;
+  const activePending =
+    pendingSessions.find((pending) => pending.id === activeViewerId) ?? null;
+  const viewerActive = !!activeSession || !!activePending;
 
   const saveConfig = useCallback(
     async (next: AppConfig) => {
@@ -779,7 +914,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <Sidebar
-        page={activeSession ? null : page}
+        page={viewerActive ? null : page}
         running={status.running}
         connected={status.connected}
         peer={status.peer}
@@ -810,24 +945,34 @@ export default function App() {
         onSoon={(feature) => notify(`${feature} is not part of this MVP yet.`, "info")}
       />
       <div className="workspace">
-        {sessions.length > 0 && (
+        {(sessions.length > 0 || pendingSessions.length > 0) && (
           <SessionTabs
-            sessions={sessions.map((session) => ({
-              viewerId: session.info.viewerId,
-              hostname: session.info.hostname,
-              peerAddr: session.info.peerAddr,
-            }))}
+            sessions={[
+              ...sessions.map((session) => ({
+                viewerId: session.info.viewerId,
+                hostname: session.info.hostname,
+                peerAddr: session.info.peerAddr,
+              })),
+              ...pendingSessions.map((pending) => ({
+                viewerId: pending.id,
+                hostname: pending.hostname || pending.target,
+                peerAddr: pending.address || pending.target,
+              })),
+            ]}
             activeViewerId={activeViewerId}
             onSelect={setActiveViewerId}
-            onClose={closeSession}
+            onClose={(id) => {
+              if (id < 0) cancelPending(id);
+              else closeSession(id);
+            }}
             onNew={() => {
               setActiveViewerId(null);
               setPage("home");
             }}
           />
         )}
-        <main className={`main-area ${activeSession ? "viewer-active" : ""}`}>
-          <div className={`page-pane ${activeSession ? "is-hidden" : ""}`}>
+        <main className={`main-area ${viewerActive ? "viewer-active" : ""}`}>
+          <div className={`page-pane ${viewerActive ? "is-hidden" : ""}`}>
             {page === "home" ? (
               <HomePage
                 config={config}
@@ -839,20 +984,12 @@ export default function App() {
                 onStopHost={stopHost}
                 onToggleAllowInput={toggleAllowInput}
                 onMonitorChange={changeMonitor}
-                onConnect={connect}
-                connectError={connectError}
-                onDismissConnectError={() => setConnectError(null)}
-                approvalWaiting={approvalWaiting}
+                onOpenConnection={openConnection}
                 savedDevices={savedDevices}
-                onLoadSavedPassword={loadSavedPassword}
-                onSavePassword={saveDevicePassword}
-                onRememberSessionPassword={rememberSessionPassword}
                 onChangePassword={changePassword}
                 onRegeneratePassword={regeneratePassword}
                 onOpenSettings={() => setPage("settings")}
                 onApplyRelay={applyRelaySettings}
-                pendingTarget={pendingTarget}
-                onPendingTargetUsed={() => setPendingTarget(null)}
                 notify={notify}
               />
             ) : page === "address" ? (
@@ -903,6 +1040,31 @@ export default function App() {
               </div>
             );
           })}
+          {pendingSessions.map((pending) => (
+            <div
+              key={pending.id}
+              className={`viewer-pane ${pending.id === activeViewerId ? "is-active" : ""}`}
+            >
+              <PendingConnectionView
+                pending={pending}
+                approvalWaiting={approvalWaiting}
+                onChangePassword={(password) =>
+                  patchPending(pending.id, { password, error: null })
+                }
+                onToggleRemember={(remember) =>
+                  patchPending(pending.id, { remember })
+                }
+                onConnect={(password, mode) =>
+                  void startPendingConnect(pending.id, password, mode, false)
+                }
+                onSendProof={(password) =>
+                  void sendPendingProof(pending.id, password)
+                }
+                onRetryContact={() => void runPendingContact(pending.id)}
+                onClose={() => cancelPending(pending.id)}
+              />
+            </div>
+          ))}
         </main>
       </div>
       <ToastStack

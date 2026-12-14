@@ -22,21 +22,14 @@ import { Switch } from "../components/Switch";
 import { api, errorText } from "../lib/api";
 import { readRecent, relativeTime, type RecentSession } from "../lib/recent";
 import {
-  PRESETS,
   formatAppVersion,
   formatId,
   isMobilePlatform,
-  presetId,
   type AppConfig,
   type HostStatus,
   type LocalInfo,
   type Monitor as MonitorInfo,
-  type ApprovalWaiting,
-  type AuthMode,
-  type ConnectInfo,
-  type ContactInfo,
   type Peer,
-  type PresetId,
   type RelayDevice,
   type SavedDevice,
 } from "../lib/types";
@@ -57,31 +50,16 @@ interface HomePageProps {
   onStopHost: () => Promise<boolean>;
   onToggleAllowInput: (enabled: boolean) => Promise<boolean>;
   onMonitorChange: (index: number) => Promise<boolean>;
-  onConnect: (
-    target: string,
-    password: string,
-    preset: PresetId,
-    address: string,
-    mode: AuthMode,
-  ) => Promise<ConnectInfo | null>;
-  connectError: string | null;
-  onDismissConnectError: () => void;
-  approvalWaiting: ApprovalWaiting | null;
+  onOpenConnection: (request: {
+    target: string;
+    hostname?: string;
+    hostId?: string;
+  }) => void;
   savedDevices: SavedDevice[];
-  onLoadSavedPassword: (hostId: string) => Promise<string | null>;
-  onSavePassword: (
-    hostId: string,
-    label: string,
-    target: string,
-    password: string,
-  ) => Promise<boolean>;
-  onRememberSessionPassword: (viewerId: number, password: string) => void;
   onChangePassword: (password: string) => Promise<boolean>;
   onRegeneratePassword: () => Promise<boolean>;
   onOpenSettings: () => void;
   onApplyRelay: (url: string, secret: string) => Promise<void>;
-  pendingTarget: string | null;
-  onPendingTargetUsed: () => void;
   notify: (message: string, kind?: ToastKind) => void;
 }
 
@@ -95,44 +73,25 @@ export function HomePage({
   onStopHost,
   onToggleAllowInput,
   onMonitorChange,
-  onConnect,
-  connectError,
-  onDismissConnectError,
-  approvalWaiting,
+  onOpenConnection,
   savedDevices,
-  onLoadSavedPassword,
-  onSavePassword,
-  onRememberSessionPassword,
   onChangePassword,
   onRegeneratePassword,
   onOpenSettings,
   onApplyRelay,
-  pendingTarget,
-  onPendingTargetUsed,
   notify,
 }: HomePageProps) {
   const running = !!status?.running;
   const connected = !!status?.connected;
   const [showPassword, setShowPassword] = useState(false);
-  const [showConnectPassword, setShowConnectPassword] = useState(false);
   const [target, setTarget] = useState("");
-  const [password, setPassword] = useState("");
-  const [rememberPassword, setRememberPassword] = useState(true);
-  const [preset, setPreset] = useState<PresetId>(presetId(config.viewerPreset));
   const [showRegen, setShowRegen] = useState(false);
   const [editingPassword, setEditingPassword] = useState(false);
   const [passwordDraft, setPasswordDraft] = useState("");
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [connectingMode, setConnectingMode] = useState<AuthMode | null>(null);
   const [relaySetupOpen, setRelaySetupOpen] = useState(false);
   const [hostBusy, setHostBusy] = useState(false);
-  const [contacting, setContacting] = useState(false);
-  const [connecting, setConnecting] = useState(false);
-  const [contact, setContact] = useState<(ContactInfo & { inputTarget: string }) | null>(
-    null,
-  );
-  const [formError, setFormError] = useState<string | null>(null);
   const [recent, setRecent] = useState<RecentSession[]>([]);
   const [peers, setPeers] = useState<Peer[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -143,24 +102,14 @@ export function HomePage({
   const [relayCheck, setRelayCheck] = useState<{ ok: boolean; text: string } | null>(
     null,
   );
-  const passwordRef = useRef<HTMLInputElement>(null);
   const scanningRef = useRef(false);
   const relayDevicesRef = useRef(false);
-  const connectPromise = useRef<Promise<ConnectInfo | null> | null>(null);
-  const loadedFromSaved = useRef(false);
-  const rememberRef = useRef(rememberPassword);
-  rememberRef.current = rememberPassword;
-  const contactSeq = useRef(0);
   const lastRelayCheck = useRef("");
 
   useEffect(() => {
     setRecent(readRecent());
     void scan();
   }, []);
-
-  useEffect(() => {
-    setPreset(presetId(config.viewerPreset));
-  }, [config.viewerPreset]);
 
   // The relay list is a live snapshot, so refresh it while Home is open.
   useEffect(() => {
@@ -169,16 +118,6 @@ export function HomePage({
     const timer = window.setInterval(() => void loadRelayDevices(), 10000);
     return () => window.clearInterval(timer);
   }, [config.relayUrl, config.relaySecret]);
-
-  // A connection started from the address book arrives as a target. Start the
-  // contact flow immediately and clear it so returning here later is blank.
-  useEffect(() => {
-    if (!pendingTarget) return;
-    const next = pendingTarget;
-    onPendingTargetUsed();
-    setTarget(next);
-    void startContact(next);
-  }, [pendingTarget]);
 
   useEffect(() => {
     const url = config.relayUrl.trim();
@@ -210,13 +149,6 @@ export function HomePage({
 
   const savedByHost = useMemo(
     () => new Map(savedDevices.map((device) => [device.hostId, device])),
-    [savedDevices],
-  );
-
-  // A direct IP:port contact has no 9-digit ID until the host answers, so the
-  // entry is also found by the address the user typed.
-  const savedByTarget = useMemo(
-    () => new Map(savedDevices.map((device) => [device.target, device])),
     [savedDevices],
   );
 
@@ -374,175 +306,37 @@ export function HomePage({
     }
   }
 
-  async function beginConnect(
-    confirmed: ContactInfo & { inputTarget: string },
-    initialPassword: string,
-    mode: AuthMode,
-  ) {
-    if (connecting) return;
-    setFormError(null);
-    setConnecting(true);
-    setConnectingMode(mode);
-    const pending = onConnect(
-      confirmed.inputTarget,
-      initialPassword,
-      preset,
-      confirmed.address,
-      mode,
-    );
-    connectPromise.current = pending;
-    try {
-      const info = await pending;
-      if (info) {
-        setPassword("");
-        // The password is only known to be correct after the host accepts, so
-        // save it now. A password loaded from the vault is already stored.
-        // The host's full ID is not known for an IP:port contact until it
-        // answers, so save under the greeting's ID rather than requiring one
-        // up front.
-        if (rememberRef.current && initialPassword && !loadedFromSaved.current) {
-          await onSavePassword(
-            info.hostId || confirmed.inputTarget,
-            info.hostname || confirmed.hostname || confirmed.inputTarget,
-            confirmed.inputTarget,
-            initialPassword,
-          );
-        }
-        // The session is open in its own tab. Drop the contact flow so going
-        // back to Remote Control starts with an empty address field ready for
-        // the next connection.
-        resetContact();
-        setTarget("");
-        setRecent(readRecent());
-      }
-    } finally {
-      connectPromise.current = null;
-      setConnecting(false);
-      setConnectingMode(null);
-    }
-  }
-
-  async function startContact(targetToUse: string, expectedHostId?: string) {
-    const cleanTarget = targetToUse.trim();
-    if (!cleanTarget) {
-      setFormError("Enter a remote ID or an IP address.");
-      return;
-    }
-    if (connecting) return;
-    const seq = ++contactSeq.current;
-    setFormError(null);
-    setContact(null);
-    setPassword("");
-    setRememberPassword(true);
-    loadedFromSaved.current = false;
-    setContacting(true);
-    try {
-      const found = await api.contactPeer(cleanTarget);
-      if (seq !== contactSeq.current) return;
-      setContact({ ...found, inputTarget: cleanTarget });
-      const hostId = found.hostId || expectedHostId || "";
-      const savedDevice =
-        (hostId ? savedByHost.get(hostId) : undefined) ??
-        savedByTarget.get(cleanTarget);
-      let initialPassword = "";
-      if (savedDevice) {
-        const saved = await onLoadSavedPassword(savedDevice.hostId);
-        if (seq !== contactSeq.current) return;
-        if (saved !== null) {
-          initialPassword = saved;
-          loadedFromSaved.current = true;
-          setPassword(saved);
-          notify("Saved password loaded", "success");
-        }
-      }
-      window.setTimeout(() => passwordRef.current?.focus(), 60);
-      // A remembered password can connect immediately in password mode (the
-      // host verifies it and never shows an approval prompt). Without one,
-      // wait for the user to press Connect so a typed password can be used
-      // directly instead of opening an approval request first.
-      if (initialPassword) {
-        void beginConnect({ ...found, inputTarget: cleanTarget }, initialPassword, "password");
-      }
-    } catch (error) {
-      if (seq === contactSeq.current) setFormError(errorText(error));
-    } finally {
-      if (seq === contactSeq.current) setContacting(false);
-    }
-  }
-
-  function resetContact() {
-    contactSeq.current += 1;
-    setContact(null);
-    setPassword("");
-    setRememberPassword(true);
-    loadedFromSaved.current = false;
-    setFormError(null);
-    setContacting(false);
-    window.setTimeout(() => {
-      document.querySelector<HTMLInputElement>("#remote-target")?.focus();
-    }, 30);
-  }
-
   function chooseNearby(peer: Peer) {
-    const next = `${peer.ip}:${peer.port}`;
-    setTarget(next);
-    void startContact(next, peer.id);
+    onOpenConnection({
+      target: `${peer.ip}:${peer.port}`,
+      hostname: peer.hostname,
+      hostId: peer.id,
+    });
   }
 
   function chooseRecent(item: RecentSession) {
-    setTarget(item.target);
-    void startContact(item.target, item.hostId);
+    onOpenConnection({
+      target: item.target,
+      hostname: item.label,
+      hostId: item.hostId || undefined,
+    });
   }
 
   function chooseRelayDevice(device: RelayDevice, forceRelay = false) {
     if (device.busy) return;
-    const next = forceRelay ? `relay:${device.id}` : device.id;
-    setTarget(next);
-    void startContact(next, device.id);
+    onOpenConnection({
+      target: forceRelay ? `relay:${device.id}` : device.id,
+      hostname: device.name || "Unnamed device",
+      hostId: device.id,
+    });
   }
 
-  async function submitFlow(event: React.FormEvent) {
+  function submitFlow(event: React.FormEvent) {
     event.preventDefault();
-    if (!contact) {
-      void startContact(target);
-      return;
-    }
-    if (connecting) {
-      // Only an approval request has a live stream that accepts a password
-      // proof while waiting; a direct password connection is already using it.
-      if (connectingMode !== "approval") return;
-      if (!password) {
-        setFormError("Enter the password, or wait for the target to accept.");
-        return;
-      }
-      setFormError(null);
-      try {
-        // Capture the pending request before sending the proof: the connect
-        // promise is cleared as soon as it settles.
-        const pending = connectPromise.current;
-        await api.sendPasswordProof(password);
-        // The pending connect request resolves when the host accepts. Only
-        // then is the password known to be correct and worth saving.
-        const info = pending ? await pending : null;
-        if (info) {
-          onRememberSessionPassword(info.viewerId, password);
-          if (rememberRef.current) {
-            await onSavePassword(
-              info.hostId || contact.inputTarget,
-              info.hostname || contact.hostname || contact.inputTarget,
-              contact.inputTarget,
-              password,
-            );
-          }
-        }
-      } catch (error) {
-        setFormError(errorText(error));
-      }
-      return;
-    }
-    // With a password, authenticate directly (password proof mode) — the
-    // host never prompts to accept. With none, ask the host for approval.
-    await beginConnect(contact, password, password ? "password" : "approval");
+    const cleanTarget = target.trim();
+    if (!cleanTarget) return;
+    onOpenConnection({ target: cleanTarget });
+    setTarget("");
   }
 
   async function savePassword(event: React.FormEvent) {
@@ -881,205 +675,35 @@ export function HomePage({
             <code>IP:port</code> address.
           </p>
 
-          {connectError && (
-            <div className="form-error connect-error" role="alert">
-              <span>{connectError}</span>
-              <button type="button" onClick={onDismissConnectError}>
-                Dismiss
+          <form className="connect-form" onSubmit={submitFlow}>
+            <div className="form-field">
+              <label htmlFor="remote-target">Remote ID or address</label>
+              <div className="input-shell">
+                <Hash size={17} />
+                <input
+                  id="remote-target"
+                  value={target}
+                  onChange={(event) => setTarget(event.target.value)}
+                  placeholder="123 456 789  or  203.0.113.20:47100"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </div>
+            </div>
+
+            <div className="contact-actions">
+              <span className="contact-hint">
+                Opens a connection tab right away with the device details, where you
+                can enter the password or request approval.
+              </span>
+              <button
+                type="submit"
+                className="button primary connect-button"
+                disabled={!target.trim()}
+              >
+                Connect <ArrowRight size={17} />
               </button>
             </div>
-          )}
-
-          <form className="connect-form" onSubmit={submitFlow}>
-            {!contact ? (
-              <>
-                <div className="form-field">
-                  <label htmlFor="remote-target">Remote ID or address</label>
-                  <div className="input-shell">
-                    <Hash size={17} />
-                    <input
-                      id="remote-target"
-                      value={target}
-                      disabled={contacting}
-                      onChange={(event) => {
-                        setTarget(event.target.value);
-                        setContact(null);
-                        setPassword("");
-                        setFormError(null);
-                      }}
-                      placeholder="123 456 789  or  203.0.113.20:47100"
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                  </div>
-                </div>
-
-                {formError && <div className="form-error">{formError}</div>}
-
-                <div className="contact-actions">
-                  <span className="contact-hint">
-                    We contact the device first. Then request access, or use the
-                    password fallback.
-                  </span>
-                  <button
-                    type="submit"
-                    className="button primary connect-button"
-                    disabled={contacting || !target.trim()}
-                  >
-                    {contacting ? (
-                      <>
-                        <Loader2 size={17} className="spin" /> Contacting…
-                      </>
-                    ) : (
-                      <>
-                        Continue <ArrowRight size={17} />
-                      </>
-                    )}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="contact-result">
-                  <div className="contact-icon">
-                    <Monitor size={19} />
-                  </div>
-                  <div className="contact-info">
-                    <strong>
-                      {contact.hostId ? contact.hostname : "Remote device"}
-                    </strong>
-                    <span>
-                      {contact.hostId
-                        ? `${formatId(contact.hostId)} · ${
-                            contact.address.startsWith("relay:") ? "via relay" : contact.address
-                          }`
-                        : contact.address}
-                    </span>
-                  </div>
-                  <span className="contact-online">
-                    <span className="status-dot online" /> Contacted
-                  </span>
-                  <button
-                    type="button"
-                    className="text-button"
-                    disabled={connecting}
-                    onClick={resetContact}
-                  >
-                    Change
-                  </button>
-                </div>
-
-                <div className="form-field">
-                  <label htmlFor="remote-password">Password (optional)</label>
-                  <div className="input-shell">
-                    <LockKeyhole size={17} />
-                    <input
-                      id="remote-password"
-                      ref={passwordRef}
-                      type={showConnectPassword ? "text" : "password"}
-                      value={password}
-                      onChange={(event) => {
-                        setPassword(event.target.value);
-                        setFormError(null);
-                      }}
-                      placeholder="Password shown on the remote device"
-                      autoComplete="off"
-                    />
-                    <button
-                      type="button"
-                      className="input-action"
-                      onClick={() => setShowConnectPassword((value) => !value)}
-                      aria-label={showConnectPassword ? "Hide password" : "Show password"}
-                    >
-                      {showConnectPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                  <span className="mini-hint">
-                    Enter the device password to connect directly — no approval
-                    needed on the target. Leave it blank and press Connect to ask
-                    the target to accept instead.
-                  </span>
-                </div>
-
-                <div className="mini-toggle">
-                  <div>
-                    <label>Remember password</label>
-                    <span>Save it after connecting, encrypted with Windows DPAPI</span>
-                  </div>
-                  <Switch
-                    checked={rememberPassword}
-                    label="Remember password"
-                    onChange={setRememberPassword}
-                  />
-                </div>
-
-                {formError && <div className="form-error">{formError}</div>}
-
-                {approvalWaiting && connecting && (
-                  <div className="approval-wait">
-                    <Loader2 size={18} className="spin" />
-                    <div>
-                      <strong>Waiting for {contact.hostname} to accept…</strong>
-                      <span>
-                        Compare code{" "}
-                        <code>
-                          {approvalWaiting.code.slice(0, 3)}{" "}
-                          {approvalWaiting.code.slice(3)}
-                        </code>{" "}
-                        with the target machine
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                <div className="connect-actions">
-                  <div className="quality-inline">
-                    <label htmlFor="home-quality">Quality</label>
-                    <select
-                      id="home-quality"
-                      value={preset}
-                      onChange={(event) => setPreset(event.target.value as PresetId)}
-                    >
-                      {Object.entries(PRESETS).map(([id, item]) => (
-                        <option key={id} value={id}>
-                          {item.label} · {item.fps} fps
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <button
-                    type="submit"
-                    className="button primary connect-button"
-                    disabled={
-                      connecting &&
-                      !(connectingMode === "approval" && password)
-                    }
-                  >
-                    {connecting ? (
-                      connectingMode === "approval" ? (
-                        password ? (
-                          <>
-                            <KeyRound size={17} /> Use password
-                          </>
-                        ) : (
-                          <>
-                            <Loader2 size={17} className="spin" /> Waiting for target…
-                          </>
-                        )
-                      ) : (
-                        <>
-                          <Loader2 size={17} className="spin" /> Connecting…
-                        </>
-                      )
-                    ) : (
-                      <>
-                        Connect <ArrowRight size={17} />
-                      </>
-                    )}
-                  </button>
-                </div>
-              </>
-            )}
           </form>
 
           <div className="peer-tabs">

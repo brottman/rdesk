@@ -447,6 +447,130 @@ code,
   display: block;
 }
 
+/* ---------------------------------- */
+/* Pending connection tab             */
+/* ---------------------------------- */
+
+.pending-session {
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 42px 32px;
+}
+
+.pending-card {
+  width: min(760px, 100%);
+  background: linear-gradient(180deg, var(--panel), var(--panel-2));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 26px 28px;
+  box-shadow: var(--shadow);
+}
+
+.pending-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.pending-icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  color: #6ca8ff;
+  border: 1px solid rgba(0, 113, 255, 0.2);
+}
+
+.pending-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.pending-title h2 {
+  margin: 2px 0 0;
+  font-size: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px 18px;
+  margin: 0 0 18px;
+  padding: 16px;
+  border: 1px solid var(--border-soft);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.pending-facts div {
+  min-width: 0;
+}
+
+.pending-facts dt {
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 4px;
+}
+
+.pending-facts dd {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.pending-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 12px 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.pending-status strong {
+  display: block;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pending-error {
+  margin: 10px 0;
+}
+
+.pending-password-field {
+  margin-top: 14px;
+}
+
+.pending-remember {
+  margin-top: 14px;
+}
+
+.pending-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+  flex-wrap: wrap;
+}
+
+.pending-actions .text-button {
+  margin-left: auto;
+}
+
 .page {
   max-width: 1230px;
   min-height: 100%;
