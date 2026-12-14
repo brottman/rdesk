@@ -53,7 +53,11 @@ Publishing creates a GitHub release (`v<version>`) with the installer attached, 
 stay public: the update check is unauthenticated and the app ships no token.
 
 Always copy the built Windows installer to `~/` on superheavy (the home folder, alongside
-`rDesk-release.apk`), never to `~/projects/`.
+`rDesk-release.apk`), never to `~/projects/`. Keep only the canonical bundle filename
+(`rDesk_<version>_x64-setup.exe`) there — do not also leave the release-asset-named
+copy (`rdesk-<version>.exe`) or its `.sha256` sidecar in `~/`; those names belong only
+to the GitHub release assets (plus the deliberate `-relay-<server>_<secret>` person
+install file when one is requested).
 
 ## Android
 
