@@ -125,6 +125,22 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
     // wins over the app's copy on Windows, so seeding has to happen here too.
     if !stored.relay_seeded {
         stored.relay_seeded = true;
+        // A relay seed file dropped by the installer (from `-relay-<server>_<secret>`
+        // tokens in the setup filename) wins over the compiled-in defaults.
+        // It is consumed once, here, and deleted.
+        let seed_path = data_dir.join("relay-seed.txt");
+        if let Ok(content) = fs::read_to_string(&seed_path) {
+            let mut lines = content.lines();
+            if let (Some(url), Some(secret)) = (lines.next(), lines.next()) {
+                let url = url.trim();
+                let secret = secret.trim();
+                if !url.is_empty() && secret.len() >= 16 {
+                    stored.relay_url = url.to_string();
+                    stored.relay_secret_dpapi = protect(secret)?;
+                }
+            }
+            let _ = fs::remove_file(&seed_path);
+        }
         if stored.relay_url.trim().is_empty() {
             if let Some((url, secret)) = rdesk_core::baked_relay() {
                 stored.relay_url = url.to_string();

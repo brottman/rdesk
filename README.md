@@ -223,6 +223,21 @@ start. Anyone who has the binary can extract the secret (with Nix it is also vis
 the derivation in the store), so treat it as a convenience default that keeps the relay
 off scanners, not as a boundary against a determined user.
 
+For a one-off handout file, the Windows installer can carry the relay in its
+**filename** instead of a rebuild. Rename the setup exe to:
+
+```
+rdesk-<version>-relay-<server>_<secret>.exe
+```
+
+for example `rdesk-0.3.35-relay-relay.example.com-<RELAY_SECRET>.exe` (server contains
+no `_`, secret contains no `_` and is at least 16 characters). The installer's
+preinstall hook writes a seed file that the Windows service consumes once on first
+start, exactly like the compiled-in defaults above; later installs (including
+auto-updates, whose filenames have no `-relay-` marker) leave the stored relay
+settings untouched. Anyone who can see the filename can read the secret, so treat the
+renamed file itself as a credential.
+
 Leave **Remember password** enabled in the connect form and rDesk saves this machine's
 password once the host accepts the connection. Nothing is saved before authentication
 succeeds. Saved passwords are encrypted with Windows DPAPI, keyed by the remote 9-digit ID,

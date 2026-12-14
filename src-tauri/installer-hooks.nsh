@@ -37,6 +37,60 @@
   preinstall_user_done:
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\rDesk"
   DeleteRegKey HKCU "Software\rDesk"
+
+  ; Optional relay seed from the installer filename:
+  ;   rdesk-<version>-relay-<server>_<secret>.exe
+  ; (server contains no "_", secret contains no "_" and is >= 16 chars).
+  ; Writes %ProgramData%\rDesk\relay-seed.txt, which the service consumes
+  ; once on first start (POSTINSTALL below starts it). No marker, no seed.
+  ; The secret is never written to the installer log.
+  ${GetFileName} $EXEPATH $R0
+  ${StrStr} $R1 $R0 "-relay-"
+  ${If} $R1 != ""
+    StrCpy $R1 $R1 "" 7
+    StrCpy $R1 $R1 -4
+    StrCpy $R2 0
+    relay_seed_scan:
+      StrCpy $R5 $R1 1 $R2
+      ${If} $R5 == ""
+        Goto relay_seed_done
+      ${EndIf}
+      ${If} $R5 == "_"
+        Goto relay_seed_found
+      ${EndIf}
+      IntOp $R2 $R2 + 1
+      Goto relay_seed_scan
+    relay_seed_found:
+    ${If} $R2 > 0
+      StrCpy $R3 $R1 $R2
+      ${StrStr} $R4 $R1 "_"
+      StrCpy $R4 $R4 "" 1
+      StrCpy $R5 0
+      relay_seed_len:
+        StrCpy $R6 $R4 1 $R5
+        ${If} $R6 == ""
+          Goto relay_seed_check
+        ${EndIf}
+        IntOp $R5 $R5 + 1
+        Goto relay_seed_len
+      relay_seed_check:
+      ${If} $R5 >= 16
+        ReadEnvStr $R6 "ProgramData"
+        ${If} $R6 == ""
+          StrCpy $R6 "C:\ProgramData"
+        ${EndIf}
+        CreateDirectory "$R6\rDesk"
+        FileOpen $R7 "$R6\rDesk\relay-seed.txt" w
+        ${IfNot} ${Errors}
+          FileWrite $R7 "$R3$\r$\n"
+          FileWrite $R7 "$R4$\r$\n"
+          FileClose $R7
+          DetailPrint "Relay configuration found in installer filename; applying on first start"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  relay_seed_done:
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -59,4 +113,9 @@
   Sleep 900
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="rDesk Host (TCP)"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="rDesk Host (UDP)"'
+  ; Drop a relay seed that was never consumed (installed but never started).
+  ReadEnvStr $R0 "ProgramData"
+  ${If} $R0 != ""
+    Delete "$R0\rDesk\relay-seed.txt"
+  ${EndIf}
 !macroend
