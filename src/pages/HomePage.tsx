@@ -308,6 +308,18 @@ export function HomePage({
     return [...byId.values(), ...anonymous];
   }, [otherRelayDevices, peers, ownRecent, savedByHost]);
 
+  const deviceGroups = [
+    { title: "On relay", entries: deviceEntries.filter((entry) => entry.relay) },
+    {
+      title: "On your network",
+      entries: deviceEntries.filter((entry) => !entry.relay && entry.peer),
+    },
+    {
+      title: "Recent",
+      entries: deviceEntries.filter((entry) => !entry.relay && !entry.peer),
+    },
+  ].filter((group) => group.entries.length > 0);
+
   const displayName = useMemo(() => {
     const monitor = monitors.find((item) => item.index === config.monitorIndex);
     if (!monitor) return "Primary display";
@@ -1084,44 +1096,58 @@ export function HomePage({
               </div>
             ) : (
               <>
-                {deviceEntries.map((entry) => (
-                  <button
-                    key={entry.key}
-                    className="peer-row"
-                    disabled={entry.busy}
-                    title={
-                      entry.relay && !entry.busy
-                        ? "Uses a direct LAN/Tailscale route when reachable. Ctrl-click to force the relay."
-                        : undefined
-                    }
-                    onClick={(event) => {
-                      if (entry.relay) {
-                        chooseRelayDevice(entry.relay, event.ctrlKey || event.metaKey);
-                      } else if (entry.peer) {
-                        chooseNearby(entry.peer);
-                      } else if (entry.recent) {
-                        chooseRecent(entry.recent);
-                      }
-                    }}
-                  >
-                    <span className={`peer-avatar${entry.online ? " online" : ""}`}>
-                      <Monitor size={18} />
-                    </span>
-                    <span className="peer-info">
-                      <strong>{entry.name}</strong>
-                      <span>{entry.detail}</span>
-                    </span>
-                    {entry.busy ? (
-                      <span className="saved-pill">In session</span>
-                    ) : (
-                      entry.saved && (
-                        <span className="saved-pill">
-                          <KeyRound size={11} /> Saved
-                        </span>
-                      )
-                    )}
-                    <span className="peer-action">{entry.busy ? "Busy" : "Use"}</span>
-                  </button>
+                {deviceGroups.map((group) => (
+                  <div key={group.title}>
+                    <h4 className="device-group-title">
+                      {group.title}
+                      <span className="device-group-count">{group.entries.length}</span>
+                    </h4>
+                    <div className="device-grid">
+                      {group.entries.map((entry) => (
+                        <button
+                          key={entry.key}
+                          className="device-card"
+                          disabled={entry.busy}
+                          title={
+                            entry.relay && !entry.busy
+                              ? "Uses a direct LAN/Tailscale route when reachable. Ctrl-click to force the relay."
+                              : undefined
+                          }
+                          onClick={(event) => {
+                            if (entry.relay) {
+                              chooseRelayDevice(entry.relay, event.ctrlKey || event.metaKey);
+                            } else if (entry.peer) {
+                              chooseNearby(entry.peer);
+                            } else if (entry.recent) {
+                              chooseRecent(entry.recent);
+                            }
+                          }}
+                        >
+                          <span className="device-card-head">
+                            <span className={`peer-avatar${entry.online ? " online" : ""}`}>
+                              <Monitor size={16} />
+                            </span>
+                            <strong>{entry.name}</strong>
+                          </span>
+                          <span className="device-detail">{entry.detail}</span>
+                          <span className="device-card-foot">
+                            {entry.busy ? (
+                              <span className="saved-pill">In session</span>
+                            ) : entry.saved ? (
+                              <span className="saved-pill">
+                                <KeyRound size={11} /> Saved
+                              </span>
+                            ) : (
+                              <span />
+                            )}
+                            <span className="peer-action">
+                              {entry.busy ? "Busy" : "Use"}
+                            </span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 ))}
                 {relayDevicesError && config.relayUrl.trim() && (
                   <p className="peer-hint">Relay list unavailable: {relayDevicesError}</p>

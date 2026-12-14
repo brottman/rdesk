@@ -1570,6 +1570,100 @@ code,
   line-height: 1.45;
 }
 
+.device-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 10px 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.device-group-title:first-child {
+  margin-top: 2px;
+}
+
+.device-group-count {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.device-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 8px;
+}
+
+.device-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 88px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  border-radius: 10px;
+  padding: 10px;
+  text-align: left;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+
+.device-card:hover {
+  background: rgba(255, 255, 255, 0.035);
+  border-color: var(--border-soft);
+}
+
+.device-card:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.device-card .peer-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.device-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.device-card-head strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-detail {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-card-foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.device-card:hover .peer-action {
+  opacity: 1;
+}
+
 .peer-row {
   display: flex;
   align-items: center;
