@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { api } from "../lib/api";
 import type { UpdateCheck } from "../lib/types";
 
@@ -16,24 +17,42 @@ export function UpdatePrompt() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const runCheck = useCallback(() => {
+    return api
+      .checkForUpdate()
+      .then((result) => {
+        if (result.available) {
+          setUpdate(result);
+          setHidden(false);
+        }
+      })
+      .catch(() => {
+        // Offline, or GitHub is not reachable from here.
+      });
+  }, []);
+  const runCheckRef = useRef(runCheck);
+  runCheckRef.current = runCheck;
+
   useEffect(() => {
     // On Android and iOS the backend reports no update (those builds come from
     // the platform's store), so this stays silent there by itself.
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      api
-        .checkForUpdate()
-        .then((result) => {
-          if (!cancelled && result.available) setUpdate(result);
-        })
-        .catch(() => {
-          // Offline, or GitHub is not reachable from here.
-        });
+      if (!cancelled) void runCheckRef.current();
     }, CHECK_DELAY_MS);
+
+    // The tray menu's "Check for updates" re-runs the same check on demand.
+    let unlisten: (() => void) | undefined;
+    listen("tray-check-updates", () => void runCheckRef.current())
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => undefined);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      unlisten?.();
     };
   }, []);
 

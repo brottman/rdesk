@@ -587,6 +587,20 @@ export function SettingsPage({
             </span>
           </p>
 
+          {!isMobilePlatform(local?.platform) && (
+            <div className="settings-row">
+              <div className="settings-label">
+                <strong>Minimize to tray on close</strong>
+                <span>Hide the window instead of quitting; reopen or quit from the tray icon.</span>
+              </div>
+              <Switch
+                checked={draft.minimizeToTray}
+                label="Minimize to tray on close"
+                onChange={(value) => update("minimizeToTray", value)}
+              />
+            </div>
+          )}
+
           <div className="settings-row">
             <div className="settings-label">
               <strong>Start host on launch</strong>

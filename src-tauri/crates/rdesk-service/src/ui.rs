@@ -5,10 +5,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use rdesk_core::ipc::{ServiceStatus, UiConfig, UiEvent, UiRequest};
+use rdesk_core::relay::RelayConfig;
 
 use crate::{config, log, pipe};
 
@@ -21,21 +23,29 @@ pub struct UiHub {
     active_id: String,
     active_host_port: u16,
     active_discovery_port: u16,
-    active_relay_url: String,
-    active_relay_secret: String,
+    /// Relay settings the running loop was started with. Updated whenever a
+    /// settings save hands new relay settings to the loop manager in `main`,
+    /// so relay changes apply without a service restart.
+    active_relay: Mutex<Option<RelayConfig>>,
+    relay_changes: UnboundedSender<Option<RelayConfig>>,
     events: broadcast::Sender<UiEvent>,
     ui_connected: AtomicBool,
     pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
 }
 
 impl UiHub {
-    pub fn new(status: ServiceStatus, config: UiConfig, data_dir: PathBuf) -> Arc<Self> {
+    pub fn new(
+        status: ServiceStatus,
+        config: UiConfig,
+        data_dir: PathBuf,
+        relay_changes: UnboundedSender<Option<RelayConfig>>,
+    ) -> Arc<Self> {
         let (events, _) = broadcast::channel(64);
         let active_id = config.id.clone();
         let active_host_port = config.host_port;
         let active_discovery_port = config.discovery_port;
-        let active_relay_url = config.relay_url.clone();
-        let active_relay_secret = config.relay_secret.clone();
+        let active_relay =
+            RelayConfig::from_settings(&config.relay_url, &config.relay_secret);
         Arc::new(Self {
             status: RwLock::new(status),
             config: RwLock::new(config),
@@ -43,8 +53,8 @@ impl UiHub {
             active_id,
             active_host_port,
             active_discovery_port,
-            active_relay_url,
-            active_relay_secret,
+            active_relay: Mutex::new(active_relay),
+            relay_changes,
             events,
             ui_connected: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
@@ -87,7 +97,8 @@ impl UiHub {
 
     /// Validates and persists the full host configuration from Settings.
     /// Password, display, and input changes are picked up by new sessions.
-    /// Port, ID, and relay changes need a service restart to rebind/re-register.
+    /// Relay changes restart the relay loop immediately (see `relay_changes`);
+    /// port and ID changes still need a service restart to rebind/re-register.
     pub fn apply_config(&self, mut config: UiConfig) -> Result<(UiConfig, bool), String> {
         config.id = rdesk_core::util::normalize_id(&config.id)
             .ok_or_else(|| "The device ID must be 9 digits and cannot start with 0.".to_string())?;
@@ -114,15 +125,30 @@ impl UiHub {
 
         config::save(&self.data_dir, &config)?;
 
+        let next_relay =
+            RelayConfig::from_settings(&config.relay_url, &config.relay_secret);
+        let relay_changed = {
+            let mut active = self.active_relay.lock().expect("active relay lock poisoned");
+            let changed = *active != next_relay;
+            if changed {
+                *active = next_relay.clone();
+            }
+            changed
+        };
+
         let restart_required = config.id != self.active_id
             || config.host_port != self.active_host_port
-            || config.discovery_port != self.active_discovery_port
-            || config.relay_url != self.active_relay_url
-            || config.relay_secret != self.active_relay_secret;
+            || config.discovery_port != self.active_discovery_port;
 
         {
             let mut guard = self.config.write().expect("ui config lock poisoned");
             *guard = config.clone();
+        }
+        if relay_changed {
+            // The loop manager in `main` aborts the old registration loop and
+            // starts a new one with these settings. A dropped receiver only
+            // means the service is shutting down.
+            let _ = self.relay_changes.send(next_relay);
         }
         self.update(|status| {
             status.monitor = config.monitor_index;
@@ -135,7 +161,7 @@ impl UiHub {
             Err(_) => {}
         }
         log::write(format!(
-            "host config saved (restart required: {restart_required})"
+            "host config saved (restart required: {restart_required}, relay changed: {relay_changed})"
         ));
         Ok((config, restart_required))
     }

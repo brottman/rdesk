@@ -17,12 +17,15 @@ import type {
   SavedDevice,
   SavedLogin,
   SaveConfigResult,
+  TrayStatusUpdate,
   UpdateCheck,
 } from "./types";
 
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
   saveConfig: (config: AppConfig) => invoke<SaveConfigResult>("save_config", { config }),
+  setTrayStatus: (update: TrayStatusUpdate) =>
+    invoke<void>("set_tray_status", { update }),
   restartService: () => invoke<void>("restart_service"),
   getLocalInfo: () => invoke<LocalInfo>("get_local_info"),
   listMonitors: () => invoke<Monitor[]>("list_monitors"),

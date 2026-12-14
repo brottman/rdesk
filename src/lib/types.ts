@@ -17,11 +17,23 @@ export interface AppConfig {
   monitorIndex: number;
   allowInput: boolean;
   autoStart: boolean;
+  /** Desktop only: closing the window hides it to the tray instead of quitting. */
+  minimizeToTray: boolean;
   viewerPreset: string;
   relayUrl: string;
   relaySecret: string;
   /** The compiled-in relay defaults were already offered to this config. */
   relayDefaultsApplied: boolean;
+}
+
+/** Snapshot sent to the desktop tray whenever host status/config changes. */
+export interface TrayStatusUpdate {
+  running: boolean;
+  relay: boolean;
+  relayConfigured: boolean;
+  connected: boolean;
+  peer: string | null;
+  serviceMode: boolean;
 }
 
 export interface Monitor {

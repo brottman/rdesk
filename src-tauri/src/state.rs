@@ -106,6 +106,12 @@ pub struct AppState {
     pub pending_password: tokio::sync::Mutex<Option<PendingPassword>>,
     pub host_status: Mutex<HostStatus>,
     runtime_seq: AtomicU64,
+    /// Desktop tray lifecycle: active once the tray icon exists, quitting
+    /// once Quit was chosen from it (so window-close may really close), and
+    /// hinted once the "running in the tray" notice has been shown.
+    pub tray_active: AtomicBool,
+    pub tray_quitting: AtomicBool,
+    pub tray_hint_shown: AtomicBool,
 }
 
 impl AppState {
@@ -121,6 +127,9 @@ impl AppState {
             pending_password: tokio::sync::Mutex::new(None),
             host_status: Mutex::new(status),
             runtime_seq: AtomicU64::new(1),
+            tray_active: AtomicBool::new(false),
+            tray_quitting: AtomicBool::new(false),
+            tray_hint_shown: AtomicBool::new(false),
         })
     }
 

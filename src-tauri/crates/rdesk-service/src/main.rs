@@ -287,7 +287,8 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         relay_url: config.relay_url.clone(),
         relay_secret: config.relay_secret.clone(),
     };
-    let hub = ui::UiHub::new(status, ui_config, data_dir.clone());
+    let (relay_tx, relay_rx) = mpsc::unbounded_channel::<Option<RelayConfig>>();
+    let hub = ui::UiHub::new(status, ui_config, data_dir.clone(), relay_tx.clone());
     tokio::spawn(ui::serve(
         pipe::UI_PIPE,
         ui_sddl,
@@ -301,24 +302,69 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         cancel.clone(),
     ));
     let (viewer_tx, viewer_rx) = mpsc::channel::<(BoxedIo, String)>(1);
-    let relay_port = config.host_port;
-    if let Some(relay_cfg) = RelayConfig::from_settings(&config.relay_url, &config.relay_secret) {
-        let relay_tx = viewer_tx.clone();
+    // Relay loop manager: owns the registration loop and restarts it whenever
+    // Settings saves new relay settings, so configuring (or clearing) the
+    // relay on an already-running service takes effect immediately instead of
+    // at the next restart. The initial settings are sent through the same
+    // channel so startup goes through exactly one code path.
+    {
+        let _ = relay_tx.send(RelayConfig::from_settings(
+            &config.relay_url,
+            &config.relay_secret,
+        ));
         let relay_id = config.id.clone();
-        let relay_cancel = cancel.child_token();
-        let relay_events = Arc::new(ServiceRelayEvents { hub: hub.clone() });
+        let relay_name = util::hostname();
+        let relay_port = config.host_port;
+        let manager_hub = hub.clone();
+        // Clone the handles the later direct-listener and agent-supervisor
+        // code still needs; the manager owns these copies.
+        let cancel = cancel.clone();
+        let viewer_tx = viewer_tx.clone();
         tokio::spawn(async move {
-            rdesk_core::relay::host_loop(
-                relay_cfg,
-                relay_id,
-                util::hostname(),
-                rdesk_core::APP_VERSION.to_string(),
-                relay_port,
-                relay_tx,
-                relay_cancel,
-                relay_events,
-            )
-            .await;
+            let mut relay_rx = relay_rx;
+            let mut task: Option<tokio::task::JoinHandle<()>> = None;
+            let mut active: Option<RelayConfig> = None;
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    change = relay_rx.recv() => {
+                        let Some(next) = change else { break };
+                        if next == active {
+                            continue;
+                        }
+                        if let Some(old) = task.take() {
+                            old.abort();
+                            let _ = old.await;
+                        }
+                        active = next.clone();
+                        manager_hub.update(|status| status.relay = false);
+                        if let Some(relay_cfg) = next {
+                            let session_tx = viewer_tx.clone();
+                            let events: Arc<dyn RelayHostEvents> =
+                                Arc::new(ServiceRelayEvents { hub: manager_hub.clone() });
+                            let child_cancel = cancel.child_token();
+                            let loop_id = relay_id.clone();
+                            let loop_name = relay_name.clone();
+                            task = Some(tokio::spawn(async move {
+                                rdesk_core::relay::host_loop(
+                                    relay_cfg,
+                                    loop_id,
+                                    loop_name,
+                                    rdesk_core::APP_VERSION.to_string(),
+                                    relay_port,
+                                    session_tx,
+                                    child_cancel,
+                                    events,
+                                )
+                                .await;
+                            }));
+                        }
+                    }
+                }
+            }
+            if let Some(task) = task {
+                task.abort();
+            }
         });
     }
     if launch_agents {

@@ -78,7 +78,7 @@ pub trait RelayHostEvents: Send + Sync {
     fn error(&self, message: String);
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelayConfig {
     /// Normalized base URL, for example `wss://relay.example.com`.
     pub url: String,

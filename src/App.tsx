@@ -77,6 +77,22 @@ export default function App() {
   sessionsRef.current = sessions;
   const reconnectTokens = useRef(new Map<number, { cancelled: boolean }>());
 
+  // Keep the desktop tray menu/tooltip in sync with the same status and
+  // config the UI renders. The Rust command is a no-op on mobile.
+  useEffect(() => {
+    if (!config) return;
+    void api
+      .setTrayStatus({
+        running: status?.running ?? false,
+        relay: status?.relay ?? false,
+        relayConfigured: !!config.relayUrl.trim(),
+        connected: status?.connected ?? false,
+        peer: status?.peer ?? null,
+        serviceMode: local?.serviceMode ?? false,
+      })
+      .catch(() => undefined);
+  }, [config, local?.serviceMode, status]);
+
   const notify = useCallback((message: string, kind: ToastKind = "info") => {
     const id = ++toastSeq.current;
     setToasts((current) => [...current.slice(-2), { id, message, kind }]);
@@ -186,6 +202,10 @@ export default function App() {
       );
     });
     register<string>("host-error", (message) => notify(message, "error"));
+    register<unknown>("tray-minimized", () => {
+      notify("rDesk is still running in the tray. Click its icon to reopen, or Quit from the tray menu.", "info");
+    });
+    register<unknown>("tray-open-settings", () => setPage("settings"));
     register<ViewerClosed>("viewer-closed", (payload) => {
       const session = sessionsRef.current.find(
         (item) => item.info.viewerId === payload.viewerId,

@@ -23,6 +23,9 @@ pub struct Config {
     pub monitor_index: usize,
     pub allow_input: bool,
     pub auto_start: bool,
+    /// Desktop only: closing the window hides it to the tray instead of
+    /// quitting the UI. Unused on mobile, where there is no tray.
+    pub minimize_to_tray: bool,
     pub viewer_preset: String,
     pub relay_url: String,
     pub relay_secret: String,
@@ -53,6 +56,7 @@ impl Default for Config {
             monitor_index: 0,
             allow_input: true,
             auto_start: false,
+            minimize_to_tray: true,
             viewer_preset: "balanced".to_string(),
             relay_defaults_applied: !relay_url.is_empty(),
             relay_url,

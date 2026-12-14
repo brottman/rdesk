@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -49,6 +49,28 @@ pub const PLATFORM: &str = if cfg!(target_os = "windows") {
 } else {
     "linux"
 };
+
+/// Snapshot the tray menu renders from. Sent by the UI whenever the host
+/// status or config changes; a no-op on mobile, which has no tray.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayStatusUpdate {
+    pub running: bool,
+    pub relay: bool,
+    pub relay_configured: bool,
+    pub connected: bool,
+    pub peer: Option<String>,
+    pub service_mode: bool,
+}
+
+#[tauri::command]
+pub async fn set_tray_status(app: AppHandle, update: TrayStatusUpdate) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::tray::update(&app, &update);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = (app, update);
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,6 +216,8 @@ pub async fn save_config(
             return Err("Password must be between 6 and 64 characters.".to_string());
         }
         let mut current = state.config();
+        // UI-only preferences the service does not store ride along here.
+        current.minimize_to_tray = config.minimize_to_tray;
         current.viewer_preset = if matches!(
             config.viewer_preset.as_str(),
             "speed" | "balanced" | "quality"

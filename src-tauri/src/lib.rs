@@ -9,6 +9,9 @@ mod service_client;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod platform;
 mod state;
+/// Desktop tray icon. Mobile has no tray, so it is compiled out there.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod tray;
 /// Shape of `check_for_update`, shared by both update implementations.
 mod update_check;
 #[cfg_attr(any(target_os = "android", target_os = "ios"), path = "updates_mobile.rs")]
@@ -37,6 +40,13 @@ pub fn run() {
     // shown, avoiding a flash at the default size. Desktop only: the plugin has
     // no mobile implementation, and Android owns the one window's size.
     let builder = tauri::Builder::default();
+    // Single-instance must be the first plugin registered. A second launch
+    // focuses the running UI (which may be hidden in the tray) instead of
+    // opening a duplicate window and tray icon.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        tray::show_window(app);
+    }));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder =
         builder.plugin(tauri_plugin_window_state::Builder::default().build());
@@ -49,13 +59,48 @@ pub fn run() {
             platform::setup(app.handle());
             let service = service_client::ServiceClient::start(app.handle().clone());
             app.manage(service);
+            // A missing tray host (some Linux desktops) leaves close-to-quit
+            // behavior intact; hosting itself never depends on the tray.
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let Err(err) = tray::install(app.handle()) {
+                eprintln!("rdesk: tray icon unavailable: {err}");
+            }
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 apply_opaque_title_bar(&window);
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let app = window.app_handle();
+                    if let Some(state) = app.try_state::<crate::state::AppState>() {
+                        let minimize = state.tray_active.load(std::sync::atomic::Ordering::Relaxed)
+                            && !state
+                                .tray_quitting
+                                .load(std::sync::atomic::Ordering::Relaxed)
+                            && state.config().minimize_to_tray;
+                        if minimize {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            if !state
+                                .tray_hint_shown
+                                .swap(true, std::sync::atomic::Ordering::Relaxed)
+                            {
+                                use tauri::Emitter;
+                                let _ = app.emit("tray-minimized", ());
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = (window, event);
+        })
         .invoke_handler(tauri::generate_handler![
+            commands::set_tray_status,
             commands::get_config,
             commands::save_config,
             commands::restart_service,
