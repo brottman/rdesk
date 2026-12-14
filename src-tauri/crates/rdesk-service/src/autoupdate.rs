@@ -119,7 +119,7 @@ fn check_and_download(data_dir: &Path) -> Option<PathBuf> {
         }
     };
     let mut body = String::new();
-    if let Err(err) = response.read_to_string(&mut body) {
+    if let Err(err) = response.into_reader().read_to_string(&mut body) {
         log::write(format!("auto-update: could not read releases: {err}"));
         return None;
     }
@@ -207,7 +207,7 @@ fn check_and_download(data_dir: &Path) -> Option<PathBuf> {
 fn fetch_sidecar(client: &ureq::Agent, candidate: &Candidate) -> Option<String> {
     let mut response = client.get(&format!("{}.sha256", candidate.download_url)).call().ok()?;
     let mut body = String::new();
-    response.read_to_string(&mut body).ok()?;
+    response.into_reader().read_to_string(&mut body).ok()?;
     let token = body
         .split(|character: char| character.is_whitespace() || character == '*')
         .find(|part| !part.is_empty())?;
