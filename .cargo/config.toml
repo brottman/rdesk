@@ -1,0 +1,5 @@
+# Link the MSVC C runtime statically into rdesk, rdesk-service and rdesk-agent.
+# Without this the binaries import VCRUNTIME140.dll (and friends) and fail to
+# launch on Windows machines that have no Visual C++ Redistributable installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
