@@ -85,6 +85,11 @@ export function SettingsPage({
   const [saving, setSaving] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState(false);
   const [confirmId, setConfirmId] = useState(false);
+  // When Test/Save needs a relay secret that hasn't been entered, prompt for
+  // it in a dialog instead of failing with a banner that is easy to miss.
+  const [relaySecretPrompt, setRelaySecretPrompt] = useState<null | "test" | "save">(null);
+  const [promptedRelaySecret, setPromptedRelaySecret] = useState("");
+  const [relaySecretPromptError, setRelaySecretPromptError] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testingRelay, setTestingRelay] = useState(false);
   const [relayCheck, setRelayCheck] = useState<{ ok: boolean; text: string } | null>(
@@ -152,7 +157,15 @@ export function SettingsPage({
     }
   }
 
+  // Refresh the draft from the saved config, but never clobber unsaved edits:
+  // config prop changes (service-ready refresh, status tweaks) must not wipe
+  // a relay URL/secret that was just typed.
+  const dirtyRef = useRef(false);
   useEffect(() => {
+    dirtyRef.current = dirty;
+  }, [dirty]);
+  useEffect(() => {
+    if (dirtyRef.current) return;
     setDraft(config);
     setRelayCheck(null);
   }, [config]);
@@ -194,11 +207,13 @@ export function SettingsPage({
     setRelayCheck(null);
     try {
       const result = await api.testRelay(url, secret, register);
+      const unsaved =
+        url.trim() !== config.relayUrl.trim() || secret.trim() !== config.relaySecret.trim();
       setRelayCheck({
         ok: true,
         text: `Relay accepted the connection in ${result.latencyMs} ms${
           result.online ? " · this device ID is online" : ""
-        }`,
+        }${unsaved && register ? " · click Save changes to keep this relay" : ""}`,
       });
     } catch (failure) {
       setRelayCheck({ ok: false, text: errorText(failure) });
@@ -220,40 +235,75 @@ export function SettingsPage({
       return;
     }
     if (draft.relaySecret.trim().length < 16) {
-      setError("The relay secret must be at least 16 characters.");
+      openRelaySecretPrompt("test");
       return;
     }
     setError(null);
     await runRelayCheck(trimmed, draft.relaySecret, true);
   }
-  async function save() {
-    if (saving || !dirty) return;
-    if (draft.password.length < 6 || draft.password.length > 64) {
+
+  function openRelaySecretPrompt(intent: "test" | "save") {
+    setPromptedRelaySecret(draft.relaySecret);
+    setRelaySecretPromptError(false);
+    setRelaySecretPrompt(intent);
+  }
+
+  function confirmRelaySecretPrompt() {
+    const secret = promptedRelaySecret.trim();
+    if (secret.length < 16) {
+      setRelaySecretPromptError(true);
+      return;
+    }
+    const intent = relaySecretPrompt;
+    const nextDraft = { ...draft, relaySecret: secret };
+    setDraft(nextDraft);
+    setRelaySecretPrompt(null);
+    setError(null);
+    if (intent === "test") {
+      void runRelayCheck(nextDraft.relayUrl.trim(), secret, true);
+    } else if (intent === "save") {
+      void save(nextDraft);
+    }
+  }
+  async function save(nextDraft: AppConfig = draft) {
+    if (saving || (!dirty && nextDraft === draft)) return;
+    if (nextDraft.password.length < 6 || nextDraft.password.length > 64) {
       setError("Password must be between 6 and 64 characters.");
       return;
     }
-    if (draft.hostPort < 1024 || draft.hostPort > 65535) {
+    if (nextDraft.hostPort < 1024 || nextDraft.hostPort > 65535) {
       setError("Host port must be between 1024 and 65535.");
       return;
     }
-    if (draft.discoveryPort < 1024 || draft.discoveryPort > 65535) {
+    if (nextDraft.discoveryPort < 1024 || nextDraft.discoveryPort > 65535) {
       setError("Discovery port must be between 1024 and 65535.");
       return;
     }
-    const relayProblem = relayUrlError(draft.relayUrl);
+    const relayProblem = relayUrlError(nextDraft.relayUrl);
     if (relayProblem) {
       setError(relayProblem);
       return;
     }
-    if (draft.relayUrl.trim() && draft.relaySecret.trim().length < 16) {
-      setError("The relay secret must be at least 16 characters and match the server.");
+    if (nextDraft.relayUrl.trim() && nextDraft.relaySecret.trim().length < 16) {
+      openRelaySecretPrompt("save");
       return;
     }
     setSaving(true);
     setError(null);
     try {
-      const result = await onSave(draft);
+      const result = await onSave(nextDraft);
       if (!result) return;
+      // Never silently lose the relay settings: if the saved config came
+      // back without the relay address that was submitted, say so loudly and
+      // keep the submitted values in the form.
+      if (nextDraft.relayUrl.trim() && !result.config.relayUrl.trim()) {
+        setDraft(nextDraft);
+        setError(
+          "Settings were saved without the relay address — the host did not keep it. " +
+            "Check the Windows service is connected (service mode in Settings) and save again.",
+        );
+        return;
+      }
       setDraft(result.config);
       setRestartRequired(result.restartRequired);
       if (result.restartRequired) setConfirmRestart(true);
@@ -268,23 +318,31 @@ export function SettingsPage({
   }
 
   const relayStatus = (() => {
-    if (running && draft.relayUrl.trim()) {
+    // "Offline" is a claim about the *saved* configuration only. While the
+    // user is still typing (draft differs from saved), say so neutrally
+    // instead of reporting a failure that hasn't been tested yet.
+    const relayDirty =
+      draft.relayUrl !== config.relayUrl || draft.relaySecret !== config.relaySecret;
+    if (relayDirty && draft.relayUrl.trim()) {
+      return {
+        tone: "",
+        text:
+          draft.relaySecret.trim().length < 16
+            ? "Relay secret needed — press Test and you'll be prompted for it."
+            : "Not saved yet — press Test to verify, then Save changes.",
+      };
+    }
+    if (running && config.relayUrl.trim()) {
       return status?.relay
         ? { tone: "ok", text: "Relay connected · this device is registered" }
         : { tone: "fail", text: "Relay offline — retrying in the background" };
-    }
-    if (draft.relayUrl.trim() && draft.relaySecret.trim().length < 16) {
-      return {
-        tone: "fail",
-        text: "Relay secret missing — paste the RELAY_SECRET from your relay server.",
-      };
     }
     if (relayCheck) {
       return { tone: relayCheck.ok ? "ok" : "fail", text: relayCheck.text };
     }
     return {
       tone: "",
-      text: draft.relayUrl.trim()
+      text: config.relayUrl.trim()
         ? "Not checked yet — press Test to verify the address and secret."
         : "No relay configured. LAN only.",
     };
@@ -524,7 +582,11 @@ export function SettingsPage({
                 {testingRelay ? "Testing…" : "Test"}
               </button>
               <span className={`relay-state ${status?.relay ? "online" : ""}`}>
-                {running ? (status?.relay ? "Connected" : "Offline") : "Idle"}
+                {status?.relay
+                  ? "Connected"
+                  : config.relayUrl.trim()
+                    ? "Offline"
+                    : "Not set"}
               </span>
             </div>
           </div>
@@ -954,6 +1016,42 @@ export function SettingsPage({
           setConfirmId(false);
           await onRegenerateId();
         }}
+      />
+
+      <ConfirmDialog
+        open={relaySecretPrompt !== null}
+        title="Relay secret required"
+        description={
+          <>
+            <p>
+              The relay needs its shared secret (the relay server's RELAY_SECRET)
+              before it can be tested or saved. Paste it here:
+            </p>
+            <input
+              type="password"
+              value={promptedRelaySecret}
+              autoFocus
+              placeholder="Paste the relay secret"
+              aria-label="Relay secret"
+              style={{ width: "100%", marginTop: 10 }}
+              onChange={(event) => {
+                setPromptedRelaySecret(event.target.value);
+                setRelaySecretPromptError(false);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") confirmRelaySecretPrompt();
+              }}
+            />
+            {relaySecretPromptError && (
+              <p style={{ color: "var(--red)", marginTop: 8 }}>
+                The relay secret must be at least 16 characters.
+              </p>
+            )}
+          </>
+        }
+        confirmLabel={relaySecretPrompt === "save" ? "Save with secret" : "Test relay"}
+        onCancel={() => setRelaySecretPrompt(null)}
+        onConfirm={confirmRelaySecretPrompt}
       />
     </div>
   );
