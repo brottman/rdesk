@@ -611,7 +611,7 @@ export function SettingsPage({
           <div className="settings-row">
             <div className="settings-label">
               <strong>Theme</strong>
-              <span>Light is the default; dark keeps the original look.</span>
+              <span>Soft light is the default low-glare theme; Dark keeps the original look.</span>
             </div>
             <select
               className="select-input"
@@ -621,7 +621,7 @@ export function SettingsPage({
                 onThemeChange(event.target.value === "dark" ? "dark" : "light")
               }
             >
-              <option value="light">Light</option>
+              <option value="light">Soft light</option>
               <option value="dark">Dark</option>
             </select>
           </div>
