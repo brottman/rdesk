@@ -829,7 +829,12 @@ export function SettingsPage({
           <div className="about-grid">
             <div>
               <span>Version</span>
-              <strong>v{local?.version || "0.1.0"}</strong>
+              <strong>
+                v{local?.version || "0.1.0"}
+                {local?.version?.startsWith("1.0.")
+                  ? ` · build ${local.version.split(".").pop()}`
+                  : ""}
+              </strong>
             </div>
             <div>
               <span>Protocol</span>
