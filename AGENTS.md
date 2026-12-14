@@ -52,12 +52,15 @@ Publishing creates a GitHub release (`v<version>`) with the installer attached, 
 `GITHUB_TOKEN` (or `GH_TOKEN`) with `contents: write` on `brottman/rdesk`. The repository must
 stay public: the update check is unauthenticated and the app ships no token.
 
-Always copy the built Windows installer to `~/` on superheavy (the home folder, alongside
-`rDesk-release.apk`), never to `~/projects/`. Keep only the canonical bundle filename
-(`rDesk_<version>_x64-setup.exe`) there — do not also leave the release-asset-named
-copy (`rdesk-<version>.exe`) or its `.sha256` sidecar in `~/`; those names belong only
-to the GitHub release assets (plus the deliberate `-relay-<server>_<secret>` person
-install file when one is requested).
+Keep only the relay person install file in `~/` on superheavy (the home folder, alongside
+`rDesk-release.apk`), never anything in `~/projects/`: a single
+`rdesk-<latest>-relay-<server>_<secret>.exe` built by renaming the published asset's
+bytes locally. Do not leave generic setup copies (`rDesk_<version>_x64-setup.exe`),
+release-asset-named copies (`rdesk-<version>.exe`), or `.sha256` sidecars in `~/` — those
+names belong only to the GitHub release assets. The person file is made on superheavy
+only: read `RELAY_SECRET` from `~/projects/dotfiles/.secrets/.env` in-process and rename
+a local copy; never print, commit, or upload the secret (GitHub assets keep canonical
+names and contain no baked relay secret).
 
 ## Android
 
