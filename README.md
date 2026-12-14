@@ -223,20 +223,22 @@ start. Anyone who has the binary can extract the secret (with Nix it is also vis
 the derivation in the store), so treat it as a convenience default that keeps the relay
 off scanners, not as a boundary against a determined user.
 
-For a one-off handout file, the Windows installer can carry the relay in its
-**filename** instead of a rebuild. Rename the setup exe to:
+For a personal handout file, build with the relay compiled in and label the filename
+with a hash of the relay settings instead of the values themselves:
 
-```
-rdesk-<version>-relay-<server>_<secret>.exe
+```bash
+RDESK_RELAY_URL='wss://relay.example.com' \
+RDESK_RELAY_SECRET='<the relay server's RELAY_SECRET>' \
+npm run publish -- -NoPublish
 ```
 
-for example `rdesk-0.3.35-relay-relay.example.com-<RELAY_SECRET>.exe` (server contains
-no `_`, secret contains no `_` and is at least 16 characters). The installer's
-preinstall hook writes a seed file that the Windows service consumes once on first
-start, exactly like the compiled-in defaults above; later installs (including
-auto-updates, whose filenames have no `-relay-` marker) leave the stored relay
-settings untouched. Anyone who can see the filename can read the secret, so treat the
-renamed file itself as a credential.
+The build then carries the relay inside the binary (the service and the app fill it in
+whenever no relay is saved yet, including a reinstall over an older config). Such a
+build is local-only: `scripts/release.mjs` refuses to publish a baked-relay build to
+GitHub. A convenient label is `rdesk-<version>-relay-<hash>.exe`, where `<hash>` is a
+short SHA-256 of the relay URL and secret. The hash is only a label, not a credential:
+the secret is recoverable from the binary, so treat the file like a password and keep
+it on your own machines.
 
 Leave **Remember password** enabled in the connect form and rDesk saves this machine's
 password once the host accepts the connection. Nothing is saved before authentication

@@ -121,41 +121,17 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
     if stored.id.trim().is_empty() {
         stored.id = util::generate_id();
     }
-    // A relay seed file dropped by the installer (from `-relay-<server>_<secret>`
-    // tokens in the setup filename) is consumed whenever it is present: the
-    // file only exists because that installer just wrote it (it is deleted
-    // here and on uninstall), so it must also work on reinstall/upgrade,
-    // where relay_seeded is already true. Without this, a person install
-    // file handed to an already-installed machine would silently do nothing.
-    let seed_path = data_dir.join("relay-seed.txt");
-    if let Ok(content) = fs::read_to_string(&seed_path) {
-        let mut lines = content.lines();
-        let mut applied = false;
-        if let (Some(url), Some(secret)) = (lines.next(), lines.next()) {
-            let url = url.trim();
-            let secret = secret.trim();
-            if !url.is_empty() && secret.len() >= 16 {
-                stored.relay_url = url.to_string();
-                stored.relay_secret_dpapi = protect(secret)?;
-                stored.relay_seeded = true;
-                applied = true;
-                log::write(format!("relay seed applied for {url}"));
-            }
-        }
-        if !applied {
-            log::write("relay seed file present but invalid; ignoring");
-        }
-        let _ = fs::remove_file(&seed_path);
-    }
-    // Offer the relay settings compiled into this build once. Service config
-    // wins over the app's copy on Windows, so seeding has to happen here too.
-    if !stored.relay_seeded {
-        stored.relay_seeded = true;
-        if stored.relay_url.trim().is_empty() {
-            if let Some((url, secret)) = rdesk_core::baked_relay() {
-                stored.relay_url = url.to_string();
-                stored.relay_secret_dpapi = protect(secret)?;
-            }
+    // A relay compiled into this build (RDESK_RELAY_URL/RDESK_RELAY_SECRET at
+    // build time) fills in hosts that have no relay yet. This is a default,
+    // not an override: an existing relay_url in the saved config always wins.
+    // Checking relay_url instead of a one-time flag matters for reinstalling a
+    // baked build over a config written by an older generic build.
+    if stored.relay_url.trim().is_empty() {
+        if let Some((url, secret)) = rdesk_core::baked_relay() {
+            stored.relay_url = url.to_string();
+            stored.relay_secret_dpapi = protect(secret)?;
+            stored.relay_seeded = true;
+            log::write(format!("applied built-in relay {url}"));
         }
     }
     if stored.password_dpapi.is_empty() {

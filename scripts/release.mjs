@@ -319,6 +319,25 @@ function parseOptions(argv) {
 const options = parseOptions(process.argv.slice(2));
 const current = localVersion();
 
+// Person install file: RDESK_RELAY_URL/RDESK_RELAY_SECRET in the environment
+// are compiled into this build (rdesk-core's baked_relay). Such a build
+// embeds the shared relay secret, so it is local-only and must never be
+// uploaded to GitHub — refuse to publish it.
+const bakedRelayUrl = (process.env.RDESK_RELAY_URL || "").trim();
+const bakedRelaySecret = (process.env.RDESK_RELAY_SECRET || "").trim();
+const bakedRelay = bakedRelayUrl.length > 0 || bakedRelaySecret.length > 0;
+if (bakedRelay) {
+    if (bakedRelayUrl.length === 0 || bakedRelaySecret.length === 0) {
+        abort("Set both RDESK_RELAY_URL and RDESK_RELAY_SECRET to bake a relay, or neither.");
+    }
+    if (bakedRelayUrl.includes("'") || bakedRelaySecret.includes("'")) {
+        abort("The baked relay settings cannot contain a single quote.");
+    }
+    if (!options.noPublish) {
+        abort("Refusing to publish a build with a baked relay. Run with -NoPublish.");
+    }
+}
+
 if (options.dryRun) {
     step(`Would publish ${app} ${current} (no version bump)`);
     detail(`build on ${buildTarget} at ${buildDir}`);
@@ -432,6 +451,12 @@ try {
                 `$env:RUSTUP_HOME = '${buildHome}/.rustup'`,
                 `$env:CARGO_HOME = '${buildHome}/.cargo'`,
                 `$env:PATH = '${buildHome}/.cargo/bin;' + $env:PATH`,
+                ...(bakedRelay
+                    ? [
+                          `$env:RDESK_RELAY_URL = '${bakedRelayUrl}'`,
+                          `$env:RDESK_RELAY_SECRET = '${bakedRelaySecret}'`,
+                      ]
+                    : []),
                 `& '${buildDir}/scripts/release.ps1' -NoPublish -NoBump`,
                 "exit 0",
             ].join("\n"),
