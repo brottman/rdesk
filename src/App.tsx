@@ -56,7 +56,19 @@ interface SessionTab {
   viewOnly?: boolean;
 }
 
+type Theme = "light" | "dark";
+
 export default function App() {
+  const [theme, setTheme] = useState<Theme>(() => {
+    const stored = window.localStorage.getItem("rdesk-theme");
+    return stored === "dark" ? "dark" : "light";
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem("rdesk-theme", theme);
+  }, [theme]);
+
   const [page, setPage] = useState<NavPage>("home");
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [local, setLocal] = useState<LocalInfo | null>(null);
@@ -1016,6 +1028,8 @@ export default function App() {
                 onRegenerateId={regenerateId}
                 savedDevices={savedDevices}
                 onForgetPassword={forgetSavedPassword}
+                theme={theme}
+                onThemeChange={setTheme}
                 notify={notify}
               />
             )}

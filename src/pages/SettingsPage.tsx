@@ -64,6 +64,8 @@ interface SettingsPageProps {
   onRegenerateId: () => Promise<boolean>;
   savedDevices: SavedDevice[];
   onForgetPassword: (hostId: string) => Promise<boolean>;
+  theme: "light" | "dark";
+  onThemeChange: (theme: "light" | "dark") => void;
   notify: (message: string, kind?: ToastKind) => void;
 }
 
@@ -80,6 +82,8 @@ export function SettingsPage({
   onRegenerateId,
   savedDevices,
   onForgetPassword,
+  theme,
+  onThemeChange,
   notify,
 }: SettingsPageProps) {
   const running = !!status?.running;
@@ -602,6 +606,24 @@ export function SettingsPage({
               <h2>Display &amp; streaming</h2>
               <p>Defaults for outgoing captures and new viewer sessions.</p>
             </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Theme</strong>
+              <span>Light is the default; dark keeps the original look.</span>
+            </div>
+            <select
+              className="select-input"
+              value={theme}
+              aria-label="Theme"
+              onChange={(event) =>
+                onThemeChange(event.target.value === "dark" ? "dark" : "light")
+              }
+            >
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
           </div>
 
           <div className="settings-row">
