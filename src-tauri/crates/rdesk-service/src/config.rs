@@ -130,6 +130,7 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
     let seed_path = data_dir.join("relay-seed.txt");
     if let Ok(content) = fs::read_to_string(&seed_path) {
         let mut lines = content.lines();
+        let mut applied = false;
         if let (Some(url), Some(secret)) = (lines.next(), lines.next()) {
             let url = url.trim();
             let secret = secret.trim();
@@ -137,7 +138,12 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
                 stored.relay_url = url.to_string();
                 stored.relay_secret_dpapi = protect(secret)?;
                 stored.relay_seeded = true;
+                applied = true;
+                log::write(format!("relay seed applied for {url}"));
             }
+        }
+        if !applied {
+            log::write("relay seed file present but invalid; ignoring");
         }
         let _ = fs::remove_file(&seed_path);
     }
