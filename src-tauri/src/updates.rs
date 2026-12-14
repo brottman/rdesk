@@ -10,7 +10,6 @@
 //! `digest` for uploaded assets, and an optional `<installer>.sha256` sidecar
 //! next to it is used as a fallback, so a download is checked before it runs.
 
-use serde::Deserialize;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,6 +19,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
 use crate::update_check::UpdateCheck;
+use rdesk_core::updates::{best_candidate, is_newer, Candidate, Release};
 
 /// Public repository whose releases carry the installers. The repository has to
 /// stay public: the check is unauthenticated and the app ships no token.
@@ -29,14 +29,6 @@ const GITHUB_REPO: &str = "brottman/rdesk";
 /// far more history than any client needs to look through.
 const RELEASES_PER_PAGE: usize = 30;
 
-/// Prefix an installer asset name needs to be considered this app's build.
-const APP_KEY: &str = "rdesk";
-
-/// How much of a release body the update prompt shows. Release notes are
-/// client-supplied text from the repository owner, but a huge body should not
-/// end up in the prompt verbatim.
-const NOTES_LIMIT: usize = 4000;
-
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -45,40 +37,6 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 /// potentially unwanted software") reads like a real infection, so it is
 /// translated before it reaches the UI.
 const ERROR_VIRUS_INFECTED: i32 = 225;
-
-/// One GitHub release, reduced to the fields the updater reads.
-#[derive(Debug, Deserialize)]
-struct Release {
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    prerelease: bool,
-    #[serde(default)]
-    assets: Vec<Asset>,
-}
-
-/// One uploaded release asset.
-#[derive(Debug, Deserialize)]
-struct Asset {
-    name: String,
-    browser_download_url: String,
-    /// `sha256:<hex>` when GitHub computed one for the upload.
-    #[serde(default)]
-    digest: Option<String>,
-}
-
-/// An installer found in a release.
-#[derive(Debug, Clone)]
-struct Candidate {
-    version: String,
-    file: String,
-    download_url: String,
-    /// Checksum reported by GitHub, or from a `.sha256` sidecar afterwards.
-    sha256: Option<String>,
-    notes: Option<String>,
-}
 
 fn agent(timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
@@ -111,69 +69,6 @@ fn fetch_releases(client: &ureq::Agent) -> Result<Vec<Release>, String> {
         .map_err(|error| format!("github.com/{GITHUB_REPO}: unexpected response: {error}"))
 }
 
-/// Version in an `<app>-<version>.exe` name. Tauri's default
-/// `<app>_4.0.2_x64-setup.exe` works too as long as the name starts with the app
-/// key; only the leading dotted version is read and the rest is ignored.
-fn installer_version(name: &str) -> Option<String> {
-    let path = Path::new(name);
-    if !path.extension()?.to_str()?.eq_ignore_ascii_case("exe") {
-        return None;
-    }
-
-    let stem = path.file_stem()?.to_str()?;
-    if !stem.get(..APP_KEY.len())?.eq_ignore_ascii_case(APP_KEY) {
-        return None;
-    }
-
-    // Require a separator, so a name like `<app>2-1.0.0.exe` is not read as version 2.
-    let rest = &stem[APP_KEY.len()..];
-    let rest = rest
-        .strip_prefix('-')
-        .or_else(|| rest.strip_prefix('_'))
-        .or_else(|| rest.strip_prefix(' '))?;
-    let version: String = rest
-        .trim_start_matches(['v', 'V'])
-        .chars()
-        .take_while(|character| character.is_ascii_digit() || *character == '.')
-        .collect();
-    let version = version.trim_end_matches('.').to_string();
-    if !version.chars().any(|character| character.is_ascii_digit()) {
-        return None;
-    }
-
-    Some(version)
-}
-
-/// `sha256:<hex>` from GitHub's asset digest, if it carries one.
-fn digest_sha256(digest: Option<&str>) -> Option<String> {
-    let value = digest?.trim();
-    let hex = value.strip_prefix("sha256:").unwrap_or(value);
-    (hex.len() == 64 && hex.chars().all(|character| character.is_ascii_hexdigit()))
-        .then(|| hex.to_ascii_lowercase())
-}
-
-/// Compare dotted versions numerically, so `4.0.10` is newer than `4.0.9`.
-fn version_parts(version: &str) -> Vec<u64> {
-    version
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .split(|character: char| !character.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .map(|part| part.parse::<u64>().unwrap_or(0))
-        .collect()
-}
-
-/// Pad so `4.0` and `4.0.0` compare equal instead of by length.
-fn version_key(version: &str) -> Vec<u64> {
-    let mut parts = version_parts(version);
-    parts.resize(parts.len().max(4), 0);
-    parts
-}
-
-fn is_newer(candidate: &str, current: &str) -> bool {
-    version_key(candidate) > version_key(current)
-}
-
 /// Keep only the last path component so a URL cannot write outside the
 /// download folder.
 fn safe_file_name(value: &str) -> String {
@@ -182,31 +77,6 @@ fn safe_file_name(value: &str) -> String {
         .map(|name| name.to_string_lossy().to_string())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "update-installer.exe".to_string())
-}
-
-/// Highest published installer across the releases, if any.
-fn best_candidate(releases: &[Release]) -> Option<Candidate> {
-    releases
-        .iter()
-        .filter(|release| !release.draft && !release.prerelease)
-        .flat_map(|release| {
-            release.assets.iter().filter_map(|asset| {
-                Some(Candidate {
-                    version: installer_version(&asset.name)?,
-                    file: asset.name.clone(),
-                    download_url: asset.browser_download_url.clone(),
-                    sha256: digest_sha256(asset.digest.as_deref()),
-                    notes: release
-                        .body
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|body| !body.is_empty())
-                        // Release bodies can be long; the prompt shows the text as-is.
-                        .map(|body| body.chars().take(NOTES_LIMIT).collect()),
-                })
-            })
-        })
-        .max_by(|left, right| version_key(&left.version).cmp(&version_key(&right.version)))
 }
 
 /// Optional `<installer>.sha256` sidecar next to the asset. Absent means no check.
@@ -505,116 +375,12 @@ pub fn install_update(app: tauri::AppHandle, path: String) -> Result<(), String>
 mod tests {
     use super::*;
 
-    fn asset(name: &str, digest: Option<&str>) -> Asset {
-        Asset {
-            name: name.to_string(),
-            browser_download_url: format!("https://example.invalid/{name}"),
-            digest: digest.map(str::to_string),
-        }
-    }
-
-    fn release(tag: &str, assets: Vec<Asset>) -> Release {
-        Release {
-            body: Some(format!("notes for {tag}")),
-            draft: false,
-            prerelease: false,
-            assets,
-        }
-    }
-
-    #[test]
-    fn installer_versions_are_read_from_asset_names() {
-        assert_eq!(
-            installer_version("rdesk-0.3.18.exe").as_deref(),
-            Some("0.3.18")
-        );
-        assert_eq!(
-            installer_version("rdesk_0.3.18_x64-setup.exe").as_deref(),
-            Some("0.3.18")
-        );
-        // The version stops at the first non-numeric character.
-        assert_eq!(
-            installer_version("RDESK-1.2.3-x64.exe").as_deref(),
-            Some("1.2.3")
-        );
-        // The app key needs a separator, and the file has to be an installer.
-        assert_eq!(installer_version("rdesk2-1.0.0.exe"), None);
-        assert_eq!(installer_version("rdesk-0.3.18.msi"), None);
-        assert_eq!(installer_version("rdesk-0.3.18.exe.sha256"), None);
-        assert_eq!(installer_version("rterminal-0.3.18.exe"), None);
-        assert_eq!(installer_version("rdesk-.exe"), None);
-    }
-
-    #[test]
-    fn newest_installer_wins_across_releases() {
-        let releases = vec![
-            release("v0.3.18", vec![asset("rdesk-0.3.18.exe", None)]),
-            release("v0.3.9", vec![asset("rdesk-0.3.9.exe", None)]),
-            release("v0.4.0", vec![asset("rdesk-0.4.0.exe", None)]),
-        ];
-        assert_eq!(
-            best_candidate(&releases).map(|found| found.version),
-            Some("0.4.0".to_string())
-        );
-    }
-
-    #[test]
-    fn drafts_prereleases_and_other_apps_are_skipped() {
-        let mut draft = release("v9.9.9", vec![asset("rdesk-9.9.9.exe", None)]);
-        draft.draft = true;
-        let mut beta = release("v8.8.8", vec![asset("rdesk-8.8.8.exe", None)]);
-        beta.prerelease = true;
-        let releases = vec![
-            draft,
-            beta,
-            release("v0.3.18", vec![asset("rdesk-0.3.18.exe", None)]),
-            release("v0.3.17", vec![asset("rterminal-0.3.17.exe", None)]),
-        ];
-        assert_eq!(
-            best_candidate(&releases).map(|found| found.version),
-            Some("0.3.18".to_string())
-        );
-    }
-
-    #[test]
-    fn github_digest_is_used_when_present() {
-        let hex = "a".repeat(64);
-        let digest = format!("sha256:{hex}");
-        assert_eq!(digest_sha256(Some(&digest)), Some(hex.clone()));
-        assert_eq!(digest_sha256(Some(&hex)), Some(hex.clone()));
-        assert_eq!(digest_sha256(Some("md5:abc")), None);
-        assert_eq!(digest_sha256(None), None);
-    }
-
-    #[test]
-    fn release_notes_travel_with_the_candidate() {
-        let releases = vec![release("v0.3.18", vec![asset("rdesk-0.3.18.exe", None)])];
-        let found = best_candidate(&releases).expect("a candidate");
-        assert_eq!(found.notes.as_deref(), Some("notes for v0.3.18"));
-        assert_eq!(found.file, "rdesk-0.3.18.exe");
-    }
-
-    #[test]
-    fn release_notes_are_bounded() {
-        let mut long = release("v0.3.19", vec![asset("rdesk-0.3.19.exe", None)]);
-        long.body = Some("x".repeat(NOTES_LIMIT * 2));
-        let found = best_candidate(&[long]).expect("a candidate");
-        assert_eq!(found.notes.map(|notes| notes.len()), Some(NOTES_LIMIT));
-    }
-
-    #[test]
-    fn versions_compare_numerically() {
-        assert!(is_newer("0.3.18", "0.3.9"));
-        assert!(is_newer("0.4", "0.3.18"));
-        assert!(!is_newer("0.3.18", "0.3.18"));
-        assert!(!is_newer("0.3.17", "0.3.18"));
-    }
-
     /// Hits the real API, so it needs network access. Run with `--ignored`.
     /// Uses ripgrep's releases: public, actively tagged, and shaped like ours.
     #[test]
     #[ignore = "requires network access to api.github.com"]
     fn live_github_releases_parse() {
+        use rdesk_core::updates::{digest_sha256, installer_version};
         let client = agent(CHECK_TIMEOUT);
         let url = "https://api.github.com/repos/BurntSushi/ripgrep/releases?per_page=5";
         let response = client.get(url).call().expect("releases request");

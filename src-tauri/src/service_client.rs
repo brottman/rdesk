@@ -27,6 +27,7 @@ pub struct ServiceClient {
     pending_config:
         Mutex<HashMap<String, oneshot::Sender<Result<(UiConfig, bool), String>>>>,
     pending_restart: Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>,
+    pending_updates: Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>,
 }
 
 impl ServiceClient {
@@ -42,6 +43,7 @@ impl ServiceClient {
             pending_passwords: Mutex::new(HashMap::new()),
             pending_config: Mutex::new(HashMap::new()),
             pending_restart: Mutex::new(HashMap::new()),
+            pending_updates: Mutex::new(HashMap::new()),
         });
         let task_client = client.clone();
         tauri::async_runtime::spawn(async move {
@@ -218,6 +220,47 @@ impl ServiceClient {
             }
         }
     }
+
+    /// Ask the service to download the newest release and apply it as
+    /// SYSTEM. Resolves once the service has started the update; the
+    /// installer then replaces the UI and service processes.
+    pub async fn install_update_now(&self) -> Result<(), String> {
+        if !self.connected() {
+            return Err("The rDesk Windows service is not connected.".to_string());
+        }
+        let request_id = format!(
+            "{}-{}",
+            std::process::id(),
+            self.request_seq.fetch_add(1, Ordering::Relaxed)
+        );
+        let (sender, receiver) = oneshot::channel();
+        self.pending_updates
+            .lock()
+            .map_err(|_| "The service request state is unavailable.".to_string())?
+            .insert(request_id.clone(), sender);
+        if self
+            .tx
+            .send(UiRequest::InstallUpdate {
+                request_id: request_id.clone(),
+            })
+            .is_err()
+        {
+            if let Ok(mut pending) = self.pending_updates.lock() {
+                pending.remove(&request_id);
+            }
+            return Err("The rDesk Windows service is not connected.".to_string());
+        }
+        match tokio::time::timeout(Duration::from_secs(10), receiver).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("The service closed the update request.".to_string()),
+            Err(_) => {
+                if let Ok(mut pending) = self.pending_updates.lock() {
+                    pending.remove(&request_id);
+                }
+                Err("Timed out waiting for the service to start the update.".to_string())
+            }
+        }
+    }
 }
 
 async fn run(
@@ -293,6 +336,13 @@ async fn run(
                 ));
             }
         }
+        if let Ok(mut pending) = client.pending_updates.lock() {
+            for (_, sender) in pending.drain() {
+                let _ = sender.send(Err(
+                    "The rDesk Windows service disconnected.".to_string()
+                ));
+            }
+        }
         let _ = app.emit(
             "host-error",
             "The rDesk Windows service disconnected. Reconnecting…".to_string(),
@@ -358,6 +408,13 @@ fn handle_event(app: &AppHandle, client: &ServiceClient, event: UiEvent) {
             if let Ok(mut pending) = client.pending_config.lock() {
                 if let Some(sender) = pending.remove(&request_id) {
                     let _ = sender.send(Ok((config, restart_required)));
+                }
+            }
+        }
+        UiEvent::UpdateInstallStarted { request_id } => {
+            if let Ok(mut pending) = client.pending_updates.lock() {
+                if let Some(sender) = pending.remove(&request_id) {
+                    let _ = sender.send(Ok(()));
                 }
             }
         }

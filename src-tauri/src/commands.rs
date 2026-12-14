@@ -89,6 +89,7 @@ fn ui_config(config: &Config) -> UiConfig {
         allow_input: config.allow_input,
         relay_url: config.relay_url.clone(),
         relay_secret: config.relay_secret.clone(),
+        auto_update: config.auto_update,
     }
 }
 
@@ -129,6 +130,7 @@ fn merged_config(state: &AppState, service: &Arc<ServiceClient>) -> Config {
         config.allow_input = host.allow_input;
         config.relay_url = host.relay_url;
         config.relay_secret = host.relay_secret;
+        config.auto_update = host.auto_update;
         config.auto_start = true;
     }
     config
@@ -279,6 +281,14 @@ pub async fn save_config(
 #[tauri::command]
 pub async fn restart_service(service: State<'_, Arc<ServiceClient>>) -> Result<(), String> {
     service.restart().await
+}
+
+/// Ask the Windows service to download and apply the newest release as
+/// SYSTEM (no elevation prompt). The service acknowledges once the update
+/// download/apply cycle has been triggered.
+#[tauri::command]
+pub async fn install_update_now(service: State<'_, Arc<ServiceClient>>) -> Result<(), String> {
+    service.install_update_now().await
 }
 
 #[tauri::command]

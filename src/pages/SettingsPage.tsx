@@ -755,10 +755,27 @@ export function SettingsPage({
             </div>
           </div>
 
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Apply updates automatically</strong>
+              <span>
+                The Windows service downloads and installs updates silently when no
+                session is active. No elevation prompt.
+              </span>
+            </div>
+            <Switch
+              checked={draft.autoUpdate}
+              label="Apply updates automatically"
+              onChange={(value) => update("autoUpdate", value)}
+            />
+          </div>
+
           <p className="settings-hint" style={{ marginTop: 0 }}>
             <Info size={14} />
             A newer release on github.com/brottman/rdesk is offered on the next launch.
-            Nothing is downloaded until you accept, and an unreachable GitHub is ignored.
+            With automatic updates on, the service applies it in the background when
+            idle; otherwise nothing is downloaded until you accept. An unreachable
+            GitHub is ignored.
           </p>
 
           <div className="about-links">

@@ -27,6 +27,7 @@ export const api = {
   setTrayStatus: (update: TrayStatusUpdate) =>
     invoke<void>("set_tray_status", { update }),
   restartService: () => invoke<void>("restart_service"),
+  installUpdateNow: () => invoke<void>("install_update_now"),
   getLocalInfo: () => invoke<LocalInfo>("get_local_info"),
   listMonitors: () => invoke<Monitor[]>("list_monitors"),
   getHostStatus: () => invoke<HostStatus>("get_host_status"),

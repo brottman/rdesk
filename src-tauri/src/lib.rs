@@ -104,6 +104,7 @@ pub fn run() {
             commands::get_config,
             commands::save_config,
             commands::restart_service,
+            commands::install_update_now,
             commands::get_local_info,
             commands::test_relay,
             commands::list_relay_devices,

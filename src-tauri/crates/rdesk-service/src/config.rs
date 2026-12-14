@@ -31,6 +31,7 @@ pub struct ServiceConfig {
     pub relay_url: String,
     pub relay_secret: String,
     pub auto_start: bool,
+    pub auto_update: bool,
 }
 
 /// On-disk form. The password and relay secret are base64 of a machine-scope
@@ -50,6 +51,7 @@ struct StoredConfig {
     /// The compiled-in relay settings have been offered to this config once.
     relay_seeded: bool,
     auto_start: bool,
+    auto_update: bool,
 }
 
 impl Default for StoredConfig {
@@ -65,6 +67,9 @@ impl Default for StoredConfig {
             relay_secret_dpapi: String::new(),
             relay_seeded: false,
             auto_start: true,
+            // Automatic silent updates are the default for service installs;
+            // the Settings toggle can turn them off.
+            auto_update: true,
         }
     }
 }
@@ -161,6 +166,7 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
         relay_url: stored.relay_url,
         relay_secret,
         auto_start: stored.auto_start,
+        auto_update: stored.auto_update,
     })
 }
 
@@ -186,6 +192,7 @@ pub fn save(data_dir: &Path, config: &UiConfig) -> Result<(), String> {
     stored.allow_input = config.allow_input;
     stored.relay_url = config.relay_url.clone();
     stored.relay_secret_dpapi = protect(&config.relay_secret)?;
+    stored.auto_update = config.auto_update;
     write_stored(data_dir, &stored)
 }
 
@@ -230,6 +237,7 @@ fn from_legacy(legacy: LegacyConfig) -> Result<StoredConfig, String> {
         relay_secret_dpapi: protect(&legacy.relay_secret)?,
         relay_seeded: false,
         auto_start: true,
+        auto_update: true,
     })
 }
 

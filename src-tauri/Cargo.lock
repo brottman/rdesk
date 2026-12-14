@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -3378,7 +3378,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-agent"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "rdesk-core",
  "serde",
@@ -3389,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-core"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -3422,7 +3422,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-probe"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "rdesk-core",
  "serde_json",
@@ -3432,14 +3432,16 @@ dependencies = [
 
 [[package]]
 name = "rdesk-service"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "base64 0.22.1",
  "rdesk-core",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-util",
+ "ureq",
  "windows-sys 0.61.2",
 ]
 

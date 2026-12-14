@@ -30,6 +30,9 @@ pub struct Config {
     /// (set a deliberate password, or explicitly kept the generated one).
     /// UI-local only, like `minimize_to_tray`; the service never stores it.
     pub master_password_set: bool,
+    /// Service-side automatic updates (check/download/apply when idle).
+    /// Mirrored from the service config when connected.
+    pub auto_update: bool,
     pub viewer_preset: String,
     pub relay_url: String,
     pub relay_secret: String,
@@ -62,6 +65,7 @@ impl Default for Config {
             auto_start: false,
             minimize_to_tray: true,
             master_password_set: false,
+            auto_update: true,
             viewer_preset: "balanced".to_string(),
             relay_defaults_applied: !relay_url.is_empty(),
             relay_url,

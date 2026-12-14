@@ -47,6 +47,10 @@ impl ServiceClient {
     pub async fn restart(&self) -> Result<(), String> {
         Err("The rDesk host service is only available on Windows.".to_string())
     }
+
+    pub async fn install_update_now(&self) -> Result<(), String> {
+        Err("The rDesk host service is only available on Windows.".to_string())
+    }
 }
 
 pub fn service_host_status(status: &ServiceStatus) -> HostStatus {

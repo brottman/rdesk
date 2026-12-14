@@ -1,4 +1,5 @@
 mod agent;
+mod autoupdate;
 mod config;
 mod control;
 mod firewall;
@@ -286,9 +287,17 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         allow_input: config.allow_input,
         relay_url: config.relay_url.clone(),
         relay_secret: config.relay_secret.clone(),
+        auto_update: config.auto_update,
     };
     let (relay_tx, relay_rx) = mpsc::unbounded_channel::<Option<RelayConfig>>();
-    let hub = ui::UiHub::new(status, ui_config, data_dir.clone(), relay_tx.clone());
+    let (update_tx, update_rx) = mpsc::unbounded_channel::<ui::UpdateWake>();
+    let hub = ui::UiHub::new(
+        status,
+        ui_config,
+        data_dir.clone(),
+        relay_tx.clone(),
+        update_tx.clone(),
+    );
     tokio::spawn(ui::serve(
         pipe::UI_PIPE,
         ui_sddl,
@@ -367,6 +376,13 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
             }
         });
     }
+    // Automatic updates: poll, download, and apply as SYSTEM when idle.
+    tokio::spawn(autoupdate::run(
+        cancel.clone(),
+        hub.clone(),
+        data_dir.clone(),
+        update_rx,
+    ));
     if launch_agents {
         tokio::spawn(agent::supervise(
             data_dir.clone(),

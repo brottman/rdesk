@@ -16,6 +16,28 @@ export function UpdatePrompt() {
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Service-managed installs apply updates as SYSTEM (no UAC). Fetched here
+  // because this component mounts outside the app's config state.
+  const [serviceManaged, setServiceManaged] = useState(false);
+  const [autoUpdate, setAutoUpdate] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.allSettled([api.getLocalInfo(), api.getConfig()]).then(
+      ([localResult, configResult]) => {
+        if (cancelled) return;
+        if (localResult.status === "fulfilled") {
+          setServiceManaged(localResult.value.serviceMode);
+        }
+        if (configResult.status === "fulfilled") {
+          setAutoUpdate(configResult.value.autoUpdate);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const runCheck = useCallback(() => {
     return api
@@ -60,13 +82,24 @@ export function UpdatePrompt() {
     if (!update) return;
     setBusy(true);
     setError(null);
+    if (serviceManaged) {
+      try {
+        // The service downloads and applies as SYSTEM: no elevation prompt.
+        // It acknowledges once the update cycle is triggered; the installer
+        // then replaces this process and relaunches it.
+        await api.installUpdateNow();
+        return;
+      } catch {
+        // Fall through to the direct download + elevated installer below.
+      }
+    }
     try {
       await api.installUpdate(update);
     } catch (reason) {
       setBusy(false);
       setError(typeof reason === "string" ? reason : String(reason));
     }
-  }, [update]);
+  }, [update, serviceManaged]);
 
   if (!update || hidden) return null;
 
@@ -76,6 +109,9 @@ export function UpdatePrompt() {
         <h2 style={styles.title}>Update available</h2>
         <p style={styles.body}>
           You are running {update.currentVersion}. Version {update.latestVersion} is ready.
+          {serviceManaged && autoUpdate
+            ? " It will be applied automatically when no session is active — or install now."
+            : ""}
         </p>
         {update.notes ? <p style={styles.notes}>{update.notes}</p> : null}
         {error ? <p style={styles.error}>{error}</p> : null}
@@ -89,7 +125,7 @@ export function UpdatePrompt() {
             Later
           </button>
           <button type="button" style={styles.primary} onClick={install} disabled={busy}>
-            {busy ? "Downloading..." : "Install now"}
+            {busy ? "Updating..." : "Install now"}
           </button>
         </div>
         {busy ? <p style={styles.hint}>The update installs silently; the app reopens when it is done.</p> : null}

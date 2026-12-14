@@ -45,6 +45,8 @@ pub struct UiConfig {
     pub allow_input: bool,
     pub relay_url: String,
     pub relay_secret: String,
+    /// Service-side automatic updates: check, download, and apply when idle.
+    pub auto_update: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +63,12 @@ pub enum UiRequest {
         password: String,
     },
     RestartService {
+        request_id: String,
+    },
+    /// Ask the service to download the newest release and apply it as
+    /// SYSTEM (no elevation prompt). Acknowledged immediately; the
+    /// installer then replaces this service process.
+    InstallUpdate {
         request_id: String,
     },
     RespondApproval {
@@ -80,6 +88,7 @@ pub enum UiEvent {
         restart_required: bool,
     },
     Restarting { request_id: String },
+    UpdateInstallStarted { request_id: String },
     PasswordSet { request_id: String, config: UiConfig },
     RequestError { request_id: String, message: String },
     ApprovalRequest {

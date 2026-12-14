@@ -20,6 +20,8 @@ tokio-util = { version = "0.7", features = ["rt"] }
 base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
+ureq = "2"
+sha2 = "0.10"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Security",

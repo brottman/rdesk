@@ -21,6 +21,8 @@ export interface AppConfig {
   minimizeToTray: boolean;
   /** Whether the first-run master-password prompt has been answered. */
   masterPasswordSet: boolean;
+  /** Service-side automatic updates (applied silently when idle). */
+  autoUpdate: boolean;
   viewerPreset: string;
   relayUrl: string;
   relaySecret: string;
