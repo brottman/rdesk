@@ -91,6 +91,16 @@ export interface LocalInfo {
   platform: string;
 }
 
+/**
+ * User-facing version label. The stored version stays semver (`1.0.<build>`)
+ * because Cargo/npm/Tauri require it, but for build-scheme versions we only
+ * ever show "build N". Older `0.3.x` versions keep their `v…` form.
+ */
+export function formatAppVersion(version: string): string {
+  const build = /^1\.0\.(\d+)$/.exec(version.trim());
+  return build ? `build ${build[1]}` : `v${version}`;
+}
+
 /** True on Android and iOS, where rDesk is a viewer only. */
 export function isMobilePlatform(platform: string | undefined): boolean {
   return platform === "android" || platform === "ios";

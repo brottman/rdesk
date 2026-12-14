@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../lib/api";
-import type { UpdateCheck } from "../lib/types";
+import { formatAppVersion, type UpdateCheck } from "../lib/types";
 
 /** Wait a moment after startup so the window paints first. */
 const CHECK_DELAY_MS = 2500;
@@ -108,7 +108,8 @@ export function UpdatePrompt() {
       <div style={styles.card}>
         <h2 style={styles.title}>Update available</h2>
         <p style={styles.body}>
-          You are running {update.currentVersion}. Version {update.latestVersion} is ready.
+          You are running {formatAppVersion(update.currentVersion)}.{" "}
+          {formatAppVersion(update.latestVersion)} is ready.
           {serviceManaged && autoUpdate
             ? " It will be applied automatically when no session is active — or install now."
             : ""}

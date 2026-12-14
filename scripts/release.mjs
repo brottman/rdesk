@@ -173,12 +173,16 @@ async function githubRequest(token, method, url, body) {
  * once rather than streamed.
  */
 async function publishRelease({ token, tag, version, assets }) {
+    // User-facing name follows the build-number scheme (1.0.<build> shows as
+    // "build <build>"); the tag and asset names keep the semver version.
+    const buildMatch = /^1\.0\.(\d+)$/.exec(version);
+    const displayName = buildMatch ? `${app} build ${buildMatch[1]}` : `${app} ${version}`;
     step(`Creating release ${tag} on ${publishRepo}`);
     const created = await githubRequest(token, "POST", `${publishApi}/releases`, {
         tag_name: tag,
-        name: `${app} ${version}`,
+        name: displayName,
         body: [
-            `${app} ${version}`,
+            displayName,
             "",
             `Copies of ${app} older than this version offer it on their next launch.`,
         ].join("\n"),

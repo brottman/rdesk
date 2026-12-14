@@ -7,6 +7,7 @@ import {
   Wifi,
 } from "lucide-react";
 import { Logo } from "./Logo";
+import { formatAppVersion } from "../lib/types";
 
 export type NavPage = "home" | "address" | "settings";
 export type NavItem = "remote" | "files" | "address" | "settings";
@@ -121,7 +122,7 @@ export function Sidebar({
                 : "LAN · relay offline"
               : "LAN only"}
           </span>
-          <span>v{version}</span>
+          <span>{formatAppVersion(version)}</span>
         </div>
       </div>
     </aside>

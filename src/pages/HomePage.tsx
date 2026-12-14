@@ -23,6 +23,7 @@ import { api, errorText } from "../lib/api";
 import { readRecent, relativeTime, type RecentSession } from "../lib/recent";
 import {
   PRESETS,
+  formatAppVersion,
   formatId,
   isMobilePlatform,
   presetId,
@@ -253,7 +254,7 @@ export function HomePage({
         name: device.name || "Unnamed device",
         detail: [
           formatId(device.id),
-          device.version ? `v${device.version}` : null,
+          device.version ? formatAppVersion(device.version) : null,
           "via relay",
         ]
           .filter(Boolean)

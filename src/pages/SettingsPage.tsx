@@ -25,6 +25,7 @@ import { api, errorText } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import {
   PRESETS,
+  formatAppVersion,
   formatId,
   isMobilePlatform,
   presetId,
@@ -829,12 +830,7 @@ export function SettingsPage({
           <div className="about-grid">
             <div>
               <span>Version</span>
-              <strong>
-                v{local?.version || "0.1.0"}
-                {local?.version?.startsWith("1.0.")
-                  ? ` · build ${local.version.split(".").pop()}`
-                  : ""}
-              </strong>
+              <strong>{formatAppVersion(local?.version || "0.1.0")}</strong>
             </div>
             <div>
               <span>Protocol</span>
@@ -871,7 +867,7 @@ export function SettingsPage({
             <button
               className="text-button"
               onClick={async () => {
-                if (await copyText("rDesk v" + (local?.version || "0.1.0"))) {
+                if (await copyText("rDesk " + formatAppVersion(local?.version || "0.1.0"))) {
                   notify("Version copied", "success");
                 }
               }}
