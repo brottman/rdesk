@@ -22,6 +22,10 @@ This is a Cargo workspace, so the crate version lives in one place and every mem
 version yourself before releasing. If a release already used the current version, bump again
 before the next code change.
 
+A version bump also changes the root version in `package-lock.json`, which invalidates
+`npmDepsHash` in `nix/package.nix`; refresh it with the hash Nix reports on the next
+`nix build .#rdesk` (or `nix run .#rdesk`).
+
 Documentation-only edits do not require a bump unless they change the build, release, or runtime
 behavior.
 
