@@ -3,9 +3,7 @@ import {
   ArrowRight,
   Eye,
   EyeOff,
-  Globe,
   Hash,
-  History,
   KeyRound,
   Loader2,
   LockKeyhole,
@@ -13,7 +11,6 @@ import {
   MousePointer2,
   Pencil,
   Play,
-  Radar,
   RefreshCw,
   ShieldCheck,
   Square,
@@ -134,11 +131,9 @@ export function HomePage({
     null,
   );
   const [formError, setFormError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"recent" | "nearby" | "relay">("recent");
   const [recent, setRecent] = useState<RecentSession[]>([]);
   const [peers, setPeers] = useState<Peer[]>([]);
   const [scanning, setScanning] = useState(false);
-  const [scanned, setScanned] = useState(false);
   const [relayDevices, setRelayDevices] = useState<RelayDevice[]>([]);
   const [relayDevicesLoading, setRelayDevicesLoading] = useState(false);
   const [relayDevicesError, setRelayDevicesError] = useState<string | null>(null);
@@ -158,19 +153,20 @@ export function HomePage({
 
   useEffect(() => {
     setRecent(readRecent());
+    void scan();
   }, []);
 
   useEffect(() => {
     setPreset(presetId(config.viewerPreset));
   }, [config.viewerPreset]);
 
-  // The relay list is a live snapshot, so refresh it while the tab is open.
+  // The relay list is a live snapshot, so refresh it while Home is open.
   useEffect(() => {
-    if (tab !== "relay") return;
+    if (!config.relayUrl.trim()) return;
     void loadRelayDevices();
     const timer = window.setInterval(() => void loadRelayDevices(), 10000);
     return () => window.clearInterval(timer);
-  }, [tab, config.relayUrl, config.relaySecret]);
+  }, [config.relayUrl, config.relaySecret]);
 
   // A connection started from the address book arrives as a target. Start the
   // contact flow immediately and clear it so returning here later is blank.
@@ -234,6 +230,84 @@ export function HomePage({
     [recent, config.id],
   );
 
+  // One Devices list instead of Recent/Nearby/Relay tabs: relay-registered
+  // machines first (live status), then LAN-only peers, then recent entries
+  // that are not currently reachable by either route. Deduped by host ID;
+  // clicking prefers the relay entry (direct-first resolution), then LAN.
+  const deviceEntries = useMemo(() => {
+    type Entry = {
+      key: string;
+      name: string;
+      detail: string;
+      online: boolean;
+      busy: boolean;
+      saved: boolean;
+      relay?: RelayDevice;
+      peer?: Peer;
+      recent?: RecentSession;
+    };
+    const byId = new Map<string, Entry>();
+    for (const device of otherRelayDevices) {
+      byId.set(device.id, {
+        key: `id:${device.id}`,
+        name: device.name || "Unnamed device",
+        detail: [
+          formatId(device.id),
+          device.version ? `v${device.version}` : null,
+          "via relay",
+        ]
+          .filter(Boolean)
+          .join(" \u00b7 "),
+        online: !device.busy,
+        busy: device.busy,
+        saved: savedByHost.has(device.id),
+        relay: device,
+      });
+    }
+    for (const peer of peers) {
+      const existing = byId.get(peer.id);
+      if (existing) {
+        existing.peer = peer;
+        continue;
+      }
+      byId.set(peer.id, {
+        key: `id:${peer.id}`,
+        name: peer.hostname,
+        detail: `${formatId(peer.id)} \u00b7 ${peer.ip}:${peer.port} \u00b7 LAN`,
+        online: true,
+        busy: false,
+        saved: savedByHost.has(peer.id),
+        peer,
+      });
+    }
+    const anonymous: Entry[] = [];
+    for (const item of ownRecent) {
+      if (item.hostId) {
+        if (byId.has(item.hostId)) continue;
+        byId.set(item.hostId, {
+          key: `id:${item.hostId}`,
+          name: item.label,
+          detail: `${formatId(item.hostId)} \u00b7 ${relativeTime(item.at)}`,
+          online: false,
+          busy: false,
+          saved: savedByHost.has(item.hostId),
+          recent: item,
+        });
+      } else {
+        anonymous.push({
+          key: `recent:${item.target}-${item.at}`,
+          name: item.label,
+          detail: `${item.target} \u00b7 ${relativeTime(item.at)}`,
+          online: false,
+          busy: false,
+          saved: false,
+          recent: item,
+        });
+      }
+    }
+    return [...byId.values(), ...anonymous];
+  }, [otherRelayDevices, peers, ownRecent, savedByHost]);
+
   const displayName = useMemo(() => {
     const monitor = monitors.find((item) => item.index === config.monitorIndex);
     if (!monitor) return "Primary display";
@@ -256,7 +330,6 @@ export function HomePage({
     if (scanningRef.current) return;
     scanningRef.current = true;
     setScanning(true);
-    setScanned(true);
     try {
       const found = await api.discoverPeers(2400);
       setPeers(found);
@@ -974,188 +1047,86 @@ export function HomePage({
           </form>
 
           <div className="peer-tabs">
-            <div className="tab-buttons" role="tablist" aria-label="Connection sources">
-              <button
-                role="tab"
-                aria-selected={tab === "recent"}
-                className={tab === "recent" ? "active" : ""}
-                onClick={() => setTab("recent")}
-              >
-                <History size={15} /> Recent
-              </button>
-              <button
-                role="tab"
-                aria-selected={tab === "nearby"}
-                className={tab === "nearby" ? "active" : ""}
-                onClick={() => {
-                  setTab("nearby");
-                  if (!scanned) void scan();
-                }}
-              >
-                <Radar size={15} /> Nearby
-              </button>
-              <button
-                role="tab"
-                aria-selected={tab === "relay"}
-                className={tab === "relay" ? "active" : ""}
-                onClick={() => setTab("relay")}
-              >
-                <Globe size={15} /> Relay
-              </button>
+            <div className="tab-buttons">
+              <strong>Devices</strong>
             </div>
-            {tab === "relay" ? (
-              <button
-                className="text-button"
-                onClick={() => void loadRelayDevices()}
-                disabled={relayDevicesLoading}
-              >
-                {relayDevicesLoading ? (
-                  <Loader2 size={14} className="spin" />
-                ) : (
-                  <RefreshCw size={14} />
-                )}
-                {relayDevicesLoading ? "Refreshing" : "Refresh"}
-              </button>
-            ) : (
-              <button className="text-button" onClick={() => void scan()} disabled={scanning}>
-                {scanning ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-                {scanning ? "Scanning" : "Scan LAN"}
-              </button>
-            )}
+            <button
+              className="text-button"
+              onClick={() => {
+                if (config.relayUrl.trim()) void loadRelayDevices();
+                void scan();
+              }}
+              disabled={relayDevicesLoading || scanning}
+            >
+              {relayDevicesLoading || scanning ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <RefreshCw size={14} />
+              )}
+              {relayDevicesLoading || scanning ? "Refreshing" : "Refresh"}
+            </button>
           </div>
 
           <div className="peer-list" role="tabpanel">
-            {tab === "recent" ? (
-              ownRecent.length === 0 ? (
-                <div className="empty-state">
-                  <History size={24} />
-                  <strong>No recent sessions</strong>
-                  <span>Devices you connect to will appear here.</span>
-                </div>
-              ) : (
-                ownRecent.map((item) => (
-                  <button
-                    key={`${item.target}-${item.at}`}
-                    className="peer-row"
-                    onClick={() => chooseRecent(item)}
-                  >
-                    <span className="peer-avatar">
-                      <Monitor size={18} />
-                    </span>
-                    <span className="peer-info">
-                      <strong>{item.label}</strong>
-                      <span>
-                        {item.hostId ? formatId(item.hostId) : item.target} ·{" "}
-                        {relativeTime(item.at)}
-                      </span>
-                    </span>
-                    {item.hostId && savedByHost.has(item.hostId) && (
-                      <span className="saved-pill">
-                        <KeyRound size={11} /> Saved
-                      </span>
-                    )}
-                    <span className="peer-action">Use</span>
-                  </button>
-                ))
-              )
-            ) : tab === "relay" ? (
-              relayDevicesError ? (
-                <div className="empty-state">
-                  <Globe size={24} />
-                  <strong>Relay list unavailable</strong>
-                  <span>{relayDevicesError}</span>
-                </div>
-              ) : otherRelayDevices.length === 0 ? (
-                <div className="empty-state">
-                  <Globe size={24} />
-                  <strong>
-                    {relayDevicesLoading ? "Checking the relay…" : "No other devices online"}
-                  </strong>
-                  <span>
-                    {config.relayUrl.trim()
-                      ? "Start remote control on another device that uses this relay."
-                      : "No relay server configured. Add one in Settings › Network."}
-                  </span>
-                </div>
-              ) : (
-                <>
-                  {otherRelayDevices.map((device) => (
-                    <button
-                      key={device.id}
-                      className="peer-row"
-                      disabled={device.busy}
-                      onClick={(event) =>
-                        chooseRelayDevice(device, event.ctrlKey || event.metaKey)
-                      }
-                      title={
-                        device.busy
-                          ? undefined
-                          : "Uses a direct LAN/Tailscale route when reachable. Ctrl-click to force the relay."
-                      }
-                    >
-                      <span className={`peer-avatar${device.busy ? "" : " online"}`}>
-                        <Monitor size={18} />
-                      </span>
-                      <span className="peer-info">
-                        <strong>{device.name || "Unnamed device"}</strong>
-                        <span>
-                          {formatId(device.id)}
-                          {device.version ? ` · v${device.version}` : ""}
-                          {device.busy ? " · in session" : ""}
-                        </span>
-                      </span>
-                      {device.busy ? (
-                        <span className="saved-pill">In session</span>
-                      ) : (
-                        savedByHost.has(device.id) && (
-                          <span className="saved-pill">
-                            <KeyRound size={11} /> Saved
-                          </span>
-                        )
-                      )}
-                      <span className="peer-action">{device.busy ? "Busy" : "Use"}</span>
-                    </button>
-                  ))}
-                  <p className="peer-hint">
-                    Connects directly when a LAN or Tailscale route is reachable;
-                    Ctrl-click to force the relay.
-                  </p>
-                </>
-              )
-            ) : peers.length === 0 ? (
+            {deviceEntries.length === 0 ? (
               <div className="empty-state">
-                <Radar size={24} />
-                <strong>{scanning ? "Looking for devices…" : "No devices found yet"}</strong>
+                <Monitor size={24} />
+                <strong>
+                  {relayDevicesLoading || scanning
+                    ? "Looking for devices\u2026"
+                    : "No devices found yet"}
+                </strong>
                 <span>
-                  {scanning
-                    ? "Listening for encrypted announcements on your LAN."
-                    : "Scan the LAN, or connect with an IP address above."}
+                  {config.relayUrl.trim()
+                    ? "Start remote control on another device that uses this relay, scan the LAN, or enter an ID/IP above."
+                    : "Set up a relay, scan the LAN (Refresh), or connect with an IP address above."}
                 </span>
               </div>
             ) : (
-              peers.map((peer) => (
-                <button
-                  key={peer.id}
-                  className="peer-row"
-                  onClick={() => chooseNearby(peer)}
-                >
-                  <span className="peer-avatar online">
-                    <Monitor size={18} />
-                  </span>
-                  <span className="peer-info">
-                    <strong>{peer.hostname}</strong>
-                    <span>
-                      {formatId(peer.id)} · {peer.ip}:{peer.port}
+              <>
+                {deviceEntries.map((entry) => (
+                  <button
+                    key={entry.key}
+                    className="peer-row"
+                    disabled={entry.busy}
+                    title={
+                      entry.relay && !entry.busy
+                        ? "Uses a direct LAN/Tailscale route when reachable. Ctrl-click to force the relay."
+                        : undefined
+                    }
+                    onClick={(event) => {
+                      if (entry.relay) {
+                        chooseRelayDevice(entry.relay, event.ctrlKey || event.metaKey);
+                      } else if (entry.peer) {
+                        chooseNearby(entry.peer);
+                      } else if (entry.recent) {
+                        chooseRecent(entry.recent);
+                      }
+                    }}
+                  >
+                    <span className={`peer-avatar${entry.online ? " online" : ""}`}>
+                      <Monitor size={18} />
                     </span>
-                  </span>
-                  {savedByHost.has(peer.id) && (
-                    <span className="saved-pill">
-                      <KeyRound size={11} /> Saved
+                    <span className="peer-info">
+                      <strong>{entry.name}</strong>
+                      <span>{entry.detail}</span>
                     </span>
-                  )}
-                  <span className="peer-action">Use</span>
-                </button>
-              ))
+                    {entry.busy ? (
+                      <span className="saved-pill">In session</span>
+                    ) : (
+                      entry.saved && (
+                        <span className="saved-pill">
+                          <KeyRound size={11} /> Saved
+                        </span>
+                      )
+                    )}
+                    <span className="peer-action">{entry.busy ? "Busy" : "Use"}</span>
+                  </button>
+                ))}
+                {relayDevicesError && config.relayUrl.trim() && (
+                  <p className="peer-hint">Relay list unavailable: {relayDevicesError}</p>
+                )}
+              </>
             )}
           </div>
 
