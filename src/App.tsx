@@ -587,6 +587,23 @@ export default function App() {
     [notify],
   );
 
+  // Relay setup applies immediately (no separate Settings save): persist
+  // just the relay fields onto the current config and adopt the result.
+  // Throws if the host service did not keep the relay settings.
+  const applyRelaySettings = async (url: string, secret: string) => {
+    if (!config) throw new Error("Settings have not loaded yet.");
+    const result = await api.saveConfig({ ...config, relayUrl: url, relaySecret: secret });
+    setConfig(result.config);
+    if (url.trim() && !result.config.relayUrl.trim()) {
+      throw new Error(
+        "The host service did not keep the relay settings. Make sure the Windows service is connected, then try again.",
+      );
+    }
+    if (!url.trim() && result.config.relayUrl.trim()) {
+      throw new Error("The relay settings could not be removed. Try again.");
+    }
+  };
+
   const restartService = useCallback(async () => {
     try {
       await api.restartService();
@@ -767,6 +784,7 @@ export default function App() {
                 onChangePassword={changePassword}
                 onRegeneratePassword={regeneratePassword}
                 onOpenSettings={() => setPage("settings")}
+                onApplyRelay={applyRelaySettings}
                 pendingTarget={pendingTarget}
                 onPendingTargetUsed={() => setPendingTarget(null)}
                 notify={notify}
@@ -789,6 +807,7 @@ export default function App() {
                 monitors={monitors}
                 serviceMode={local?.serviceMode ?? false}
                 onSave={saveConfig}
+                onApplyRelay={applyRelaySettings}
                 onRestartService={restartService}
                 onRegeneratePassword={regeneratePassword}
                 onRegenerateId={regenerateId}

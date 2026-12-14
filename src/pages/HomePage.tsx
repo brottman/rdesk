@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { CopyButton } from "../components/CopyButton";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { RelaySetupDialog } from "../components/RelaySetupDialog";
 import { Switch } from "../components/Switch";
 import { api, errorText } from "../lib/api";
 import { readRecent, relativeTime, type RecentSession } from "../lib/recent";
@@ -80,6 +81,7 @@ interface HomePageProps {
   onChangePassword: (password: string) => Promise<boolean>;
   onRegeneratePassword: () => Promise<boolean>;
   onOpenSettings: () => void;
+  onApplyRelay: (url: string, secret: string) => Promise<void>;
   pendingTarget: string | null;
   onPendingTargetUsed: () => void;
   notify: (message: string, kind?: ToastKind) => void;
@@ -106,6 +108,7 @@ export function HomePage({
   onChangePassword,
   onRegeneratePassword,
   onOpenSettings,
+  onApplyRelay,
   pendingTarget,
   onPendingTargetUsed,
   notify,
@@ -123,6 +126,7 @@ export function HomePage({
   const [passwordDraft, setPasswordDraft] = useState("");
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [relaySetupOpen, setRelaySetupOpen] = useState(false);
   const [hostBusy, setHostBusy] = useState(false);
   const [contacting, setContacting] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -555,6 +559,14 @@ export function HomePage({
                     )}
                     {testingRelay ? "Testing" : "Test"}
                   </button>
+                  <button
+                    type="button"
+                    className="relay-test-button"
+                    onClick={() => setRelaySetupOpen(true)}
+                    title="Change relay server or secret"
+                  >
+                    Change
+                  </button>
                 </>
               ) : (
                 <>
@@ -562,7 +574,7 @@ export function HomePage({
                   <button
                     type="button"
                     className="relay-test-button"
-                    onClick={onOpenSettings}
+                    onClick={() => setRelaySetupOpen(true)}
                   >
                     Set up
                   </button>
@@ -1187,6 +1199,14 @@ export function HomePage({
           setShowRegen(false);
           await onRegeneratePassword();
         }}
+      />
+
+      <RelaySetupDialog
+        open={relaySetupOpen}
+        initialUrl={config.relayUrl}
+        initialSecret={config.relaySecret}
+        onClose={() => setRelaySetupOpen(false)}
+        onApply={onApplyRelay}
       />
     </div>
   );
