@@ -5,13 +5,9 @@ side owns the capture, input, transport, relay, and agent code; the React side o
 
 ## Version bump on every code change
 
-Versioning is by build number: the version is `1.0.<build>`, where `<build>` starts at 1
-and increments by exactly 1 on every version bump (it replaced the old `0.3.x` patch
-scheme at build 1 = `1.0.1`, chosen so it compares newer than every `0.3.x` release).
-Increment the build number after every change to source, configuration, build scripts, or
-release scripts. Do not leave a code change sitting under a build number that has already
-been published: each release is tagged with its version, so an old tag is invisible to
-running copies.
+Bump the patch version after every change to source, configuration, build scripts, or release
+scripts. Do not leave a code change sitting under a version that has already been published:
+each release is tagged with its version, so an old tag is invisible to running copies.
 
 This is a Cargo workspace, so the crate version lives in one place and every member inherits it:
 
