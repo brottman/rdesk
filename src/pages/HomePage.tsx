@@ -124,6 +124,7 @@ export function HomePage({
   const [passwordDraft, setPasswordDraft] = useState("");
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [connectingMode, setConnectingMode] = useState<AuthMode | null>(null);
   const [relaySetupOpen, setRelaySetupOpen] = useState(false);
   const [hostBusy, setHostBusy] = useState(false);
   const [contacting, setContacting] = useState(false);
@@ -376,16 +377,18 @@ export function HomePage({
   async function beginConnect(
     confirmed: ContactInfo & { inputTarget: string },
     initialPassword: string,
+    mode: AuthMode,
   ) {
     if (connecting) return;
     setFormError(null);
     setConnecting(true);
+    setConnectingMode(mode);
     const pending = onConnect(
       confirmed.inputTarget,
       initialPassword,
       preset,
       confirmed.address,
-      "approval",
+      mode,
     );
     connectPromise.current = pending;
     try {
@@ -415,6 +418,7 @@ export function HomePage({
     } finally {
       connectPromise.current = null;
       setConnecting(false);
+      setConnectingMode(null);
     }
   }
 
@@ -452,9 +456,13 @@ export function HomePage({
         }
       }
       window.setTimeout(() => passwordRef.current?.focus(), 60);
-      // Start the request immediately so the target can accept while the
-      // viewer decides whether to use a password.
-      void beginConnect({ ...found, inputTarget: cleanTarget }, initialPassword);
+      // A remembered password can connect immediately in password mode (the
+      // host verifies it and never shows an approval prompt). Without one,
+      // wait for the user to press Connect so a typed password can be used
+      // directly instead of opening an approval request first.
+      if (initialPassword) {
+        void beginConnect({ ...found, inputTarget: cleanTarget }, initialPassword, "password");
+      }
     } catch (error) {
       if (seq === contactSeq.current) setFormError(errorText(error));
     } finally {
@@ -500,6 +508,9 @@ export function HomePage({
       return;
     }
     if (connecting) {
+      // Only an approval request has a live stream that accepts a password
+      // proof while waiting; a direct password connection is already using it.
+      if (connectingMode !== "approval") return;
       if (!password) {
         setFormError("Enter the password, or wait for the target to accept.");
         return;
@@ -529,7 +540,9 @@ export function HomePage({
       }
       return;
     }
-    await beginConnect(contact, password);
+    // With a password, authenticate directly (password proof mode) — the
+    // host never prompts to accept. With none, ask the host for approval.
+    await beginConnect(contact, password, password ? "password" : "approval");
   }
 
   async function savePassword(event: React.FormEvent) {
@@ -982,8 +995,9 @@ export function HomePage({
                     </button>
                   </div>
                   <span className="mini-hint">
-                    The target has been asked to accept. Enter the password here to
-                    connect immediately instead.
+                    Enter the device password to connect directly — no approval
+                    needed on the target. Leave it blank and press Connect to ask
+                    the target to accept instead.
                   </span>
                 </div>
 
@@ -1036,16 +1050,25 @@ export function HomePage({
                   <button
                     type="submit"
                     className="button primary connect-button"
-                    disabled={connecting && !password}
+                    disabled={
+                      connecting &&
+                      !(connectingMode === "approval" && password)
+                    }
                   >
                     {connecting ? (
-                      password ? (
-                        <>
-                          <KeyRound size={17} /> Use password
-                        </>
+                      connectingMode === "approval" ? (
+                        password ? (
+                          <>
+                            <KeyRound size={17} /> Use password
+                          </>
+                        ) : (
+                          <>
+                            <Loader2 size={17} className="spin" /> Waiting for target…
+                          </>
+                        )
                       ) : (
                         <>
-                          <Loader2 size={17} className="spin" /> Waiting for target…
+                          <Loader2 size={17} className="spin" /> Connecting…
                         </>
                       )
                     ) : (
