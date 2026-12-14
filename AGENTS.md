@@ -52,6 +52,9 @@ Publishing creates a GitHub release (`v<version>`) with the installer attached, 
 `GITHUB_TOKEN` (or `GH_TOKEN`) with `contents: write` on `brottman/rdesk`. The repository must
 stay public: the update check is unauthenticated and the app ships no token.
 
+Always copy the built Windows installer to `~/` on superheavy (the home folder, alongside
+`rDesk-release.apk`), never to `~/projects/`.
+
 ## Android
 
 `npm run build:apk` builds a signed release APK and copies it to `~/rDesk-release.apk`.
