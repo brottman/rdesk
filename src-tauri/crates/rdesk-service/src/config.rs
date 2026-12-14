@@ -121,26 +121,30 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
     if stored.id.trim().is_empty() {
         stored.id = util::generate_id();
     }
+    // A relay seed file dropped by the installer (from `-relay-<server>_<secret>`
+    // tokens in the setup filename) is consumed whenever it is present: the
+    // file only exists because that installer just wrote it (it is deleted
+    // here and on uninstall), so it must also work on reinstall/upgrade,
+    // where relay_seeded is already true. Without this, a person install
+    // file handed to an already-installed machine would silently do nothing.
+    let seed_path = data_dir.join("relay-seed.txt");
+    if let Ok(content) = fs::read_to_string(&seed_path) {
+        let mut lines = content.lines();
+        if let (Some(url), Some(secret)) = (lines.next(), lines.next()) {
+            let url = url.trim();
+            let secret = secret.trim();
+            if !url.is_empty() && secret.len() >= 16 {
+                stored.relay_url = url.to_string();
+                stored.relay_secret_dpapi = protect(secret)?;
+                stored.relay_seeded = true;
+            }
+        }
+        let _ = fs::remove_file(&seed_path);
+    }
     // Offer the relay settings compiled into this build once. Service config
     // wins over the app's copy on Windows, so seeding has to happen here too.
     if !stored.relay_seeded {
         stored.relay_seeded = true;
-        // A relay seed file dropped by the installer (from `-relay-<server>_<secret>`
-        // tokens in the setup filename) wins over the compiled-in defaults.
-        // It is consumed once, here, and deleted.
-        let seed_path = data_dir.join("relay-seed.txt");
-        if let Ok(content) = fs::read_to_string(&seed_path) {
-            let mut lines = content.lines();
-            if let (Some(url), Some(secret)) = (lines.next(), lines.next()) {
-                let url = url.trim();
-                let secret = secret.trim();
-                if !url.is_empty() && secret.len() >= 16 {
-                    stored.relay_url = url.to_string();
-                    stored.relay_secret_dpapi = protect(secret)?;
-                }
-            }
-            let _ = fs::remove_file(&seed_path);
-        }
         if stored.relay_url.trim().is_empty() {
             if let Some((url, secret)) = rdesk_core::baked_relay() {
                 stored.relay_url = url.to_string();
