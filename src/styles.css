@@ -490,6 +490,13 @@ code,
   white-space: nowrap;
 }
 
+.session-tab-version {
+  flex: none;
+  color: var(--muted-2);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
 .session-tab-close {
   flex: none;
   width: 20px;

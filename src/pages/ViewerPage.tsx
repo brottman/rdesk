@@ -36,6 +36,7 @@ import {
 import { Switch } from "../components/Switch";
 import {
   PRESETS,
+  formatAppVersion,
   formatRate,
   formatResolution,
   presetId,
@@ -2291,6 +2292,14 @@ export function ViewerPage({
             {latency !== null && (
               <>
                 <span>{latency} ms</span>
+                <span className="dot-sep">·</span>
+              </>
+            )}
+            {session.hostVersion && (
+              <>
+                <span title="Host rDesk version">
+                  {formatAppVersion(session.hostVersion)}
+                </span>
                 <span className="dot-sep">·</span>
               </>
             )}

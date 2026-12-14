@@ -148,6 +148,7 @@ export interface ConnectInfo {
   hostId: string;
   authMode: AuthMode;
   hostname: string;
+  hostVersion: string;
   width: number;
   height: number;
   monitor: string;

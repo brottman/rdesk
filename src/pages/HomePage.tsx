@@ -54,6 +54,7 @@ interface HomePageProps {
     target: string;
     hostname?: string;
     hostId?: string;
+    version?: string;
   }) => void;
   savedDevices: SavedDevice[];
   onChangePassword: (password: string) => Promise<boolean>;
@@ -328,6 +329,7 @@ export function HomePage({
       target: forceRelay ? `relay:${device.id}` : device.id,
       hostname: device.name || "Unnamed device",
       hostId: device.id,
+      version: device.version || undefined,
     });
   }
 

@@ -282,6 +282,7 @@ pub async fn session(
         secure_login: cfg.desktop_following,
         sas: cfg.desktop_following && crate::sas::allowed(),
         clipboard: cfg!(any(windows, target_os = "linux")),
+        host_version: crate::APP_VERSION.to_string(),
     };
     let hello_json =
         serde_json::to_vec(&hello).map_err(|e| format!("Could not encode the host hello: {e}"))?;

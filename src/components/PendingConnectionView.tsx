@@ -3,6 +3,7 @@ import { ArrowRight, Eye, EyeOff, KeyRound, Loader2, LockKeyhole, Monitor, X } f
 import { Switch } from "./Switch";
 import {
   PRESETS,
+  formatAppVersion,
   formatId,
   type ApprovalWaiting,
   type AuthMode,
@@ -15,6 +16,8 @@ export interface PendingSession {
   target: string;
   hostname: string;
   hostId: string;
+  /** Host rDesk version when already known (relay list), else filled on connect. */
+  version: string;
   address: string;
   preset: PresetId;
   password: string;
@@ -112,6 +115,14 @@ export function PendingConnectionView({
           <div>
             <dt>Address</dt>
             <dd>{pending.address || "Resolving…"}</dd>
+          </div>
+          <div>
+            <dt>Version</dt>
+            <dd>
+              {pending.version
+                ? formatAppVersion(pending.version)
+                : "Shown once connected"}
+            </dd>
           </div>
           <div>
             <dt>Quality</dt>

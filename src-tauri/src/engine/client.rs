@@ -66,6 +66,7 @@ pub struct RemoteHello {
     pub secure_login: bool,
     pub sas: bool,
     pub clipboard: bool,
+    pub host_version: String,
 }
 
 pub struct Prepared {
@@ -294,6 +295,7 @@ pub async fn connect(
             secure_login,
             sas,
             clipboard,
+            host_version,
         })) => RemoteHello {
             host_id: if host_id.is_empty() {
                 target.to_string()
@@ -310,6 +312,7 @@ pub async fn connect(
             secure_login,
             sas,
             clipboard,
+            host_version,
         },
         Ok(Ok(other)) => {
             return Err(format!(

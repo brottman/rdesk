@@ -200,6 +200,9 @@ pub enum ServerMsg {
         /// The host can exchange plain-text clipboard contents.
         #[serde(default)]
         clipboard: bool,
+        /// The rDesk version the host is running. Empty for older hosts.
+        #[serde(default)]
+        host_version: String,
     },
     Stats {
         fps: f32,
@@ -511,11 +514,13 @@ mod tests {
                 fit_display,
                 secure_login,
                 sas,
+                host_version,
                 ..
             } => {
                 assert!(!fit_display);
                 assert!(!secure_login);
                 assert!(!sas);
+                assert!(host_version.is_empty());
             }
             _ => panic!("expected a hello"),
         }
@@ -535,11 +540,13 @@ mod tests {
             secure_login: true,
             sas: true,
             clipboard: true,
+            host_version: "0.3.51".to_string(),
         };
         let value = serde_json::to_value(&msg).unwrap();
         assert_eq!(value["secureLogin"], true);
         assert_eq!(value["sas"], true);
         assert_eq!(value["clipboard"], true);
+        assert_eq!(value["hostVersion"], "0.3.51");
     }
 
     #[test]
