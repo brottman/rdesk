@@ -7,6 +7,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { MasterPasswordDialog } from "./components/MasterPasswordDialog";
 import { Logo } from "./components/Logo";
 import { SessionTabs } from "./components/SessionTabs";
 import { Sidebar, type NavPage } from "./components/Sidebar";
@@ -31,6 +32,7 @@ import {
   type PresetId,
   type SavedDevice,
   type ViewerClosed,
+  isMobilePlatform,
 } from "./lib/types";
 
 interface ReconnectTarget {
@@ -76,6 +78,38 @@ export default function App() {
   const sessionsRef = useRef<SessionTab[]>([]);
   sessionsRef.current = sessions;
   const reconnectTokens = useRef(new Map<number, { cancelled: boolean }>());
+  const [masterPwOpen, setMasterPwOpen] = useState(false);
+  const masterPwPrompted = useRef(false);
+
+  // First run (or first launch after upgrading an install that predates the
+  // master-password setup): offer to replace the generated host password
+  // with a deliberate master password, once per launch until answered.
+  useEffect(() => {
+    if (masterPwPrompted.current) return;
+    if (!config || config.masterPasswordSet) return;
+    if (!local || isMobilePlatform(local.platform)) return;
+    masterPwPrompted.current = true;
+    setMasterPwOpen(true);
+  }, [config, local]);
+
+  const submitMasterPassword = async (password: string) => {
+    await api.setPassword(password);
+    const fresh = await api.getConfig();
+    const result = await api.saveConfig({ ...fresh, masterPasswordSet: true });
+    setConfig(result.config);
+    setMasterPwOpen(false);
+    notify(
+      "Master password set. Use it to connect to this computer without an approval prompt.",
+      "success",
+    );
+  };
+
+  const skipMasterPassword = async () => {
+    if (!config) throw new Error("Settings have not loaded yet.");
+    const result = await api.saveConfig({ ...config, masterPasswordSet: true });
+    setConfig(result.config);
+    setMasterPwOpen(false);
+  };
 
   // Keep the desktop tray menu/tooltip in sync with the same status and
   // config the UI renders. The Rust command is a no-op on mobile.
@@ -846,6 +880,11 @@ export default function App() {
         }
       />
       {incomingRequestPrompt}
+      <MasterPasswordDialog
+        open={masterPwOpen}
+        onSubmit={submitMasterPassword}
+        onSkip={skipMasterPassword}
+      />
     </div>
   );
 }

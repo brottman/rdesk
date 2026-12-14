@@ -19,6 +19,8 @@ export interface AppConfig {
   autoStart: boolean;
   /** Desktop only: closing the window hides it to the tray instead of quitting. */
   minimizeToTray: boolean;
+  /** Whether the first-run master-password prompt has been answered. */
+  masterPasswordSet: boolean;
   viewerPreset: string;
   relayUrl: string;
   relaySecret: string;

@@ -26,6 +26,10 @@ pub struct Config {
     /// Desktop only: closing the window hides it to the tray instead of
     /// quitting the UI. Unused on mobile, where there is no tray.
     pub minimize_to_tray: bool,
+    /// Whether the first-run master-password prompt has been answered
+    /// (set a deliberate password, or explicitly kept the generated one).
+    /// UI-local only, like `minimize_to_tray`; the service never stores it.
+    pub master_password_set: bool,
     pub viewer_preset: String,
     pub relay_url: String,
     pub relay_secret: String,
@@ -57,6 +61,7 @@ impl Default for Config {
             allow_input: true,
             auto_start: false,
             minimize_to_tray: true,
+            master_password_set: false,
             viewer_preset: "balanced".to_string(),
             relay_defaults_applied: !relay_url.is_empty(),
             relay_url,

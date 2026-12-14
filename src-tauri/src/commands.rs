@@ -218,6 +218,7 @@ pub async fn save_config(
         let mut current = state.config();
         // UI-only preferences the service does not store ride along here.
         current.minimize_to_tray = config.minimize_to_tray;
+        current.master_password_set = config.master_password_set;
         current.viewer_preset = if matches!(
             config.viewer_preset.as_str(),
             "speed" | "balanced" | "quality"
