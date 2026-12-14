@@ -319,13 +319,15 @@ function parseOptions(argv) {
 const options = parseOptions(process.argv.slice(2));
 const current = localVersion();
 
-// Person install file: RDESK_RELAY_URL/RDESK_RELAY_SECRET in the environment
-// are compiled into this build (rdesk-core's baked_relay). Such a build
-// embeds the shared relay secret, so it is local-only and must never be
-// uploaded to GitHub — refuse to publish it.
+// Person install file: RDESK_RELAY_URL/RDESK_RELAY_SECRET and
+// RDESK_MASTER_PASSWORD in the environment are compiled into this build
+// (rdesk-core's baked_relay / baked_master_password). Such a build embeds the
+// shared relay secret and/or the host password, so it is local-only and must
+// never be uploaded to GitHub — refuse to publish it.
 const bakedRelayUrl = (process.env.RDESK_RELAY_URL || "").trim();
 const bakedRelaySecret = (process.env.RDESK_RELAY_SECRET || "").trim();
 const bakedRelay = bakedRelayUrl.length > 0 || bakedRelaySecret.length > 0;
+const bakedMasterPassword = (process.env.RDESK_MASTER_PASSWORD || "").trim();
 if (bakedRelay) {
     if (bakedRelayUrl.length === 0 || bakedRelaySecret.length === 0) {
         abort("Set both RDESK_RELAY_URL and RDESK_RELAY_SECRET to bake a relay, or neither.");
@@ -333,9 +335,17 @@ if (bakedRelay) {
     if (bakedRelayUrl.includes("'") || bakedRelaySecret.includes("'")) {
         abort("The baked relay settings cannot contain a single quote.");
     }
-    if (!options.noPublish) {
-        abort("Refusing to publish a build with a baked relay. Run with -NoPublish.");
+}
+if (bakedMasterPassword) {
+    if (bakedMasterPassword.length < 12 || bakedMasterPassword.length > 64) {
+        abort("RDESK_MASTER_PASSWORD must be between 12 and 64 characters.");
     }
+    if (bakedMasterPassword.includes("'")) {
+        abort("The baked master password cannot contain a single quote.");
+    }
+}
+if ((bakedRelay || bakedMasterPassword) && !options.noPublish) {
+    abort("Refusing to publish a build with a baked relay or master password. Run with -NoPublish.");
 }
 
 if (options.dryRun) {
@@ -456,6 +466,9 @@ try {
                           `$env:RDESK_RELAY_URL = '${bakedRelayUrl}'`,
                           `$env:RDESK_RELAY_SECRET = '${bakedRelaySecret}'`,
                       ]
+                    : []),
+                ...(bakedMasterPassword
+                    ? [`$env:RDESK_MASTER_PASSWORD = '${bakedMasterPassword}'`]
                     : []),
                 `& '${buildDir}/scripts/release.ps1' -NoPublish -NoBump`,
                 "exit 0",

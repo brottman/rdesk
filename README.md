@@ -223,22 +223,27 @@ start. Anyone who has the binary can extract the secret (with Nix it is also vis
 the derivation in the store), so treat it as a convenience default that keeps the relay
 off scanners, not as a boundary against a determined user.
 
-For a personal handout file, build with the relay compiled in and label the filename
-with a hash of the relay settings instead of the values themselves:
+For a personal handout file, build with the relay (and optionally a master password)
+compiled in and label the filename with a hash of the settings instead of the values
+themselves:
 
 ```bash
 RDESK_RELAY_URL='wss://relay.example.com' \
 RDESK_RELAY_SECRET='<the relay server's RELAY_SECRET>' \
+RDESK_MASTER_PASSWORD='<12-64 character master password>' \
 npm run publish -- -NoPublish
 ```
 
 The build then carries the relay inside the binary (the service and the app fill it in
-whenever no relay is saved yet, including a reinstall over an older config). Such a
-build is local-only: `scripts/release.mjs` refuses to publish a baked-relay build to
-GitHub. A convenient label is `rdesk-<version>-relay-<hash>.exe`, where `<hash>` is a
-short SHA-256 of the relay URL and secret. The hash is only a label, not a credential:
-the secret is recoverable from the binary, so treat the file like a password and keep
-it on your own machines.
+whenever no relay is saved yet, including a reinstall over an older config) and the
+master password becomes the host password (the first-run password prompt is skipped;
+rebuilding with a different password updates machines on the next service start,
+while a password changed by hand survives restarts). Such a build is local-only:
+`scripts/release.mjs` refuses to publish a baked-relay/baked-password build to GitHub.
+A convenient label is `rdesk-<version>-relay-<hash>.exe`, where `<hash>` is a short
+SHA-256 of the relay URL and secret. The hash is only a label, not a credential: the
+secret and master password are recoverable from the binary, so treat the file like a
+password and keep it on your own machines.
 
 Leave **Remember password** enabled in the connect form and rDesk saves this machine's
 password once the host accepts the connection. Nothing is saved before authentication

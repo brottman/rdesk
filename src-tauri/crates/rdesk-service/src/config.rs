@@ -6,6 +6,7 @@ use std::slice;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN,
@@ -52,6 +53,11 @@ struct StoredConfig {
     relay_seeded: bool,
     auto_start: bool,
     auto_update: bool,
+    /// SHA-256 hex of the baked master password that was last applied. Lets a
+    /// rebuilt person install with a different baked password take effect
+    /// while leaving a password changed by hand (Settings / Ctrl+Shift+M)
+    /// untouched across service restarts.
+    master_password_seed: String,
 }
 
 impl Default for StoredConfig {
@@ -70,6 +76,7 @@ impl Default for StoredConfig {
             // Automatic silent updates are the default for service installs;
             // the Settings toggle can turn them off.
             auto_update: true,
+            master_password_seed: String::new(),
         }
     }
 }
@@ -132,6 +139,18 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
             stored.relay_secret_dpapi = protect(secret)?;
             stored.relay_seeded = true;
             log::write(format!("applied built-in relay {url}"));
+        }
+    }
+    // A master password baked into a person build becomes the host password.
+    // The seed records which baked value was applied, so rebuilding with a
+    // new password updates it, while a password changed by hand survives
+    // service restarts (the hash of the old baked password still matches).
+    if let Some(baked_password) = rdesk_core::baked_master_password() {
+        let seed = sha256_hex(baked_password);
+        if stored.master_password_seed != seed {
+            stored.password_dpapi = protect(baked_password)?;
+            stored.master_password_seed = seed;
+            log::write("applied built-in master password");
         }
     }
     if stored.password_dpapi.is_empty() {
@@ -240,7 +259,18 @@ fn from_legacy(legacy: LegacyConfig) -> Result<StoredConfig, String> {
         relay_seeded: false,
         auto_start: true,
         auto_update: true,
+        master_password_seed: String::new(),
     })
+}
+
+fn sha256_hex(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 fn legacy_config() -> Option<LegacyConfig> {

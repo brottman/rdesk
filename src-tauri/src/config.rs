@@ -55,16 +55,19 @@ impl Default for Config {
             Some((url, secret)) => (url.to_string(), secret.to_string()),
             None => (String::new(), String::new()),
         };
+        let baked_master = rdesk_core::baked_master_password();
         Self {
             id: util::generate_id(),
-            password: util::generate_password(),
+            password: baked_master
+                .map(str::to_string)
+                .unwrap_or_else(util::generate_password),
             host_port: DEFAULT_HOST_PORT,
             discovery_port: DEFAULT_DISCOVERY_PORT,
             monitor_index: 0,
             allow_input: true,
             auto_start: false,
             minimize_to_tray: true,
-            master_password_set: false,
+            master_password_set: baked_master.is_some(),
             auto_update: true,
             viewer_preset: "balanced".to_string(),
             relay_defaults_applied: !relay_url.is_empty(),
@@ -171,6 +174,11 @@ pub fn load(app: &AppHandle) -> Result<Config, String> {
         Ok(config) => {
             let mut config = config;
             seed_baked_relay(&mut config);
+            // A baked master password means the user never needs the first-run
+            // password prompt; the service applies the password itself.
+            if rdesk_core::baked_master_password().is_some() {
+                config.master_password_set = true;
+            }
             let config = config.validate()?;
             save(app, &config)?;
             Ok(config)

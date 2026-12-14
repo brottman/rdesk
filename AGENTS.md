@@ -59,10 +59,11 @@ stay public: the update check is unauthenticated and the app ships no token.
 Keep only the relay person install file in `~/` on superheavy (the home folder, alongside
 `rDesk-release.apk`), never anything in `~/projects/`: a single
 `rdesk-<latest>-relay-<hash>.exe`. It is built by compiling the relay in, not by
-renaming a generic asset: read `RELAY_SECRET` from
-`~/projects/dotfiles/.secrets/.env` in-process, pass it as `RDESK_RELAY_SECRET` (with
+renaming a generic asset: read `RELAY_SECRET` and `RDESK_MASTER_PASSWORD` from
+`~/projects/dotfiles/.secrets/rdesk.env` in-process, pass them as
+`RDESK_RELAY_SECRET` / `RDESK_MASTER_PASSWORD` (with
 `RDESK_RELAY_URL=wss://relay.rottmans.dev`) to `npm run publish -- -NoPublish` (the
-release script refuses to publish a baked-relay build), and name the result with the
+release script refuses to publish a baked-relay/baked-password build), and name the result with the
 hash suffix (short SHA-256 of url+secret; the hash is a label only). Never print, commit, or upload the secret. Do not
 leave generic setup copies (`rDesk_<version>_x64-setup.exe`), release-asset-named copies
 (`rdesk-<version>.exe`), or `.sha256` sidecars in `~/` — those names belong only to the
