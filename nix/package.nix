@@ -3,12 +3,14 @@
   buildNpmPackage,
   rustPlatform,
   pkg-config,
+  makeWrapper,
   wrapGAppsHook3,
   gtk3,
   webkitgtk_4_1,
   libsoup_3,
   librsvg,
   openssl,
+  libayatana-appindicator,
   # Optional relay preconfigured at build time so users never paste it into
   # Settings. Both must be set to take effect; empty leaves the relay off.
   relayUrl ? "",
@@ -42,7 +44,7 @@ let
   frontend = buildNpmPackage {
     pname = "rdesk-frontend";
     inherit version src;
-    npmDepsHash = "sha256-H21E9HE1hqBIY8A2UqwV8A8cF7I3W2z9X8WopVnCKo4=";
+    npmDepsHash = "sha256-wqas5hljGhgRDkbjOLnFWHojnoFfLX0CJBmcEmK1Q6A=";
     npmBuildScript = "build";
     installPhase = ''
       runHook preInstall
@@ -68,6 +70,7 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [
     pkg-config
+    makeWrapper
     wrapGAppsHook3
   ];
 
@@ -77,6 +80,10 @@ rustPlatform.buildRustPackage {
     libsoup_3
     librsvg
     openssl
+    # The tray icon dlopens libayatana-appindicator at runtime (tray-icon
+    # crate); without it in the wrapper's library path the app panics on
+    # startup on systems that don't have it system-wide.
+    libayatana-appindicator
   ];
 
   # Tauri's build script embeds `../dist` relative to src-tauri. The local
@@ -99,6 +106,14 @@ rustPlatform.buildRustPackage {
     install -Dm644 ${../app-icon.png} $out/share/icons/hicolor/1024x1024/apps/rdesk.png
     install -Dm644 ${../src-tauri/icons/128x128.png} $out/share/icons/hicolor/128x128/apps/rdesk.png
     install -Dm644 ${./rdesk.desktop} $out/share/applications/rdesk.desktop
+  '';
+
+  # The tray icon dlopens libayatana-appindicator at runtime and it is in
+  # neither the binary's RUNPATH nor the GApps wrapper's environment, so put
+  # it on LD_LIBRARY_PATH explicitly (postFixup runs after GApps wrapping).
+  postFixup = ''
+    wrapProgram $out/bin/rdesk \
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ libayatana-appindicator ]}
   '';
 
   meta = with lib; {
