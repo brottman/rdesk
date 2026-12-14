@@ -5,6 +5,9 @@
 ; firewall rules. Failures are reported in the installer log but do not abort
 ; the installation: the app can still run its portable in-process host.
 
+; StrStr is used by the relay-seed parsing in NSIS_HOOK_PREINSTALL below.
+${Using:StrFunc} StrStr
+
 !macro NSIS_HOOK_PREINSTALL
   ; An upgrade replaces a running rdesk-service.exe, which Windows locks.
   ; Stop the UI too: the in-app updater can leave it running for a moment,
