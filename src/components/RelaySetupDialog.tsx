@@ -1,14 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, Server, X } from "lucide-react";
 import { api, errorText } from "../lib/api";
 
-type Step = "server" | "password" | "done";
-
 /**
- * Relay setup wizard: server address first, then the secret, applied
- * immediately on success. There is deliberately no separate Save step —
- * a successful connection test *is* the save, so the relay starts working
- * as soon as this dialog completes.
+ * Relay setup in one screen: server + secret, one Connect button. A
+ * successful connect verifies both against the relay, applies the settings
+ * immediately (no separate Save step), and only reports success once the
+ * relay actually shows this device registered.
  */
 export function RelaySetupDialog({
   open,
@@ -24,19 +22,20 @@ export function RelaySetupDialog({
   /** Persist the relay settings now (no separate Settings save). Throws on failure. */
   onApply: (url: string, secret: string) => Promise<void>;
 }) {
-  const [step, setStep] = useState<Step>("server");
   const [serverUrl, setServerUrl] = useState(initialUrl);
   const [secret, setSecret] = useState(initialSecret);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
   const [removed, setRemoved] = useState(false);
+  const secretRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    setStep("server");
     setServerUrl(initialUrl);
     setSecret(initialSecret);
     setError(null);
+    setDone(false);
     setRemoved(false);
     setBusy(false);
   }, [open, initialUrl, initialSecret]);
@@ -56,25 +55,84 @@ export function RelaySetupDialog({
     return null;
   };
 
-  async function probe(candidateUrl: string, candidateSecret: string) {
-    return api
-      .testRelay(candidateUrl, candidateSecret, false)
-      .then((result) => ({ ok: true as const, online: result.online }))
-      .catch((failure) => ({ ok: false as const, error: errorText(failure) }));
-  }
-
   // A 401/403 from the relay still proves the server was reached; the
   // backend maps those to this wording (relay.rs dial()).
   const reachedButUnauthorized = (message: string) =>
     /rejected the connection|401|403/i.test(message);
 
-  async function apply(url: string, appliedSecret: string) {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function applyAndConfirm(url: string, appliedSecret: string) {
+    await onApply(url, appliedSecret);
+    if (url === "") {
+      setRemoved(true);
+      setDone(true);
+      return;
+    }
+    // Saving is not the finish line: wait until the relay reports this
+    // device online so "connected" means registered, not just stored.
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await sleep(700);
+      try {
+        const presence = await api.testRelay(url, appliedSecret, false);
+        if (presence.online) {
+          setDone(true);
+          return;
+        }
+      } catch {
+        // Registration may still be in flight; keep polling.
+      }
+    }
+    throw new Error(
+      "Settings saved, but this device has not registered with the relay yet. " +
+        "Wait a few seconds, then press Connect again — or watch the relay status in Settings.",
+    );
+  }
+
+  async function connect() {
+    const url = serverUrl.trim();
+    const problem = urlProblem(url);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    const entered = secret.trim();
     setBusy(true);
     setError(null);
     try {
-      await onApply(url, appliedSecret);
-      setRemoved(url === "");
-      setStep("done");
+      await api.testRelay(url, entered, false);
+      if (entered.length < 16) {
+        // Answered without a secret (e.g. an anonymous relay). Our relay
+        // requires one before settings can be applied.
+        setError(
+          "Connection successful — the server responded. Now enter the relay secret and press Connect again.",
+        );
+        secretRef.current?.focus();
+        return;
+      }
+      await applyAndConfirm(url, entered);
+    } catch (failure) {
+      const message = errorText(failure);
+      if (reachedButUnauthorized(message)) {
+        setError(
+          entered.length >= 16
+            ? message
+            : "Connection successful — the server responded. Now enter the relay secret and press Connect again.",
+        );
+        if (entered.length < 16) secretRef.current?.focus();
+      } else {
+        setError(message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeRelay() {
+    setBusy(true);
+    setError(null);
+    try {
+      await applyAndConfirm("", "");
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -82,49 +140,7 @@ export function RelaySetupDialog({
     }
   }
 
-  async function connectFromServerStep() {
-    const url = serverUrl.trim();
-    const problem = urlProblem(url);
-    if (problem) {
-      setError(problem);
-      return;
-    }
-    const candidate = secret.trim();
-    setBusy(true);
-    setError(null);
-    const result = await probe(url, candidate);
-    setBusy(false);
-    if (result.ok && candidate.length >= 16) {
-      await apply(url, candidate);
-      return;
-    }
-    if (result.ok || reachedButUnauthorized(result.ok ? "" : result.error)) {
-      // The server answered. Next it needs its secret.
-      setStep("password");
-      return;
-    }
-    setError(result.ok ? "Could not connect to the relay server." : result.error);
-  }
-
-  async function connectFromPasswordStep() {
-    const entered = secret.trim();
-    if (entered.length < 16) {
-      setError("The relay secret must be at least 16 characters.");
-      return;
-    }
-    const url = serverUrl.trim();
-    setBusy(true);
-    setError(null);
-    const result = await probe(url, entered);
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      return;
-    }
-    await apply(url, entered);
-  }
-
-  const title = step === "done" ? "Relay" : initialUrl ? "Change relay" : "Set up relay";
+  const title = done ? "Relay" : initialUrl ? "Change relay" : "Set up relay";
 
   return (
     <div className="modal-backdrop" onMouseDown={busy ? undefined : onClose}>
@@ -142,14 +158,11 @@ export function RelaySetupDialog({
           <div>
             <h2 id="relay-setup-title">{title}</h2>
             <div className="modal-copy">
-              {step === "server" &&
-                "Enter your relay server. It lets your 9-digit ID work over the internet without a port forward."}
-              {step === "password" &&
-                "Connection successful — the server responded. Now enter its relay secret (RELAY_SECRET)."}
-              {step === "done" &&
-                (removed
+              {done
+                ? removed
                   ? "The relay has been removed. This device is LAN-only now."
-                  : "Connection successful — relay settings are saved and applied. This device will show as connected in a few seconds.")}
+                  : "Connection successful — this device is registered with the relay."
+                : "Enter your relay server and secret, then press Connect. Settings are applied immediately on success — no separate Save step."}
             </div>
           </div>
           <button
@@ -164,7 +177,7 @@ export function RelaySetupDialog({
         </div>
 
         <div className="modal-body">
-          {step === "server" && (
+          {!done && (
             <>
               <label className="field-label" htmlFor="relay-setup-server">
                 Relay server
@@ -177,48 +190,43 @@ export function RelaySetupDialog({
                 spellCheck={false}
                 placeholder="wss://relay.example.com"
                 style={{ width: "100%", marginTop: 6 }}
+                disabled={busy}
                 onChange={(event) => {
                   setServerUrl(event.target.value);
                   setError(null);
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !busy) void connectFromServerStep();
+                  if (event.key === "Enter" && !busy) void connect();
                 }}
               />
-              <p className="settings-hint" style={{ marginTop: 8 }}>
-                A plain hostname also works, e.g. relay.example.com
-              </p>
-            </>
-          )}
-
-          {step === "password" && (
-            <>
-              <p style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <Check size={15} /> Server reached: <code>{serverUrl.trim()}</code>
-              </p>
-              <label className="field-label" htmlFor="relay-setup-secret" style={{ marginTop: 10, display: "block" }}>
+              <label
+                className="field-label"
+                htmlFor="relay-setup-secret"
+                style={{ display: "block", marginTop: 12 }}
+              >
                 Relay secret
               </label>
               <input
                 id="relay-setup-secret"
+                ref={secretRef}
                 type="password"
                 value={secret}
-                autoFocus
                 spellCheck={false}
                 placeholder="Paste the relay's RELAY_SECRET"
                 style={{ width: "100%", marginTop: 6 }}
+                disabled={busy}
                 onChange={(event) => {
                   setSecret(event.target.value);
                   setError(null);
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !busy) void connectFromPasswordStep();
+                  if (event.key === "Enter" && !busy) void connect();
                 }}
               />
             </>
           )}
 
-          {step === "done" && (
+          {done && (
             <p style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <Check size={15} /> {removed ? "Relay removed." : "Relay is set up."}
             </p>
@@ -232,58 +240,34 @@ export function RelaySetupDialog({
         </div>
 
         <div className="modal-actions">
-          {initialUrl && step !== "done" && (
+          {initialUrl && !done && (
             <button
               type="button"
               className="text-button"
               disabled={busy}
-              onClick={() => void apply("", "")}
+              onClick={() => void removeRelay()}
               style={{ marginRight: "auto" }}
             >
               Remove relay
             </button>
           )}
-          {step === "password" && (
-            <button
-              type="button"
-              className="button secondary"
-              disabled={busy}
-              onClick={() => {
-                setStep("server");
-                setError(null);
-              }}
-            >
-              Back
-            </button>
-          )}
-          {step !== "done" && (
+          {!done && (
             <button type="button" className="button secondary" onClick={onClose} disabled={busy}>
               Cancel
             </button>
           )}
-          {step === "server" && (
+          {!done && (
             <button
               type="button"
               className="button primary"
               disabled={busy || !serverUrl.trim()}
-              onClick={() => void connectFromServerStep()}
+              onClick={() => void connect()}
             >
               {busy ? <Loader2 size={15} className="spin" /> : null}
               {busy ? "Connecting…" : "Connect"}
             </button>
           )}
-          {step === "password" && (
-            <button
-              type="button"
-              className="button primary"
-              disabled={busy || secret.trim().length < 16}
-              onClick={() => void connectFromPasswordStep()}
-            >
-              {busy ? <Loader2 size={15} className="spin" /> : null}
-              {busy ? "Connecting…" : "Connect"}
-            </button>
-          )}
-          {step === "done" && (
+          {done && (
             <button type="button" className="button primary" onClick={onClose}>
               Done
             </button>
