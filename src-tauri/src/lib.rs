@@ -60,10 +60,19 @@ pub fn run() {
             let service = service_client::ServiceClient::start(app.handle().clone());
             app.manage(service);
             // A missing tray host (some Linux desktops) leaves close-to-quit
-            // behavior intact; hosting itself never depends on the tray.
+            // behavior intact; hosting itself never depends on the tray. On
+            // Linux the tray-icon crate dlopens libappindicator and *panics*
+            // when it is absent (e.g. a bare Nix store path), so catch that
+            // and continue without a tray instead of crashing at startup.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if let Err(err) = tray::install(app.handle()) {
-                eprintln!("rdesk: tray icon unavailable: {err}");
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tray::install(app.handle())
+            })) {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => eprintln!("rdesk: tray icon unavailable: {err}"),
+                Err(_) => eprintln!(
+                    "rdesk: tray icon unavailable (libappindicator not found); continuing without tray"
+                ),
             }
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
