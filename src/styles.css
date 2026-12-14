@@ -529,6 +529,9 @@ code,
 }
 
 .page-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
   min-height: 100%;
 }
 
@@ -673,6 +676,7 @@ code,
 .page {
   max-width: none;
   width: 100%;
+  flex: 1;
   min-height: 100%;
   margin: 0;
   padding: 28px 32px 22px;
@@ -691,6 +695,7 @@ code,
 /* The home page has no header block, so it starts with its cards. */
 .home-page {
   padding-top: 26px;
+  height: 100%;
 }
 
 .eyebrow-row {
@@ -1035,12 +1040,16 @@ code,
   display: grid;
   grid-template-columns: 384px minmax(0, 1fr);
   gap: 20px;
-  align-items: start;
+  align-items: stretch;
+  flex: 1;
+  min-height: 0;
 }
 
 .device-card {
   position: relative;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .device-card::before {
@@ -1388,6 +1397,9 @@ code,
 
 .connect-card {
   padding: 24px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .connect-card h2 {
@@ -1780,7 +1792,8 @@ code,
 .peer-list {
   margin-top: 10px;
   min-height: 218px;
-  max-height: 274px;
+  max-height: none;
+  flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -2098,7 +2111,8 @@ code,
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
-  align-items: start;
+  align-items: stretch;
+  flex: 1;
 }
 
 .settings-column {
@@ -3479,6 +3493,10 @@ body.viewer-maximized .session-tabs {
 
 .address-card {
   padding: 18px 20px 20px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .address-toolbar {
@@ -3510,6 +3528,8 @@ body.viewer-maximized .session-tabs {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1;
+  overflow-y: auto;
 }
 
 .address-row {
