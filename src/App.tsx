@@ -79,7 +79,36 @@ export default function App() {
   sessionsRef.current = sessions;
   const reconnectTokens = useRef(new Map<number, { cancelled: boolean }>());
   const [masterPwOpen, setMasterPwOpen] = useState(false);
+  const [masterPwMode, setMasterPwMode] = useState<"setup" | "change">("setup");
   const masterPwPrompted = useRef(false);
+
+  // Deliberately unadvertised: Ctrl+Shift+M (while the app is focused and
+  // not typing in a field) reopens the master-password dialog in change
+  // mode. There is no menu item or button for it anywhere.
+  useEffect(() => {
+    if (!local || isMobilePlatform(local.platform)) return;
+    const handler = (event: KeyboardEvent) => {
+      if (event.repeat || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
+        return;
+      }
+      if (event.key.toLowerCase() !== "m") return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setMasterPwMode("change");
+      setMasterPwOpen(true);
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [local]);
 
   // First run (or first launch after upgrading an install that predates the
   // master-password setup): offer to replace the generated host password
@@ -89,6 +118,7 @@ export default function App() {
     if (!config || config.masterPasswordSet) return;
     if (!local || isMobilePlatform(local.platform)) return;
     masterPwPrompted.current = true;
+    setMasterPwMode("setup");
     setMasterPwOpen(true);
   }, [config, local]);
 
@@ -99,7 +129,9 @@ export default function App() {
     setConfig(result.config);
     setMasterPwOpen(false);
     notify(
-      "Master password set. Use it to connect to this computer without an approval prompt.",
+      masterPwMode === "change"
+        ? "Master password changed. Use the new password for future connections."
+        : "Master password set. Use it to connect to this computer without an approval prompt.",
       "success",
     );
   };
@@ -882,8 +914,13 @@ export default function App() {
       {incomingRequestPrompt}
       <MasterPasswordDialog
         open={masterPwOpen}
+        mode={masterPwMode}
         onSubmit={submitMasterPassword}
-        onSkip={skipMasterPassword}
+        onSkip={
+          masterPwMode === "change"
+            ? async () => setMasterPwOpen(false)
+            : skipMasterPassword
+        }
       />
     </div>
   );

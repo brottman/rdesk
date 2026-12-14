@@ -12,10 +12,13 @@ const MIN_LENGTH = 12;
  */
 export function MasterPasswordDialog({
   open,
+  mode = "setup",
   onSubmit,
   onSkip,
 }: {
   open: boolean;
+  /** "setup" is the first-run offer; "change" is the hidden-shortcut editor. */
+  mode?: "setup" | "change";
   /** Throws on failure; the dialog stays open and shows the error. */
   onSubmit: (password: string) => Promise<void>;
   onSkip: () => Promise<void>;
@@ -76,12 +79,13 @@ export function MasterPasswordDialog({
             <KeyRound size={20} />
           </div>
           <div>
-            <h2 id="master-password-title">Set your master password</h2>
+            <h2 id="master-password-title">
+              {mode === "change" ? "Change master password" : "Set your master password"}
+            </h2>
             <div className="modal-copy">
-              Choose one password to use on all your computers. Anyone who knows
-              it can connect to this computer over the relay without an approval
-              prompt, so make it long. This replaces the generated password
-              shown on the Home screen.
+              {mode === "change"
+                ? "Enter a new master password for this computer. Anyone who knows it can connect over the relay without an approval prompt. Active viewers stay connected; new sessions will need the new password."
+                : "Choose one password to use on all your computers. Anyone who knows it can connect to this computer over the relay without an approval prompt, so make it long. This replaces the generated password shown on the Home screen."}
             </div>
           </div>
           <button
@@ -160,7 +164,7 @@ export function MasterPasswordDialog({
             disabled={busy}
             style={{ marginRight: "auto" }}
           >
-            Keep generated password
+            {mode === "change" ? "Cancel" : "Keep generated password"}
           </button>
           <button
             type="button"
@@ -169,7 +173,7 @@ export function MasterPasswordDialog({
             onClick={() => void submit()}
           >
             {busy ? <Loader2 size={15} className="spin" /> : null}
-            Set master password
+            {mode === "change" ? "Change password" : "Set master password"}
           </button>
         </div>
       </div>
