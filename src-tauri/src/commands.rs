@@ -202,7 +202,14 @@ pub async fn list_relay_devices(
 
 #[tauri::command]
 pub fn list_monitors() -> Result<Vec<capture::Monitor>, String> {
-    capture::list_monitors()
+    let mut monitors = capture::list_monitors()?;
+    // Offer a composite "All displays" choice when more than one screen exists.
+    if monitors.len() > 1 {
+        if let Some(all) = capture::all_monitors_monitor(&monitors) {
+            monitors.push(all);
+        }
+    }
+    Ok(monitors)
 }
 
 #[tauri::command]
@@ -346,12 +353,7 @@ pub async fn start_host(
     let config = config.validate()?;
     let relay_cfg = relay_config(&config)?;
     let monitors = capture::list_monitors()?;
-    let monitor = monitors
-        .iter()
-        .find(|monitor| monitor.index == config.monitor_index)
-        .or_else(|| monitors.iter().find(|monitor| monitor.primary))
-        .or_else(|| monitors.first())
-        .cloned()
+    let monitor = capture::choose_monitor(&monitors, config.monitor_index)
         .ok_or_else(|| "No display is available for screen sharing".to_string())?;
 
     let listener = TcpListener::bind(("0.0.0.0", config.host_port))

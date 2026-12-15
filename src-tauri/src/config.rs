@@ -113,7 +113,9 @@ impl Config {
         ) {
             self.viewer_preset = "balanced".to_string();
         }
-        if self.monitor_index > 32 {
+        if self.monitor_index > 32
+            && self.monitor_index != rdesk_core::capture::ALL_MONITORS_INDEX
+        {
             self.monitor_index = 0;
         }
         self.relay_url = if self.relay_url.trim().is_empty() {

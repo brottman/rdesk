@@ -41,6 +41,9 @@ pub struct SessionConfig {
 }
 
 pub fn monitor_label(monitor: &Monitor) -> String {
+    if monitor.index == crate::capture::ALL_MONITORS_INDEX {
+        return format!("All displays — {}×{}", monitor.width, monitor.height);
+    }
     let primary = if monitor.primary { " · Primary" } else { "" };
     format!(
         "Display {} — {}×{}{}",

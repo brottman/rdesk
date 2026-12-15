@@ -25,6 +25,7 @@ import {
   formatAppVersion,
   formatId,
   isMobilePlatform,
+  monitorOptionLabel,
   type AppConfig,
   type HostStatus,
   type LocalInfo,
@@ -258,7 +259,7 @@ export function HomePage({
   const displayName = useMemo(() => {
     const monitor = monitors.find((item) => item.index === config.monitorIndex);
     if (!monitor) return "Primary display";
-    return `Display ${monitor.index + 1}${monitor.primary ? " · Primary" : ""} — ${monitor.width}×${monitor.height}`;
+    return monitorOptionLabel(monitor);
   }, [config.monitorIndex, monitors]);
 
   const directAddress = `${local?.localIp || "127.0.0.1"}:${status?.port || config.hostPort}`;
@@ -635,8 +636,7 @@ export function HomePage({
                 {monitors.length === 0 && <option value={0}>Primary display</option>}
                 {monitors.map((monitor) => (
                   <option key={monitor.index} value={monitor.index}>
-                    Display {monitor.index + 1}
-                    {monitor.primary ? " · Primary" : ""} ({monitor.width}×{monitor.height})
+                    {monitorOptionLabel(monitor)}
                   </option>
                 ))}
               </select>

@@ -120,10 +120,7 @@ async fn connect_control(log_path: &Path) -> Option<mpsc::UnboundedSender<Contro
 
 fn pick_monitor(index: usize) -> Result<Monitor, String> {
     let monitors = list_monitors()?;
-    monitors
-        .get(index)
-        .cloned()
-        .or_else(|| monitors.first().cloned())
+    rdesk_core::capture::choose_monitor(&monitors, index)
         .ok_or_else(|| "no display is available for capture".to_string())
 }
 

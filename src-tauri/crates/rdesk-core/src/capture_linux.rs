@@ -304,16 +304,27 @@ impl CaptureSession {
         let thread_error = error.clone();
         let thread_stop = stop.clone();
         let monitor = monitor.clone();
+        let all = monitor.index == crate::capture::ALL_MONITORS_INDEX;
         let thread = std::thread::Builder::new()
             .name("rdesk-capture".to_string())
             .spawn(move || {
-                capture_loop(
-                    &monitor,
-                    thread_settings,
-                    tx,
-                    thread_error,
-                    thread_stop,
-                )
+                if all {
+                    capture_loop_all(
+                        &monitor,
+                        thread_settings,
+                        tx,
+                        thread_error,
+                        thread_stop,
+                    )
+                } else {
+                    capture_loop(
+                        &monitor,
+                        thread_settings,
+                        tx,
+                        thread_error,
+                        thread_stop,
+                    )
+                }
             })
             .map_err(|err| format!("could not start the capture thread: {err}"))?;
         Ok(Self {
@@ -431,6 +442,193 @@ fn capture_loop(
             std::thread::sleep(target - elapsed);
         }
     }
+}
+
+/// Captures every KDE screen and composites them into one bounding-box frame.
+fn capture_loop_all(
+    bounds: &Monitor,
+    settings: Arc<LiveSettings>,
+    tx: SyncSender<Frame>,
+    error: Arc<Mutex<Option<String>>>,
+    stop: Arc<AtomicBool>,
+) {
+    let connection = match Connection::session() {
+        Ok(connection) => connection,
+        Err(err) => {
+            set_error(
+                &error,
+                format!("could not connect to the session bus: {err}"),
+            );
+            return;
+        }
+    };
+    let proxy = match Proxy::new(
+        &connection,
+        "org.kde.KWin",
+        "/org/kde/KWin/ScreenShot2",
+        "org.kde.KWin.ScreenShot2",
+    ) {
+        Ok(proxy) => proxy,
+        Err(err) => {
+            set_error(
+                &error,
+                format!("could not reach KDE screen capture: {err}"),
+            );
+            return;
+        }
+    };
+    let mut grabber = match Grabber::new() {
+        Ok(grabber) => grabber,
+        Err(err) => {
+            set_error(&error, err);
+            return;
+        }
+    };
+    let mut monitors = list_monitors().unwrap_or_default();
+    let mut refreshed_at = Instant::now() - Duration::from_secs(3);
+    let mut failures = 0u32;
+    while !stop.load(Ordering::Relaxed) {
+        let started = Instant::now();
+        if refreshed_at.elapsed() >= Duration::from_secs(2) {
+            refreshed_at = Instant::now();
+            if let Ok(latest) = list_monitors() {
+                if !latest.is_empty() {
+                    monitors = latest;
+                }
+            }
+        }
+        let width = bounds.width.max(1);
+        let height = bounds.height.max(1);
+        let mut canvas = vec![0u8; width as usize * height as usize * 4];
+        let mut failed: Option<String> = None;
+        for monitor in &monitors {
+            match grabber.grab(&proxy, &monitor.name) {
+                Ok(raw) => {
+                    if let Err(err) =
+                        blit_raw(&mut canvas, width, height, bounds, monitor, &raw)
+                    {
+                        failed = Some(err);
+                        break;
+                    }
+                }
+                Err(err) => {
+                    failed = Some(err);
+                    break;
+                }
+            }
+        }
+        let raw = match failed {
+            None => RawFrame {
+                bytes: canvas,
+                width,
+                height,
+                stride: width * 4,
+                format: 6,
+            },
+            Some(err) => {
+                failures += 1;
+                if failures >= 3 {
+                    set_error(&error, err);
+                    break;
+                }
+                eprintln!("capture retry {failures}: {err}");
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+        };
+        failures = 0;
+
+        let capture_ms = started.elapsed().as_secs_f32() * 1000.0;
+        let encoded = Instant::now();
+        let settings_now = settings.get();
+        match encode_frame(raw, settings_now, &tx) {
+            Ok(()) => {
+                settings.set_timings(capture_ms, encoded.elapsed().as_secs_f32() * 1000.0);
+            }
+            Err(err) => {
+                set_error(&error, err);
+                break;
+            }
+        }
+        let target = Duration::from_millis(1000 / u64::from(settings_now.fps.max(1)));
+        let elapsed = started.elapsed();
+        if elapsed < target {
+            std::thread::sleep(target - elapsed);
+        }
+    }
+}
+
+/// Copies one screen's raw pixels into the composite canvas at its virtual
+/// desktop offset, converting the common KWin formats to BGRA.
+fn blit_raw(
+    canvas: &mut [u8],
+    canvas_width: u32,
+    canvas_height: u32,
+    bounds: &Monitor,
+    monitor: &Monitor,
+    raw: &RawFrame,
+) -> Result<(), String> {
+    if raw.width == 0 || raw.height == 0 {
+        return Ok(());
+    }
+    let bytes_per_pixel = match raw.format {
+        4 | 5 | 6 | 16 | 17 | 18 => 4usize,
+        13 => 3usize,
+        other => {
+            return Err(format!(
+                "KDE returned unsupported image format {other}; rDesk currently supports RGB/RGBA/BGRA"
+            ))
+        }
+    };
+    let row_bytes = raw.width as usize * bytes_per_pixel;
+    let stride = raw.stride as usize;
+    if stride < row_bytes || raw.bytes.len() < stride * raw.height as usize {
+        return Err(format!(
+            "KDE returned a frame with an invalid stride ({stride} for {row_bytes}-byte rows)"
+        ));
+    }
+    let dx = (monitor.x.saturating_sub(bounds.x)).max(0) as u32;
+    let dy = (monitor.y.saturating_sub(bounds.y)).max(0) as u32;
+    if dx >= canvas_width || dy >= canvas_height {
+        return Ok(());
+    }
+    let copy_width = raw.width.min(canvas_width - dx) as usize;
+    let copy_height = raw.height.min(canvas_height - dy) as usize;
+    if copy_width == 0 || copy_height == 0 {
+        return Ok(());
+    }
+    let canvas_stride = canvas_width as usize * 4;
+    for row in 0..copy_height {
+        let source = row * stride;
+        let target = (dy as usize + row) * canvas_stride + dx as usize * 4;
+        match raw.format {
+            4 | 5 | 6 => {
+                canvas[target..target + copy_width * 4]
+                    .copy_from_slice(&raw.bytes[source..source + copy_width * 4]);
+            }
+            13 => {
+                for column in 0..copy_width {
+                    let p = source + column * 3;
+                    let q = target + column * 4;
+                    canvas[q] = raw.bytes[p + 2];
+                    canvas[q + 1] = raw.bytes[p + 1];
+                    canvas[q + 2] = raw.bytes[p];
+                    canvas[q + 3] = 255;
+                }
+            }
+            _ => {
+                for column in 0..copy_width {
+                    let p = source + column * 4;
+                    let q = target + column * 4;
+                    canvas[q] = raw.bytes[p + 2];
+                    canvas[q + 1] = raw.bytes[p + 1];
+                    canvas[q + 2] = raw.bytes[p];
+                    canvas[q + 3] = raw.bytes[p + 3];
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn set_error(slot: &Arc<Mutex<Option<String>>>, message: String) {

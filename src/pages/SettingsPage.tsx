@@ -28,6 +28,7 @@ import {
   formatAppVersion,
   formatId,
   isMobilePlatform,
+  monitorOptionLabel,
   presetId,
   type AppConfig,
   type HostStatus,
@@ -640,8 +641,7 @@ export function SettingsPage({
               {monitors.length === 0 && <option value={0}>Primary display</option>}
               {monitors.map((monitor) => (
                 <option key={monitor.index} value={monitor.index}>
-                  Display {monitor.index + 1}
-                  {monitor.primary ? " · Primary" : ""} ({monitor.width}×{monitor.height})
+                  {monitorOptionLabel(monitor)}
                 </option>
               ))}
             </select>

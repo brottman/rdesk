@@ -50,6 +50,17 @@ export interface Monitor {
   primary: boolean;
 }
 
+/** Must match rdesk_core::capture::ALL_MONITORS_INDEX. */
+export const ALL_MONITORS_INDEX = 1000;
+
+/** Label for a monitor option in the Shared display selectors. */
+export function monitorOptionLabel(monitor: Monitor): string {
+  if (monitor.index === ALL_MONITORS_INDEX) {
+    return `All displays (${monitor.width}×${monitor.height})`;
+  }
+  return `Display ${monitor.index + 1}${monitor.primary ? " · Primary" : ""} (${monitor.width}×${monitor.height})`;
+}
+
 export interface HostStatus {
   running: boolean;
   port: number;

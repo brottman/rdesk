@@ -109,6 +109,92 @@ mod windows_impl {
 
 }
 
+/// Sentinel `monitor_index` selecting the composite of every display as one
+/// bounding-box virtual desktop.
+pub const ALL_MONITORS_INDEX: usize = 1000;
+
+/// Builds the synthetic monitor representing every nominated display's bounding
+/// box (the same geometry as the Windows virtual desktop). Capture treats this
+/// as "all displays"; input maps normalized coordinates across the whole box.
+pub fn all_monitors_monitor(monitors: &[Monitor]) -> Option<Monitor> {
+    let first = monitors.first()?;
+    let mut left = first.x;
+    let mut top = first.y;
+    let mut right = first.x.saturating_add(first.width as i32);
+    let mut bottom = first.y.saturating_add(first.height as i32);
+    for monitor in &monitors[1..] {
+        left = left.min(monitor.x);
+        top = top.min(monitor.y);
+        right = right.max(monitor.x.saturating_add(monitor.width as i32));
+        bottom = bottom.max(monitor.y.saturating_add(monitor.height as i32));
+    }
+    Some(Monitor {
+        index: ALL_MONITORS_INDEX,
+        name: "All displays".to_string(),
+        x: left,
+        y: top,
+        width: (right - left).max(1) as u32,
+        height: (bottom - top).max(1) as u32,
+        primary: false,
+        scale: 1.0,
+    })
+}
+
+/// Resolve a saved `monitor_index` against the current monitor list, including
+/// the all-displays sentinel. Falls back to primary/first like the old lookup.
+pub fn choose_monitor(monitors: &[Monitor], index: usize) -> Option<Monitor> {
+    if index == ALL_MONITORS_INDEX {
+        return all_monitors_monitor(monitors);
+    }
+    monitors
+        .iter()
+        .find(|monitor| monitor.index == index)
+        .or_else(|| monitors.iter().find(|monitor| monitor.primary))
+        .or_else(|| monitors.first())
+        .cloned()
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    fn monitor(index: usize, x: i32, y: i32, width: u32, height: u32, primary: bool) -> Monitor {
+        Monitor {
+            index,
+            name: format!("DISPLAY{index}"),
+            x,
+            y,
+            width,
+            height,
+            primary,
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn all_displays_bounds_cover_the_virtual_desktop() {
+        let monitors = vec![
+            monitor(0, 0, 0, 1920, 1080, true),
+            monitor(1, 1920, -200, 2560, 1440, false),
+        ];
+        let all = all_monitors_monitor(&monitors).expect("all monitor");
+        assert_eq!(all.index, ALL_MONITORS_INDEX);
+        assert_eq!((all.x, all.y), (0, -200));
+        assert_eq!((all.width, all.height), (4480, 1440));
+    }
+
+    #[test]
+    fn choose_monitor_supports_the_all_sentinel() {
+        let monitors = vec![monitor(0, 0, 0, 1280, 720, true), monitor(1, 1280, 0, 1280, 720, false)];
+        let all = choose_monitor(&monitors, ALL_MONITORS_INDEX).expect("all");
+        assert_eq!((all.width, all.height), (2560, 720));
+        let selected = choose_monitor(&monitors, 1).expect("display 2");
+        assert_eq!(selected.index, 1);
+        let fallback = choose_monitor(&monitors, 7).expect("fallback");
+        assert_eq!(fallback.index, 0);
+    }
+}
+
 #[cfg(windows)]
 pub use windows_impl::{enable_dpi_awareness, list_monitors, monitor_by_name};
 
@@ -500,6 +586,28 @@ mod stream_impl {
             let (frame_tx, frame_rx) = sync_channel(1);
             let error = Arc::new(Mutex::new(None));
 
+            // Composite "all displays" is a virtual-desktop BitBlt; WGC only
+            // captures one monitor item.
+            if monitor.index == super::ALL_MONITORS_INDEX {
+                let stop = Arc::new(AtomicBool::new(false));
+                let thread = start_gdi(
+                    monitor,
+                    settings,
+                    frame_tx,
+                    error.clone(),
+                    stop.clone(),
+                )?;
+                return Ok(Self {
+                    backend: Backend::Gdi(GdiCapture {
+                        stop,
+                        thread: Some(thread),
+                    }),
+                    frames: Some(frame_rx),
+                    error,
+                    startup_note: Some("GDI capture of all displays".to_string()),
+                });
+            }
+
             match start_wgc(monitor, settings.clone(), frame_tx.clone(), error.clone(), true) {
                 Ok(control) => Ok(Self {
                     backend: Backend::Wgc(Some(control)),
@@ -544,6 +652,27 @@ mod stream_impl {
             let (frame_tx, frame_rx) = sync_channel(if settings.video() { 8 } else { 1 });
             let error = Arc::new(Mutex::new(None));
             let stop = Arc::new(AtomicBool::new(false));
+            if monitor.index == super::ALL_MONITORS_INDEX {
+                if settings.video() {
+                    send_video_mode(&video_tx, false, "", 0, 0, 0);
+                }
+                let thread = start_desktop_gdi(
+                    monitor,
+                    settings,
+                    frame_tx,
+                    error.clone(),
+                    stop.clone(),
+                )?;
+                return Ok(Self {
+                    backend: Backend::Desktop(GdiCapture {
+                        stop,
+                        thread: Some(thread),
+                    }),
+                    frames: Some(frame_rx),
+                    error,
+                    startup_note: Some("GDI capture of all displays".to_string()),
+                });
+            }
             let thread = start_desktop_hybrid(
                 monitor,
                 settings,
@@ -942,8 +1071,7 @@ mod stream_impl {
                     // every frame adds jitter.
                     if geometry_at.elapsed() >= Duration::from_millis(500) {
                         geometry_at = Instant::now();
-                        cached_monitor = monitor_by_name(&monitor.name)
-                            .unwrap_or_else(|| monitor.clone());
+                        cached_monitor = refresh_selected_monitor(&monitor);
                     }
                     if let Err(err) = surface.ensure_size(
                         cached_monitor.width.max(1) as i32,
@@ -2277,8 +2405,7 @@ mod stream_impl {
                     // do not enumerate the monitors on every single frame.
                     if geometry_at.elapsed() >= Duration::from_millis(500) {
                         geometry_at = Instant::now();
-                        current_monitor = monitor_by_name(&current_monitor.name)
-                            .unwrap_or_else(|| current_monitor.clone());
+                        current_monitor = refresh_selected_monitor(&current_monitor);
                     }
                     let frame_monitor = current_monitor.clone();
                     if let Err(err) = surface.ensure_size(
@@ -2325,6 +2452,12 @@ mod stream_impl {
     }
 
     fn select_monitor(index: usize, fallback: &Monitor) -> Monitor {
+        if index == crate::capture::ALL_MONITORS_INDEX {
+            return list_monitors()
+                .ok()
+                .and_then(|monitors| crate::capture::all_monitors_monitor(&monitors))
+                .unwrap_or_else(|| fallback.clone());
+        }
         list_monitors()
             .ok()
             .and_then(|monitors| {
@@ -2334,6 +2467,18 @@ mod stream_impl {
                     .or_else(|| monitors.first().cloned())
             })
             .unwrap_or_else(|| fallback.clone())
+    }
+
+    /// Refresh the configured monitor's geometry after display changes. The
+    /// all-displays sentinel is recomputed as the current bounding box.
+    fn refresh_selected_monitor(configured: &Monitor) -> Monitor {
+        if configured.index == crate::capture::ALL_MONITORS_INDEX {
+            return list_monitors()
+                .ok()
+                .and_then(|monitors| crate::capture::all_monitors_monitor(&monitors))
+                .unwrap_or_else(|| configured.clone());
+        }
+        monitor_by_name(&configured.name).unwrap_or_else(|| configured.clone())
     }
 
     fn cursor_shapes() -> &'static std::collections::HashMap<isize, &'static str> {
@@ -2459,7 +2604,9 @@ mod stream_impl {
             draw_cursor: bool,
         ) -> Result<&'static str, String> {
             use std::mem::{size_of, zeroed};
-            use windows_sys::Win32::Graphics::Gdi::{BitBlt, GetDC, ReleaseDC, CAPTUREBLT, SRCCOPY};
+            use windows_sys::Win32::Graphics::Gdi::{
+                BitBlt, GetDC, PatBlt, ReleaseDC, BLACKNESS, CAPTUREBLT, SRCCOPY,
+            };
             use windows_sys::Win32::UI::WindowsAndMessaging::{
                 DrawIconEx, GetCursorInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL,
             };
@@ -2470,6 +2617,11 @@ mod stream_impl {
                 let screen = GetDC(std::ptr::null_mut());
                 if screen.is_null() {
                     return Err("Could not get the screen device context".to_string());
+                }
+                if monitor.index == crate::capture::ALL_MONITORS_INDEX {
+                    // Gaps between non-aligned monitors are part of the
+                    // bounding box; make them deterministically black.
+                    let _ = PatBlt(self.memory, 0, 0, width, height, BLACKNESS);
                 }
                 let copied = BitBlt(
                     self.memory,
