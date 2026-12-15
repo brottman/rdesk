@@ -18,7 +18,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::capture::{self, Monitor};
 use crate::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON, KIND_VIDEO};
-use crate::display;
 use crate::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
 use crate::files;
 use crate::input::{InputState, InputWorker};
@@ -276,7 +275,10 @@ pub async fn session(
         monitor: monitor_label(&cfg.monitor),
         session_id: session_id.clone(),
         input_enabled: cfg.allow_input.load(Ordering::Relaxed),
-        fit_display: cfg!(windows),
+        // FitDisplay is accepted for protocol compatibility but ignored: the
+        // host display is never resized (mode switching blanked the screen);
+        // the viewer scales the stream to fit instead.
+        fit_display: false,
         // The desktop-following agent is the only path that can reach the
         // Windows sign-in and UAC secure desktops.
         secure_login: cfg.desktop_following,
@@ -540,13 +542,6 @@ pub async fn session(
     } else {
         None
     };
-    // The viewer can ask for a display mode that fits its window. Applying it
-    // blocks for a moment, so it runs on the blocking pool while the stream
-    // keeps flowing.
-    let display_control = Arc::new(Mutex::new(display::DisplayControl::new(&cfg.monitor.name)));
-    let (display_tx, mut display_rx) = mpsc::channel::<Result<display::DisplaySize, String>>(2);
-    let mut display_busy = false;
-    let mut pending_fit: Option<display::DisplaySize> = None;
     let mut last_allowed = cfg.allow_input.load(Ordering::Relaxed);
     let mut timer = interval_at(
         TokioInstant::now() + Duration::from_secs(1),
@@ -574,22 +569,6 @@ pub async fn session(
     let mut seen_client_ping = false;
 
     let result: Result<(), String> = loop {
-        // Start the next display change once the previous one has finished.
-        // Resizes that arrive meanwhile collapse into the latest request.
-        if !display_busy {
-            if let Some(desired) = pending_fit.take() {
-                display_busy = true;
-                let control = display_control.clone();
-                let results = display_tx.clone();
-                tokio::task::spawn_blocking(move || {
-                    let outcome = match control.lock() {
-                        Ok(mut control) => control.fit(desired),
-                        Err(_) => Err("The display controller is unavailable".to_string()),
-                    };
-                    let _ = results.blocking_send(outcome);
-                });
-            }
-        }
         tokio::select! {
             _ = cancel.cancelled() => break Ok(()),
             error = capture_error_rx.recv() => {
@@ -694,45 +673,12 @@ pub async fn session(
                     });
                 }
             }
-            display = display_rx.recv() => {
-                display_busy = false;
-                match display {
-                    Some(Ok(size)) => {
-                        // The monitor rect (and its origin) move with the mode,
-                        // so pointer mapping needs the fresh geometry.
-                        if let Some(monitor) = capture::monitor_by_name(&cfg.monitor.name) {
-                            if let Some(worker) = &input_worker {
-                                worker.set_monitor(monitor);
-                            } else if let Some(state) = input_state.as_mut() {
-                                state.set_monitor(monitor);
-                            }
-                        }
-                        events.log(format!(
-                            "viewer set the shared display to {}x{}",
-                            size.width, size.height
-                        ));
-                    }
-                    Some(Err(err)) => {
-                        events.log(format!("could not resize the shared display: {err}"));
-                    }
-                    None => {}
-                }
-            }
             input = input_rx.recv() => {
                 last_client_seen = TokioInstant::now();
                 match input {
-                    Some(ViewerInput::Message(ClientMsg::FitDisplay {
-                        width,
-                        height,
-                        logical,
-                    })) => {
-                        pending_fit = Some(display::desired_for_viewer(
-                            width,
-                            height,
-                            logical,
-                            cfg.monitor.scale,
-                        ));
-                    }
+                    // Ignored: the host display is never resized; viewers scale
+                    // the stream locally so there is no mode-switch blanking.
+                    Some(ViewerInput::Message(ClientMsg::FitDisplay { .. })) => {}
                     Some(ViewerInput::Message(ClientMsg::SendSas)) => {
                         if cfg.allow_input.load(Ordering::Relaxed) {
                             events.log("viewer sent Ctrl+Alt+Del".to_string());
@@ -987,10 +933,6 @@ pub async fn session(
     reader_task.abort();
     capture_session.stop();
     let _ = capture_forward.join();
-    match display_control.lock() {
-        Ok(mut control) => control.close(),
-        Err(poisoned) => poisoned.into_inner().close(),
-    }
     if let Some(worker) = input_worker.as_mut() {
         worker.stop();
     }

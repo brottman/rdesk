@@ -192,7 +192,6 @@ export function ViewerPage({
   const [ended, setEnded] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [maximized, setMaximized] = useState(false);
-  const [fitSupported, setFitSupported] = useState(false);
   const [quality, setQuality] = useState<QualityChoice>("auto");
   const [autoPreset, setAutoPreset] = useState<PresetId>(presetId(session.preset));
   const [secureLogin, setSecureLogin] = useState(false);
@@ -292,13 +291,6 @@ export function ViewerPage({
     phase === "live" && !ended && !reconnecting && stats.inputEnabled && !viewOnly;
   inputAllowedRef.current = inputAllowed;
   viewOnlyRef.current = viewOnly;
-
-  const phaseRef = useRef(phase);
-  phaseRef.current = phase;
-  const fitSupportedRef = useRef(fitSupported);
-  fitSupportedRef.current = fitSupported;
-  const fitTimerRef = useRef<number | null>(null);
-  const lastFitRef = useRef<{ width: number; height: number } | null>(null);
 
   const sendJson = useCallback((payload: unknown) => {
     const ws = wsRef.current;
@@ -513,35 +505,6 @@ export function ViewerPage({
     },
     [sendPresetStart],
   );
-
-  // Tells the host how much room the remote screen actually has, so it can
-  // switch the shared display to a matching mode instead of streaming a larger
-  // desktop that the canvas has to scale down. The canvas now fills the stage,
-  // so this is the full stage size.
-  const requestFit = useCallback(() => {
-    const stage = stageRef.current;
-    if (!stage || phaseRef.current !== "live" || !fitSupportedRef.current) return;
-    const width = stage.clientWidth;
-    const height = stage.clientHeight;
-    if (width < 320 || height < 240) return;
-    const last = lastFitRef.current;
-    if (
-      last &&
-      Math.abs(last.width - width) < 24 &&
-      Math.abs(last.height - height) < 24
-    ) {
-      return;
-    }
-    lastFitRef.current = { width, height };
-    sendJson({
-      t: "fit_display",
-      // Send the logical size; the host scales it by its own display scaling.
-      // An older host treats it as physical and simply picks a smaller mode.
-      width: Math.round(width),
-      height: Math.round(height),
-      logical: true,
-    });
-  }, [sendJson]);
 
   const releaseRemoteInput = useCallback(() => {
     for (const [code, info] of pressedKeysRef.current) {
@@ -973,7 +936,6 @@ export function ViewerPage({
           partial?: boolean;
           codec?: string;
           generation?: number;
-          fitDisplay?: boolean;
           secureLogin?: boolean;
           sas?: boolean;
           secure?: boolean;
@@ -1000,7 +962,6 @@ export function ViewerPage({
         switch (message.type) {
           case "hello":
             if (message.hostname) setHostname(message.hostname);
-            setFitSupported(!!message.fitDisplay);
             setSecureLogin(!!message.secureLogin);
             setSasSupported(!!message.sas);
             clipboardEnabledRef.current = !!message.clipboard;
@@ -1297,32 +1258,18 @@ export function ViewerPage({
     }
   }, [inputAllowed]);
 
-  // Re-negotiate the remote resolution when the window, tab strip or
-  // fullscreen state changes the space available to the canvas.
+  // Scale the remote canvas to fit when the window, tab strip or fullscreen
+  // state changes the space available. The host display is never resized (no
+  // mode-switch blanking); the viewer letterboxes/scales the stream instead.
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
-    const schedule = () => {
-      fitCanvas();
-      if (fitTimerRef.current !== null) window.clearTimeout(fitTimerRef.current);
-      fitTimerRef.current = window.setTimeout(() => {
-        fitTimerRef.current = null;
-        requestFit();
-      }, 350);
-    };
-    const observer = new ResizeObserver(schedule);
+    const observer = new ResizeObserver(() => fitCanvas());
     observer.observe(stage);
     return () => {
       observer.disconnect();
-      if (fitTimerRef.current !== null) window.clearTimeout(fitTimerRef.current);
     };
-  }, [fitCanvas, requestFit]);
-
-  useEffect(() => {
-    if (phase !== "live" || !fitSupported) return;
-    const timer = window.setTimeout(requestFit, 250);
-    return () => window.clearTimeout(timer);
-  }, [phase, requestFit, fitSupported]);
+  }, [fitCanvas]);
 
   useEffect(() => {
     if (!stats.inputEnabled) releaseRemoteInput();
