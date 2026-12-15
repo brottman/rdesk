@@ -1046,10 +1046,33 @@ code,
 .home-grid {
   display: grid;
   grid-template-columns: 384px minmax(0, 1fr);
-  gap: 20px;
+  gap: 0;
   align-items: stretch;
   flex: 1;
   min-height: 0;
+}
+
+/* Flat home layout: no card chrome, just a vertical divider between the
+   This device and New session sections. */
+.home-page .device-card,
+.home-page .connect-card {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.home-page .device-card {
+  padding: 0 28px 0 0;
+}
+
+.home-page .device-card::before {
+  display: none;
+}
+
+.home-page .connect-card {
+  border-left: 1px solid var(--border);
+  padding: 0 0 0 28px;
 }
 
 .device-card {
@@ -3431,6 +3454,14 @@ body.viewer-maximized .session-tabs {
   }
   .home-grid {
     grid-template-columns: 1fr;
+  }
+  .home-page .device-card {
+    padding: 0 0 20px 0;
+  }
+  .home-page .connect-card {
+    border-left: none;
+    border-top: 1px solid var(--border);
+    padding: 20px 0 0 0;
   }
   .device-card {
     display: grid;
