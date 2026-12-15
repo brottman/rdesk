@@ -1,11 +1,9 @@
 import { Monitor, Plus, X } from "lucide-react";
-import { formatAppVersion } from "../lib/types";
 
 export interface SessionTabItem {
   viewerId: number;
   hostname: string;
   peerAddr: string;
-  version?: string;
 }
 
 export function SessionTabs({
@@ -32,7 +30,7 @@ export function SessionTabs({
             aria-selected={active}
             tabIndex={0}
             className={`session-tab ${active ? "active" : ""}`}
-            title={`${session.hostname || "Remote device"}${session.version ? ` · ${formatAppVersion(session.version)}` : ""} · ${session.peerAddr}`}
+            title={`${session.hostname || "Remote device"} · ${session.peerAddr}`}
             onClick={() => onSelect(session.viewerId)}
             onKeyDown={(event) => {
               if (event.target !== event.currentTarget) return;
@@ -46,11 +44,6 @@ export function SessionTabs({
             <span className="session-tab-label">
               {session.hostname || "Remote device"}
             </span>
-            {session.version && (
-              <span className="session-tab-version">
-                {formatAppVersion(session.version)}
-              </span>
-            )}
             <button
               type="button"
               className="session-tab-close"

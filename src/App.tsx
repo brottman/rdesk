@@ -967,13 +967,11 @@ export default function App() {
                 viewerId: session.info.viewerId,
                 hostname: session.info.hostname,
                 peerAddr: session.info.peerAddr,
-                version: session.info.hostVersion || undefined,
               })),
               ...pendingSessions.map((pending) => ({
                 viewerId: pending.id,
                 hostname: pending.hostname || pending.target,
                 peerAddr: pending.address || pending.target,
-                version: pending.version || undefined,
               })),
             ]}
             activeViewerId={activeViewerId}
