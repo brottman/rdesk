@@ -70,6 +70,8 @@ pub struct RemoteHello {
     pub resume_token: String,
     /// The host supports file transfer acks and pause/resume.
     pub file_transfer_v2: bool,
+    /// The host supports larger chunks and batched transfer messages.
+    pub file_transfer_v3: bool,
 }
 
 pub struct Prepared {
@@ -427,6 +429,7 @@ async fn connect_once(
             host_version,
             resume_token,
             file_transfer_v2,
+            file_transfer_v3,
         })) => RemoteHello {
             host_id: if host_id.is_empty() {
                 target.to_string()
@@ -446,6 +449,7 @@ async fn connect_once(
             host_version,
             resume_token,
             file_transfer_v2,
+            file_transfer_v3,
         },
         Ok(Ok(other)) => {
             return Err(format!(
@@ -779,6 +783,7 @@ pub async fn run(
             "hostVersion": hello.host_version,
             "resumeToken": hello.resume_token,
             "fileTransferV2": hello.file_transfer_v2,
+            "fileTransferV3": hello.file_transfer_v3,
         })
         .to_string(),
     ));
@@ -792,6 +797,7 @@ pub async fn run(
         partial: true,
         video: true,
         file_v2: true,
+        file_v3: hello.file_transfer_v3,
     };
     send_client_message(&mut write, &channel, &start).await?;
 
@@ -1015,6 +1021,13 @@ pub async fn run(
                                     "data": data,
                                 }).to_string()));
                             }
+                            Ok(ServerMsg::FileChunks { transfer_id, chunks }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "file_chunks",
+                                    "transferId": transfer_id,
+                                    "chunks": chunks,
+                                }).to_string()));
+                            }
                             Ok(ServerMsg::FileDone { transfer_id, error }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "file_done",
@@ -1118,6 +1131,7 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::FileList { .. } => "file list",
         ServerMsg::FileStart { .. } => "file start",
         ServerMsg::FileChunk { .. } => "file chunk",
+        ServerMsg::FileChunks { .. } => "file chunks",
         ServerMsg::FileDone { .. } => "file done",
         ServerMsg::FileOpDone { .. } => "file operation",
         ServerMsg::Error { .. } => "error",

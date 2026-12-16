@@ -35,6 +35,10 @@ pub struct DisplayInfo {
     pub primary: bool,
 }
 
+fn default_file_ack_count() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum ClientMsg {
@@ -60,6 +64,10 @@ pub enum ClientMsg {
         /// host keeps streaming downloads without waiting for acks.
         #[serde(default)]
         file_v2: bool,
+        /// The viewer supports larger transfer chunks and batched chunk
+        /// messages. Negotiated separately so older v2 peers keep working.
+        #[serde(default)]
+        file_v3: bool,
     },
     Pointer {
         x: f32,
@@ -171,6 +179,11 @@ pub enum ClientMsg {
         transfer_id: u64,
         data: String,
     },
+    /// A batch of base64-encoded upload chunks for a v3 host.
+    FileChunks {
+        transfer_id: u64,
+        chunks: Vec<String>,
+    },
     FileUploadDone {
         transfer_id: u64,
     },
@@ -184,10 +197,13 @@ pub enum ClientMsg {
     FileTransferCancel {
         transfer_id: u64,
     },
-    /// Acknowledges one received download chunk so the host can keep a bounded
+    /// Acknowledges received download chunks so the host can keep a bounded
     /// window of chunks in flight instead of buffering a whole large file.
     FileAck {
         transfer_id: u64,
+        /// Number of chunks acknowledged; defaults to 1 for older viewers.
+        #[serde(default = "default_file_ack_count")]
+        count: u32,
     },
     FileMkdir {
         path: String,
@@ -253,6 +269,10 @@ pub enum ServerMsg {
         /// and pausing/resuming downloads.
         #[serde(default)]
         file_transfer_v2: bool,
+        /// The host accepts batched upload chunks and can send batched
+        /// download chunks with larger transfer chunks.
+        #[serde(default)]
+        file_transfer_v3: bool,
     },
     Stats {
         fps: f32,
@@ -341,6 +361,11 @@ pub enum ServerMsg {
     FileChunk {
         transfer_id: u64,
         data: String,
+    },
+    /// A batch of base64-encoded download chunks for a v3 viewer.
+    FileChunks {
+        transfer_id: u64,
+        chunks: Vec<String>,
     },
     /// Finishes a transfer. `error` is empty on success.
     FileDone {
@@ -579,6 +604,7 @@ mod tests {
                 host_version,
                 resume_token,
                 file_transfer_v2,
+                file_transfer_v3,
                 ..
             } => {
                 assert!(!fit_display);
@@ -587,6 +613,7 @@ mod tests {
                 assert!(host_version.is_empty());
                 assert!(resume_token.is_empty());
                 assert!(!file_transfer_v2);
+                assert!(!file_transfer_v3);
             }
             _ => panic!("expected a hello"),
         }
@@ -609,6 +636,7 @@ mod tests {
             host_version: "0.3.51".to_string(),
             resume_token: "v1.token".to_string(),
             file_transfer_v2: true,
+            file_transfer_v3: true,
         };
         let value = serde_json::to_value(&msg).unwrap();
         assert_eq!(value["secureLogin"], true);
@@ -617,6 +645,7 @@ mod tests {
         assert_eq!(value["hostVersion"], "0.3.51");
         assert_eq!(value["resumeToken"], "v1.token");
         assert_eq!(value["fileTransferV2"], true);
+        assert_eq!(value["fileTransferV3"], true);
     }
 
     #[test]
@@ -653,12 +682,45 @@ mod tests {
         ));
         let ack: ClientMsg =
             serde_json::from_str(r#"{"t":"file_ack","transferId":7}"#).unwrap();
-        assert!(matches!(ack, ClientMsg::FileAck { transfer_id: 7 }));
+        assert!(matches!(ack, ClientMsg::FileAck { transfer_id: 7, count: 1 }));
+        let batch_ack: ClientMsg =
+            serde_json::from_str(r#"{"t":"file_ack","transferId":7,"count":2}"#).unwrap();
+        assert!(matches!(
+            batch_ack,
+            ClientMsg::FileAck {
+                transfer_id: 7,
+                count: 2
+            }
+        ));
+        let chunks: ClientMsg = serde_json::from_str(
+            r#"{"t":"file_chunks","transferId":7,"chunks":["YQ==","Yg=="]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            chunks,
+            ClientMsg::FileChunks {
+                transfer_id: 7,
+                chunks
+            } if chunks == vec!["YQ==".to_string(), "Yg==".to_string()]
+        ));
+        let download_chunks = ServerMsg::FileChunks {
+            transfer_id: 7,
+            chunks: vec!["YQ==".to_string()],
+        };
+        let value = serde_json::to_value(&download_chunks).unwrap();
+        assert_eq!(value["type"], "file_chunks");
+        assert_eq!(value["transferId"], 7);
+        assert_eq!(value["chunks"][0], "YQ==");
         let start: ClientMsg =
             serde_json::from_str(r#"{"t":"start","fps":30,"quality":60,"maxWidth":1600}"#)
                 .unwrap();
         match start {
-            ClientMsg::Start { file_v2, .. } => assert!(!file_v2),
+            ClientMsg::Start {
+                file_v2, file_v3, ..
+            } => {
+                assert!(!file_v2);
+                assert!(!file_v3);
+            }
             _ => panic!("expected start"),
         }
     }

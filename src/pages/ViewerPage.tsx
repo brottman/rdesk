@@ -113,8 +113,11 @@ interface ProgressMeta {
   timer: number | null;
 }
 
-/** 256 KiB transfer chunks, matching the host's transfer buffer. */
+/** Legacy 256 KiB transfer chunks for hosts without v3. */
 const FILE_CHUNK = 256 * 1024;
+/** Negotiated v3 transfer chunks and per-message batch count. */
+const FILE_CHUNK_V3 = 1024 * 1024;
+const FILE_BATCH_V3 = 2;
 /** How often progress is pushed to React while a transfer runs. */
 const FILE_PROGRESS_INTERVAL = 120;
 /** Keep at most this much queued in the local WebSocket send buffer. */
@@ -465,6 +468,7 @@ export function ViewerPage({
   const fileTransfersRef = useRef<FileTransfer[]>([]);
   fileTransfersRef.current = fileTransfers;
   const fileTransferV2Ref = useRef(false);
+  const fileTransferV3Ref = useRef(false);
   const progressMetaRef = useRef(new Map<number, ProgressMeta>());
   const uploadTasksRef = useRef(new Map<number, UploadTask>());
   const pendingUploadsRef = useRef<UploadItem[] | null>(null);
@@ -695,6 +699,71 @@ export function ViewerPage({
     return fileTransferSeq.current;
   }, []);
 
+  const appendDownloadChunks = useCallback(
+    (id: number, chunks: string[]) => {
+      if (!chunks.length) return;
+      const transfer = fileTransfersRef.current.find((item) => item.id === id);
+      if (
+        !transfer?.savePath ||
+        transfer.state === "error" ||
+        transfer.state === "cancelled"
+      ) {
+        return;
+      }
+      const bytes = chunks.reduce(
+        (sum, data) => sum + base64DecodedBytes(data),
+        0,
+      );
+      fileWriteChainRef.current = fileWriteChainRef.current
+        .then(async () => {
+          const current = fileTransfersRef.current.find(
+            (item) => item.id === id,
+          );
+          if (
+            !current ||
+            !current.savePath ||
+            current.state === "error" ||
+            current.state === "cancelled"
+          ) {
+            return;
+          }
+          if (chunks.length === 1) {
+            await api.appendFileDownload(id, chunks[0]);
+          } else {
+            await api.appendFileDownloadChunks(id, chunks);
+          }
+          if (fileTransferV2Ref.current) {
+            sendJson({
+              t: "file_ack",
+              transferId: id,
+              count: chunks.length,
+            });
+          }
+          advanceFileProgress(id, bytes);
+        })
+        .catch(() => {
+          const current = fileTransfersRef.current.find(
+            (item) => item.id === id,
+          );
+          if (
+            !current ||
+            current.state === "error" ||
+            current.state === "cancelled" ||
+            current.state === "done"
+          ) {
+            return;
+          }
+          completeFileTransfer(id, {
+            state: "error",
+            error: "Could not write the local file",
+          });
+          sendJson({ t: "file_transfer_cancel", transferId: id });
+          void api.abortFileDownload(id, true).catch(() => undefined);
+        });
+    },
+    [advanceFileProgress, completeFileTransfer, sendJson],
+  );
+
   const startUploadSource = useCallback(
     async (source: UploadSource, remotePath: string) => {
       const id = nextFileTransfer();
@@ -717,6 +786,9 @@ export function ViewerPage({
         size: source.size,
         overwrite: true,
       });
+      const v3 = fileTransferV3Ref.current;
+      const chunkSize = v3 ? FILE_CHUNK_V3 : FILE_CHUNK;
+      const batchLimit = v3 ? FILE_BATCH_V3 : 1;
       let offset = 0;
       let chunksSinceYield = 0;
       try {
@@ -725,8 +797,26 @@ export function ViewerPage({
             await waitWhileUploadPaused(task);
             continue;
           }
-          const { data, bytes } = await source.readChunk(offset, FILE_CHUNK);
-          if (!bytes) break;
+          const chunks: string[] = [];
+          while (
+            chunks.length < batchLimit &&
+            offset < source.size &&
+            aliveRef.current &&
+            !task.cancelled
+          ) {
+            if (task.paused) {
+              await waitWhileUploadPaused(task);
+              if (task.cancelled) break;
+            }
+            const { data, bytes } = await source.readChunk(offset, chunkSize);
+            if (!bytes) break;
+            if (task.cancelled || !aliveRef.current) break;
+            chunks.push(data);
+            offset += bytes;
+            if (bytes < chunkSize) break;
+          }
+          if (task.cancelled || !aliveRef.current) break;
+          if (chunks.length === 0) break;
           for (;;) {
             if (task.cancelled || !aliveRef.current) break;
             if (task.paused) {
@@ -745,10 +835,15 @@ export function ViewerPage({
           if (!ws || ws.readyState !== WebSocket.OPEN) {
             throw new Error("Connection closed");
           }
-          ws.send(JSON.stringify({ t: "file_chunk", transferId: id, data }));
-          offset += bytes;
+          if (chunks.length === 1) {
+            ws.send(
+              JSON.stringify({ t: "file_chunk", transferId: id, data: chunks[0] }),
+            );
+          } else {
+            ws.send(JSON.stringify({ t: "file_chunks", transferId: id, chunks }));
+          }
           reportFileProgress(id, offset);
-          chunksSinceYield += 1;
+          chunksSinceYield += chunks.length;
           if (chunksSinceYield >= 4) {
             chunksSinceYield = 0;
             await new Promise((resolve) => window.setTimeout(resolve, 0));
@@ -1586,6 +1681,7 @@ export function ViewerPage({
           secure?: boolean;
           clipboard?: boolean;
           fileTransferV2?: boolean;
+          fileTransferV3?: boolean;
           text?: string;
           fps?: number;
           kbps?: number;
@@ -1604,6 +1700,7 @@ export function ViewerPage({
           name?: string;
           size?: number;
           data?: string;
+          chunks?: string[];
           displays?: RemoteDisplay[];
           selected?: number;
         };
@@ -1614,6 +1711,7 @@ export function ViewerPage({
             setSasSupported(!!message.sas);
             clipboardEnabledRef.current = !!message.clipboard;
             fileTransferV2Ref.current = !!message.fileTransferV2;
+            fileTransferV3Ref.current = !!message.fileTransferV3;
             if (message.clipboard) {
               void api
                 .readClipboard()
@@ -1698,53 +1796,15 @@ export function ViewerPage({
           case "file_chunk": {
             const id = message.transferId ?? 0;
             const data = message.data ?? "";
-            const transfer = fileTransfersRef.current.find((item) => item.id === id);
-            if (
-              !transfer?.savePath ||
-              transfer.state === "error" ||
-              transfer.state === "cancelled"
-            ) {
-              break;
-            }
-            const bytes = base64DecodedBytes(data);
-            fileWriteChainRef.current = fileWriteChainRef.current
-              .then(async () => {
-                const current = fileTransfersRef.current.find(
-                  (item) => item.id === id,
-                );
-                if (
-                  !current ||
-                  !current.savePath ||
-                  current.state === "error" ||
-                  current.state === "cancelled"
-                ) {
-                  return;
-                }
-                await api.appendFileDownload(id, data);
-                if (fileTransferV2Ref.current) {
-                  sendJson({ t: "file_ack", transferId: id });
-                }
-                advanceFileProgress(id, bytes);
-              })
-              .catch(() => {
-                const current = fileTransfersRef.current.find(
-                  (item) => item.id === id,
-                );
-                if (
-                  !current ||
-                  current.state === "error" ||
-                  current.state === "cancelled" ||
-                  current.state === "done"
-                ) {
-                  return;
-                }
-                completeFileTransfer(id, {
-                  state: "error",
-                  error: "Could not write the local file",
-                });
-                sendJson({ t: "file_transfer_cancel", transferId: id });
-                void api.abortFileDownload(id, true).catch(() => undefined);
-              });
+            appendDownloadChunks(id, data ? [data] : []);
+            break;
+          }
+          case "file_chunks": {
+            const id = message.transferId ?? 0;
+            const chunks = Array.isArray(message.chunks)
+              ? message.chunks.map(String)
+              : [];
+            appendDownloadChunks(id, chunks);
             break;
           }
           case "file_done": {
@@ -1945,7 +2005,7 @@ export function ViewerPage({
       ws.close();
       wsRef.current = null;
     };
-  }, [advanceFileProgress, completeFileTransfer, consumePendingUploads, enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, requestFileList, sendJson, session.wsUrl, startVideoDecoder, stopVideoDecoder, updateFileTransfer]);
+  }, [appendDownloadChunks, completeFileTransfer, consumePendingUploads, enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, requestFileList, sendJson, session.wsUrl, startVideoDecoder, stopVideoDecoder, updateFileTransfer]);
 
   // Native file drops from the OS are delivered by Tauri and contain local
   // paths; in-page DataTransfer drops are handled by the viewer's drag events.

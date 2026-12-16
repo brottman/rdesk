@@ -123,6 +123,8 @@ export const api = {
     invoke<void>("begin_file_download", { transferId, path }),
   appendFileDownload: (transferId: number, data: string) =>
     invoke<void>("append_file_download", { transferId, data }),
+  appendFileDownloadChunks: (transferId: number, chunks: string[]) =>
+    invoke<void>("append_file_download_chunks", { transferId, chunks }),
   finishFileDownload: (transferId: number) =>
     invoke<void>("finish_file_download", { transferId }),
   abortFileDownload: (transferId: number, removeFile: boolean) =>

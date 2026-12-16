@@ -244,7 +244,31 @@ pub struct LiveSettings {
     video_refused: AtomicU32,
     /// Samples the encoder returned out of presentation order (B-frames).
     video_pts_regressions: AtomicU64,
+    /// Host transport queue/drop and write-latency diagnostics.
+    frame_queue_drops: AtomicU64,
+    video_queue_stalls: AtomicU64,
+    video_queue_stall_us: AtomicU64,
+    frame_queue_peak: AtomicU64,
+    ctrl_queue_peak: AtomicU64,
+    output_frames: AtomicU64,
+    output_frame_us: AtomicU64,
+    output_ctrl: AtomicU64,
+    output_ctrl_us: AtomicU64,
     notes: Mutex<Vec<String>>,
+}
+
+/// Host-side transport queue and write-latency counters for one interval.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TransportDiagnostics {
+    pub frame_drops: u64,
+    pub video_stalls: u64,
+    pub video_stall_ms: u64,
+    pub max_frame_queue: u64,
+    pub max_ctrl_queue: u64,
+    pub output_frames: u64,
+    pub output_frame_us: u64,
+    pub output_ctrl: u64,
+    pub output_ctrl_us: u64,
 }
 
 /// Counters for the periodic H.264 diagnostic line.
@@ -287,6 +311,15 @@ impl LiveSettings {
             video_inputs: AtomicU32::new(0),
             video_refused: AtomicU32::new(0),
             video_pts_regressions: AtomicU64::new(0),
+            frame_queue_drops: AtomicU64::new(0),
+            video_queue_stalls: AtomicU64::new(0),
+            video_queue_stall_us: AtomicU64::new(0),
+            frame_queue_peak: AtomicU64::new(0),
+            ctrl_queue_peak: AtomicU64::new(0),
+            output_frames: AtomicU64::new(0),
+            output_frame_us: AtomicU64::new(0),
+            output_ctrl: AtomicU64::new(0),
+            output_ctrl_us: AtomicU64::new(0),
             notes: Mutex::new(Vec::new()),
         }
     }
@@ -424,6 +457,53 @@ impl LiveSettings {
             pts_regressions: self.video_pts_regressions.load(Ordering::Relaxed),
             inputs: self.video_inputs.load(Ordering::Relaxed),
             refused: self.video_refused.load(Ordering::Relaxed),
+        }
+    }
+
+    /// A stale JPEG frame was dropped because the viewer frame queue was full.
+    pub fn note_frame_queue_drop(&self) {
+        self.frame_queue_drops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A video frame had to wait for the viewer frame queue.
+    pub fn note_video_queue_stall(&self, waited: std::time::Duration) {
+        self.video_queue_stalls.fetch_add(1, Ordering::Relaxed);
+        self.video_queue_stall_us
+            .fetch_add(waited.as_micros().min(u64::MAX as u128) as u64, Ordering::Relaxed);
+    }
+
+    /// Records current host-side frame and control queue depths.
+    pub fn observe_queues(&self, frames: usize, ctrl: usize) {
+        self.frame_queue_peak
+            .fetch_max(frames as u64, Ordering::Relaxed);
+        self.ctrl_queue_peak
+            .fetch_max(ctrl as u64, Ordering::Relaxed);
+    }
+
+    /// Records how long a record write to the transport took.
+    pub fn note_output_write(&self, is_frame: bool, elapsed: std::time::Duration) {
+        let micros = elapsed.as_micros().min(u64::MAX as u128) as u64;
+        if is_frame {
+            self.output_frames.fetch_add(1, Ordering::Relaxed);
+            self.output_frame_us.fetch_add(micros, Ordering::Relaxed);
+        } else {
+            self.output_ctrl.fetch_add(1, Ordering::Relaxed);
+            self.output_ctrl_us.fetch_add(micros, Ordering::Relaxed);
+        }
+    }
+
+    /// Returns and resets the transport counters for the next report interval.
+    pub fn take_transport_diagnostics(&self) -> TransportDiagnostics {
+        TransportDiagnostics {
+            frame_drops: self.frame_queue_drops.swap(0, Ordering::Relaxed),
+            video_stalls: self.video_queue_stalls.swap(0, Ordering::Relaxed),
+            video_stall_ms: self.video_queue_stall_us.swap(0, Ordering::Relaxed) / 1000,
+            max_frame_queue: self.frame_queue_peak.swap(0, Ordering::Relaxed),
+            max_ctrl_queue: self.ctrl_queue_peak.swap(0, Ordering::Relaxed),
+            output_frames: self.output_frames.swap(0, Ordering::Relaxed),
+            output_frame_us: self.output_frame_us.swap(0, Ordering::Relaxed),
+            output_ctrl: self.output_ctrl.swap(0, Ordering::Relaxed),
+            output_ctrl_us: self.output_ctrl_us.swap(0, Ordering::Relaxed),
         }
     }
 

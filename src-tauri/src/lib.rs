@@ -156,6 +156,7 @@ pub fn run() {
             commands::read_local_file_chunk,
             commands::begin_file_download,
             commands::append_file_download,
+            commands::append_file_download_chunks,
             commands::finish_file_download,
             commands::abort_file_download,
             commands::touch_address_entry,

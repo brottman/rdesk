@@ -1126,7 +1126,7 @@ pub async fn read_local_file_chunk(
     use base64::Engine;
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-    let length = length.clamp(1, rdesk_core::files::CHUNK);
+    let length = length.clamp(1, rdesk_core::files::CHUNK_V3);
     let mut file = tokio::fs::File::open(&path)
         .await
         .map_err(|err| format!("Could not open {path}: {err}"))?;
@@ -1182,22 +1182,34 @@ pub async fn begin_file_download(transfer_id: u64, path: String) -> Result<(), S
 /// Appends one base64-encoded download chunk to the open transfer writer.
 #[tauri::command]
 pub async fn append_file_download(transfer_id: u64, data: String) -> Result<(), String> {
+    append_file_download_chunks(transfer_id, vec![data]).await
+}
+
+/// Appends a batch of base64-encoded download chunks with one local write call.
+#[tauri::command]
+pub async fn append_file_download_chunks(
+    transfer_id: u64,
+    chunks: Vec<String>,
+) -> Result<(), String> {
     use base64::Engine;
     use std::io::Write;
 
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data.as_bytes())
-        .map_err(|err| format!("invalid download chunk: {err}"))?;
     let mut downloads = local_downloads()
         .lock()
         .map_err(|_| "download writer lock poisoned".to_string())?;
     let download = downloads
         .get_mut(&transfer_id)
         .ok_or_else(|| "download is not open".to_string())?;
-    download
-        .writer
-        .write_all(&bytes)
-        .map_err(|err| format!("could not write {}: {err}", download.path))
+    for data in &chunks {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data.as_bytes())
+            .map_err(|err| format!("invalid download chunk: {err}"))?;
+        download
+            .writer
+            .write_all(&bytes)
+            .map_err(|err| format!("could not write {}: {err}", download.path))?;
+    }
+    Ok(())
 }
 
 /// Flushes and closes a completed download.

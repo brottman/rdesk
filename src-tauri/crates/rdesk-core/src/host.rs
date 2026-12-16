@@ -3,7 +3,7 @@
 //! Everything here is Tauri-free. The caller supplies a `HostEvents`
 //! implementation for status, logs, and approvals, and a transport stream.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,7 +22,7 @@ use crate::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
 use crate::files;
 use crate::input::{InputState, InputWorker};
 use crate::io::BoxedIo;
-use crate::protocol::{CaptureSettings, ClientMsg, DisplayInfo, Frame, ServerMsg};
+use crate::protocol::{CaptureSettings, ClientMsg, DisplayInfo, Frame, FrameRegion, ServerMsg};
 use crate::util;
 
 /// The subset of the host configuration a single session needs. The service
@@ -107,6 +107,7 @@ impl CaptureStream {
         ctrl_tx: mpsc::UnboundedSender<ServerMsg>,
         error_tx: mpsc::UnboundedSender<String>,
     ) -> Result<Self, String> {
+        let forward_live = live.clone();
         let mut session = if desktop_following {
             capture::CaptureSession::start_desktop(monitor, live, Some(ctrl_tx))
         } else {
@@ -133,13 +134,24 @@ impl CaptureStream {
                             // backpressure to the capture thread instead,
                             // which in turn drops a frame and asks the encoder
                             // for a keyframe.
+                            let started = std::time::Instant::now();
                             if frame_tx.blocking_send(frame).is_err() {
                                 return;
+                            }
+                            let waited = started.elapsed();
+                            if waited >= Duration::from_millis(2) {
+                                forward_live.note_video_queue_stall(waited);
                             }
                         } else {
                             // JPEG frames supersede each other, so dropping a
                             // stale one only costs latency, never integrity.
-                            let _ = frame_tx.try_send(frame);
+                            match frame_tx.try_send(frame) {
+                                Ok(()) => {}
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    forward_live.note_frame_queue_drop();
+                                }
+                                Err(mpsc::error::TrySendError::Closed(_)) => return,
+                            }
                         }
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -365,6 +377,13 @@ enum ViewerInput {
 /// acknowledged after the viewer writes it to disk; the window bounds memory
 /// use for multi-gigabyte transfers.
 const FILE_DOWNLOAD_WINDOW: usize = 16;
+/// Smaller in-flight window for v3's 1 MiB chunks, keeping buffered transfer
+/// memory around the same size as the legacy 256 KiB window.
+const FILE_DOWNLOAD_WINDOW_V3: usize = 8;
+/// Number of v3 chunks grouped into one protocol message and local write.
+const FILE_V3_CHUNKS_PER_BATCH: usize = 2;
+/// Most dirty-region crops coalesced into one encrypted protocol record.
+const MAX_COALESCED_REGIONS: usize = 12;
 
 /// Per-download controls shared by the session loop and its transfer task.
 struct DownloadControl {
@@ -377,6 +396,131 @@ struct DownloadControl {
 struct UploadState {
     file: tokio::fs::File,
     path: String,
+}
+
+/// Removes the next frame from a writer batch, merging adjacent dirty-region
+/// JPEG frames into one multi-crop frame so multiple screen changes from one
+/// tick cross the transport as a single encrypted record.
+fn take_coalesced_frame(batch: &mut VecDeque<Frame>) -> Option<Frame> {
+    let mut frame = batch.pop_front()?;
+    if frame.video
+        || !frame.partial
+        || frame.screen_width == 0
+        || frame.screen_height == 0
+    {
+        return Some(frame);
+    }
+    let screen_width = frame.screen_width;
+    let screen_height = frame.screen_height;
+    let generation = frame.video_generation;
+    let mut region_count = frame.regions.len().max(1);
+    let mut group = vec![frame];
+    while let Some(next) = batch.front() {
+        if next.video
+            || !next.partial
+            || next.screen_width != screen_width
+            || next.screen_height != screen_height
+            || next.video_generation != generation
+        {
+            break;
+        }
+        let add = next.regions.len().max(1);
+        if region_count + add > MAX_COALESCED_REGIONS {
+            break;
+        }
+        region_count += add;
+        group.push(batch.pop_front().expect("front existed"));
+    }
+    if group.len() == 1 {
+        return group.pop();
+    }
+    let pts_ms = group[0].pts_ms;
+    let mut regions: Vec<FrameRegion> = Vec::with_capacity(region_count);
+    for mut part in group {
+        if part.regions.is_empty() {
+            regions.push(FrameRegion {
+                jpeg: std::mem::take(&mut part.jpeg),
+                x: part.x,
+                y: part.y,
+                width: part.width,
+                height: part.height,
+            });
+        } else {
+            regions.extend(std::mem::take(&mut part.regions));
+        }
+    }
+    frame = Frame {
+        jpeg: Vec::new(),
+        regions,
+        width: 0,
+        height: 0,
+        x: 0,
+        y: 0,
+        screen_width,
+        screen_height,
+        partial: true,
+        video: false,
+        keyframe: false,
+        pts_ms,
+        video_generation: generation,
+    };
+    Some(frame)
+}
+
+/// Sends accumulated download chunks as one protocol message. Returns false
+/// when the control channel closed.
+fn send_download_batch(
+    tx: &mpsc::UnboundedSender<ServerMsg>,
+    transfer_id: u64,
+    batch: &mut Vec<String>,
+) -> bool {
+    if batch.is_empty() {
+        return true;
+    }
+    let message = if batch.len() == 1 {
+        let data = std::mem::take(&mut batch[0]);
+        batch.clear();
+        ServerMsg::FileChunk { transfer_id, data }
+    } else {
+        ServerMsg::FileChunks {
+            transfer_id,
+            chunks: std::mem::take(batch),
+        }
+    };
+    tx.send(message).is_ok()
+}
+
+/// Decodes and writes one or more uploaded chunks in order, removing the
+/// partial file if any chunk fails.
+async fn write_upload_chunks(
+    uploads: &mut HashMap<u64, UploadState>,
+    transfer_id: u64,
+    chunks: &[String],
+) -> Option<String> {
+    let mut failure = None;
+    if let Some(upload) = uploads.get_mut(&transfer_id) {
+        for data in chunks {
+            match BASE64.decode(data) {
+                Ok(bytes) => {
+                    if let Err(err) = upload.file.write_all(&bytes).await {
+                        failure = Some(format!("Write failed: {err}"));
+                        break;
+                    }
+                }
+                Err(err) => {
+                    failure = Some(format!("Invalid upload chunk: {err}"));
+                    break;
+                }
+            }
+        }
+    }
+    if failure.is_some() {
+        if let Some(upload) = uploads.remove(&transfer_id) {
+            drop(upload.file);
+            let _ = tokio::fs::remove_file(&upload.path).await;
+        }
+    }
+    failure
 }
 
 pub async fn session(
@@ -654,6 +798,7 @@ pub async fn session(
         host_version: crate::APP_VERSION.to_string(),
         resume_token,
         file_transfer_v2: true,
+        file_transfer_v3: true,
     };
     let hello_json =
         serde_json::to_vec(&hello).map_err(|e| format!("Could not encode the host hello: {e}"))?;
@@ -702,6 +847,7 @@ pub async fn session(
             partial,
             video,
             file_v2,
+            file_v3,
         }))) => (
             CaptureSettings::clamped(fps, quality, max_width),
             name,
@@ -709,6 +855,7 @@ pub async fn session(
             partial,
             video,
             file_v2,
+            file_v3,
         ),
         Ok(Some(ViewerInput::Message(_))) => {
             return Err("Viewer sent an unexpected first message".to_string())
@@ -721,8 +868,8 @@ pub async fn session(
     };
 
     events.log(format!(
-        "host stream requested by {peer}: {} fps, quality {}, max width {}, partial {}, file v2 {}",
-        start.0.fps, start.0.quality, start.0.max_width, start.3, start.5
+        "host stream requested by {peer}: {} fps, quality {}, max width {}, partial {}, file v2 {}, file v3 {}",
+        start.0.fps, start.0.quality, start.0.max_width, start.3, start.5, start.6
     ));
 
     let settings = start.0;
@@ -854,9 +1001,11 @@ pub async fn session(
     let writer_width = frame_width.clone();
     let writer_height = frame_height.clone();
     let writer_partial = start.3;
+    let writer_live = live.clone();
     let writer_task = tokio::spawn(async move {
         let mut ctrl_rx = ctrl_rx;
         let mut frame_rx = frame_rx;
+        let mut ctrl_buf = Vec::with_capacity(512);
         // Diagnostic capture: drop a marker file and the next session writes
         // the exact H.264 payloads it sends, with their frame headers.
         let mut dump = if std::path::Path::new(r"C:\ProgramData\rDesk\h264-dump.enable").exists()
@@ -867,38 +1016,70 @@ pub async fn session(
         };
         let mut dump_bytes = 0usize;
         loop {
+            writer_live.observe_queues(frame_rx.len(), ctrl_rx.len());
             tokio::select! {
                 biased;
                 Some(msg) = ctrl_rx.recv() => {
-                    let Ok(data) = serde_json::to_vec(&msg) else { break };
-                    if crypto::write_record(&mut writer, &writer_crypto, KIND_JSON, &data).await.is_err() {
+                    ctrl_buf.clear();
+                    if serde_json::to_writer(&mut ctrl_buf, &msg).is_err() {
+                        break;
+                    }
+                    let started = TokioInstant::now();
+                    let result = crypto::write_record(
+                        &mut writer,
+                        &writer_crypto,
+                        KIND_JSON,
+                        &ctrl_buf,
+                    )
+                    .await;
+                    writer_live.note_output_write(false, started.elapsed());
+                    if result.is_err() {
                         break;
                     }
                 }
                 Some(frame) = frame_rx.recv() => {
-                    let is_video = frame.video;
-                    let (kind, payload) = if is_video {
-                        (KIND_VIDEO, std::borrow::Cow::Owned(frame.video_payload()))
-                    } else {
-                        (KIND_FRAME, frame.payload(writer_partial))
-                    };
-                    if is_video && dump_bytes < 512 * 1024 * 1024 {
-                        if let Some(file) = dump.as_mut() {
-                            use std::io::Write;
-                            let bytes = payload.as_ref();
-                            let _ = file.write_all(&(bytes.len() as u32).to_le_bytes());
-                            let _ = file.write_all(bytes);
-                            dump_bytes += bytes.len() + 4;
+                    // Drain frames that arrived while the previous record was
+                    // written, then coalesce adjacent dirty-region JPEG frames
+                    // into one multi-crop record before encryption.
+                    let mut batch: VecDeque<Frame> = VecDeque::new();
+                    batch.push_back(frame);
+                    while let Ok(next) = frame_rx.try_recv() {
+                        batch.push_back(next);
+                    }
+                    while let Some(frame) = take_coalesced_frame(&mut batch) {
+                        let is_video = frame.video;
+                        let (kind, payload) = if is_video {
+                            (KIND_VIDEO, std::borrow::Cow::Owned(frame.video_payload()))
+                        } else {
+                            (KIND_FRAME, frame.payload(writer_partial))
+                        };
+                        if is_video && dump_bytes < 512 * 1024 * 1024 {
+                            if let Some(file) = dump.as_mut() {
+                                use std::io::Write;
+                                let bytes = payload.as_ref();
+                                let _ = file.write_all(&(bytes.len() as u32).to_le_bytes());
+                                let _ = file.write_all(bytes);
+                                dump_bytes += bytes.len() + 4;
+                            }
                         }
-                    }
-                    if crypto::write_record(&mut writer, &writer_crypto, kind, payload.as_ref()).await.is_err() {
-                        break;
-                    }
-                    writer_frames.fetch_add(1, Ordering::Relaxed);
-                    writer_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
-                    if !frame.partial {
-                        writer_width.store(frame.width, Ordering::Relaxed);
-                        writer_height.store(frame.height, Ordering::Relaxed);
+                        let started = TokioInstant::now();
+                        let result = crypto::write_record(
+                            &mut writer,
+                            &writer_crypto,
+                            kind,
+                            payload.as_ref(),
+                        )
+                        .await;
+                        writer_live.note_output_write(true, started.elapsed());
+                        if result.is_err() {
+                            return;
+                        }
+                        writer_frames.fetch_add(1, Ordering::Relaxed);
+                        writer_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                        if !frame.partial {
+                            writer_width.store(frame.width, Ordering::Relaxed);
+                            writer_height.store(frame.height, Ordering::Relaxed);
+                        }
                     }
                 }
                 else => break,
@@ -932,7 +1113,7 @@ pub async fn session(
         Duration::from_millis(50),
     );
     cursor_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut last_cursor_shape = String::new();
+    let mut last_cursor_shape = "";
     let mut last_perf_log = TokioInstant::now();
     let mut clipboard_timer = interval_at(
         TokioInstant::now() + Duration::from_millis(700),
@@ -1071,6 +1252,33 @@ pub async fn session(
                         video.drops,
                         video.discards
                     ));
+                    let transport = live.take_transport_diagnostics();
+                    let avg_frame_ms = if transport.output_frames > 0 {
+                        transport.output_frame_us as f64 / transport.output_frames as f64
+                            / 1000.0
+                    } else {
+                        0.0
+                    };
+                    let avg_ctrl_ms = if transport.output_ctrl > 0 {
+                        transport.output_ctrl_us as f64 / transport.output_ctrl as f64
+                            / 1000.0
+                    } else {
+                        0.0
+                    };
+                    events.log(format!(
+                        "transport: queued frame drops {}, video stalls {} ({} ms), \
+                         peak queues frames {}/ctrl {}, writes frames {} avg {:.1} ms, \
+                         ctrl {} avg {:.1} ms",
+                        transport.frame_drops,
+                        transport.video_stalls,
+                        transport.video_stall_ms,
+                        transport.max_frame_queue,
+                        transport.max_ctrl_queue,
+                        transport.output_frames,
+                        avg_frame_ms,
+                        transport.output_ctrl,
+                        avg_ctrl_ms
+                    ));
                 }
                 emit_status(HostStatusUpdate::Stats {
                     fps: frames as f32,
@@ -1100,9 +1308,9 @@ pub async fn session(
             _ = cursor_timer.tick(), if overlay_cursor => {
                 let shape = live.cursor_shape();
                 if shape != last_cursor_shape {
-                    last_cursor_shape = shape.to_string();
+                    last_cursor_shape = shape;
                     let _ = ctrl_tx.send(ServerMsg::Cursor {
-                        shape: last_cursor_shape.clone(),
+                        shape: shape.to_string(),
                     });
                 }
             }
@@ -1159,11 +1367,16 @@ pub async fn session(
                         transfer_id,
                         path,
                     })) => {
+                        let file_v3 = start.6;
                         let control = Arc::new(DownloadControl {
                             paused: AtomicBool::new(false),
                             cancelled: AtomicBool::new(false),
                             notify: Notify::new(),
-                            permits: Semaphore::new(FILE_DOWNLOAD_WINDOW),
+                            permits: Semaphore::new(if file_v3 {
+                                FILE_DOWNLOAD_WINDOW_V3
+                            } else {
+                                FILE_DOWNLOAD_WINDOW
+                            }),
                         });
                         {
                             let mut active = downloads
@@ -1192,9 +1405,20 @@ pub async fn session(
                                 size,
                             });
                             let mut error = String::new();
+                            let chunk_size = if file_v3 {
+                                files::CHUNK_V3
+                            } else {
+                                files::CHUNK
+                            };
+                            let batch_limit = if file_v3 {
+                                FILE_V3_CHUNKS_PER_BATCH
+                            } else {
+                                1
+                            };
+                            let mut batch: Vec<String> = Vec::with_capacity(batch_limit);
                             match tokio::fs::File::open(&path).await {
                                 Ok(mut file) => {
-                                    let mut buffer = vec![0u8; files::CHUNK];
+                                    let mut buffer = vec![0u8; chunk_size];
                                     loop {
                                         loop {
                                             if control.cancelled.load(Ordering::Relaxed) {
@@ -1202,6 +1426,12 @@ pub async fn session(
                                             }
                                             if !control.paused.load(Ordering::Relaxed) {
                                                 break;
+                                            }
+                                            // Send a partially accumulated v3 batch
+                                            // before sleeping while paused.
+                                            if !send_download_batch(&tx, transfer_id, &mut batch)
+                                            {
+                                                return;
                                             }
                                             let notified = control.notify.notified();
                                             if !control.paused.load(Ordering::Relaxed) {
@@ -1238,29 +1468,47 @@ pub async fn session(
                                             continue;
                                         }
                                         match file.read(&mut buffer).await {
-                                            Ok(0) => break,
-                                            Ok(read) => {
-                                                let data = BASE64.encode(&buffer[..read]);
-                                                if tx
-                                                    .send(ServerMsg::FileChunk {
-                                                        transfer_id,
-                                                        data,
-                                                    })
-                                                    .is_err()
-                                                {
+                                            Ok(0) => {
+                                                if !send_download_batch(
+                                                    &tx,
+                                                    transfer_id,
+                                                    &mut batch,
+                                                ) {
                                                     return;
                                                 }
+                                                break;
+                                            }
+                                            Ok(read) => {
+                                                batch.push(BASE64.encode(&buffer[..read]));
                                                 // A v2 permit stays consumed until the
-                                                // viewer acknowledges the written chunk.
+                                                // viewer acknowledges the written chunk(s).
                                                 if let Some(permit) = permit {
                                                     permit.forget();
                                                 }
-                                                if !file_v2 {
-                                                    tokio::time::sleep(Duration::from_millis(1))
+                                                if batch.len() >= batch_limit
+                                                    || read < chunk_size
+                                                {
+                                                    if !send_download_batch(
+                                                        &tx,
+                                                        transfer_id,
+                                                        &mut batch,
+                                                    ) {
+                                                        return;
+                                                    }
+                                                    if !file_v2 {
+                                                        tokio::time::sleep(
+                                                            Duration::from_millis(1),
+                                                        )
                                                         .await;
+                                                    }
                                                 }
                                             }
                                             Err(err) => {
+                                                let _ = send_download_batch(
+                                                    &tx,
+                                                    transfer_id,
+                                                    &mut batch,
+                                                );
                                                 error = format!("Read failed: {err}");
                                                 break;
                                             }
@@ -1307,14 +1555,19 @@ pub async fn session(
                             }
                         }
                     }
-                    Some(ViewerInput::Message(ClientMsg::FileAck { transfer_id })) => {
+                    Some(ViewerInput::Message(ClientMsg::FileAck {
+                        transfer_id,
+                        count,
+                    })) => {
                         if let Some(control) = downloads
                             .lock()
                             .expect("download map lock poisoned")
                             .get(&transfer_id)
                             .cloned()
                         {
-                            control.permits.add_permits(1);
+                            control
+                                .permits
+                                .add_permits(count.clamp(1, FILE_DOWNLOAD_WINDOW as u32) as usize);
                         }
                     }
                     Some(ViewerInput::Message(ClientMsg::FileTransferCancel { transfer_id })) => {
@@ -1381,24 +1634,26 @@ pub async fn session(
                         transfer_id,
                         data,
                     })) => {
-                        let mut failure = None;
-                        if let Some(upload) = uploads.get_mut(&transfer_id) {
-                            match BASE64.decode(&data) {
-                                Ok(bytes) => {
-                                    if let Err(err) = upload.file.write_all(&bytes).await {
-                                        failure = Some(format!("Write failed: {err}"));
-                                    }
-                                }
-                                Err(err) => {
-                                    failure = Some(format!("Invalid upload chunk: {err}"));
-                                }
-                            }
+                        if let Some(error) = write_upload_chunks(
+                            &mut uploads,
+                            transfer_id,
+                            std::slice::from_ref(&data),
+                        )
+                        .await
+                        {
+                            let _ = ctrl_tx.send(ServerMsg::FileDone {
+                                transfer_id,
+                                error,
+                            });
                         }
-                        if let Some(error) = failure {
-                            if let Some(upload) = uploads.remove(&transfer_id) {
-                                drop(upload.file);
-                                let _ = tokio::fs::remove_file(&upload.path).await;
-                            }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::FileChunks {
+                        transfer_id,
+                        chunks,
+                    })) => {
+                        if let Some(error) =
+                            write_upload_chunks(&mut uploads, transfer_id, &chunks).await
+                        {
                             let _ = ctrl_tx.send(ServerMsg::FileDone {
                                 transfer_id,
                                 error,
@@ -1657,3 +1912,75 @@ pub async fn session(
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_frame(x: u32, y: u32) -> Frame {
+        Frame {
+            jpeg: vec![x as u8, y as u8],
+            regions: Vec::new(),
+            width: 16,
+            height: 16,
+            x,
+            y,
+            screen_width: 1920,
+            screen_height: 1080,
+            partial: true,
+            video: false,
+            keyframe: false,
+            pts_ms: 0,
+            video_generation: 1,
+        }
+    }
+
+    #[test]
+    fn coalesces_adjacent_dirty_frames() {
+        let mut batch = VecDeque::from([test_frame(1, 2), test_frame(3, 4)]);
+        let merged = take_coalesced_frame(&mut batch).expect("merged frame");
+        assert!(batch.is_empty());
+        assert!(merged.partial);
+        assert!(!merged.video);
+        assert_eq!(merged.screen_width, 1920);
+        assert_eq!(merged.regions.len(), 2);
+        assert_eq!((merged.regions[0].x, merged.regions[0].y), (1, 2));
+        assert_eq!((merged.regions[1].x, merged.regions[1].y), (3, 4));
+    }
+
+    #[test]
+    fn keeps_video_and_non_partial_frames_separate() {
+        let mut video = test_frame(5, 6);
+        video.video = true;
+        let mut full = test_frame(7, 8);
+        full.partial = false;
+        let mut batch = VecDeque::from([test_frame(1, 2), video, test_frame(3, 4), full]);
+        let first = take_coalesced_frame(&mut batch).expect("partial");
+        assert!(first.regions.is_empty());
+        let second = take_coalesced_frame(&mut batch).expect("video");
+        assert!(second.video);
+        let third = take_coalesced_frame(&mut batch).expect("partial");
+        assert!(third.regions.is_empty());
+        let fourth = take_coalesced_frame(&mut batch).expect("full");
+        assert!(!fourth.partial);
+        assert!(take_coalesced_frame(&mut batch).is_none());
+    }
+
+    #[test]
+    fn caps_coalesced_region_count() {
+        let mut many = test_frame(0, 0);
+        many.regions = (0..MAX_COALESCED_REGIONS)
+            .map(|index| FrameRegion {
+                jpeg: vec![index as u8],
+                x: index as u32,
+                y: 0,
+                width: 1,
+                height: 1,
+            })
+            .collect();
+        let mut batch = VecDeque::from([many, test_frame(1, 1)]);
+        let first = take_coalesced_frame(&mut batch).expect("first");
+        assert_eq!(first.regions.len(), MAX_COALESCED_REGIONS);
+        assert_eq!(batch.len(), 1, "extra frame stays separate");
+    }
+}
