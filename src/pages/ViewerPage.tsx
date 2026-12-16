@@ -33,6 +33,7 @@ import {
   samePath,
   type SavedPlace,
 } from "../lib/places";
+import { readRememberedDisplay, rememberDisplay } from "../lib/displayPrefs";
 import { Switch } from "../components/Switch";
 import {
   PRESETS,
@@ -247,6 +248,9 @@ export function ViewerPage({
   const videoDecoderRef = useRef<VideoDecoder | null>(null);
   const videoModeRef = useRef(false);
   const videoGenerationRef = useRef(0);
+  // Whether this session already restored the remembered display, so a host
+  // that reverts a failed switch does not make the viewer retry in a loop.
+  const displayRestoredRef = useRef(false);
   // Ask for hardware H.264 only when this webview exposes WebCodecs; the host
   // falls back to JPEG when it has no encoder.
   const videoRequestedRef = useRef(typeof VideoDecoder !== "undefined");
@@ -514,9 +518,10 @@ export function ViewerPage({
   const selectDisplay = useCallback(
     (index: number) => {
       setSelectedDisplay(index);
+      rememberDisplay(session.hostId, index);
       sendJson({ t: "select_display", index });
     },
-    [sendJson],
+    [sendJson, session.hostId],
   );
 
   const releaseRemoteInput = useCallback(() => {
@@ -910,6 +915,7 @@ export function ViewerPage({
 
   useEffect(() => {
     aliveRef.current = true;
+    displayRestoredRef.current = false;
     const ws = new WebSocket(session.wsUrl);
     ws.binaryType = "blob";
     wsRef.current = ws;
@@ -1105,14 +1111,37 @@ export function ViewerPage({
               setVideoCodec("");
             }
             break;
-          case "displays":
-            if (Array.isArray(message.displays)) {
-              setDisplays(message.displays);
+          case "displays": {
+            const offered = Array.isArray(message.displays)
+              ? message.displays
+              : null;
+            if (offered) {
+              setDisplays(offered);
             }
             if (typeof message.selected === "number") {
               setSelectedDisplay(message.selected);
             }
+            // On the first display list of a session, restore the display
+            // this viewer last picked for this host (for example "All
+            // displays") instead of staying on the host default. Only once:
+            // the host confirms with another list, and a failed switch that
+            // reverts must not be retried in a loop.
+            if (!displayRestoredRef.current) {
+              displayRestoredRef.current = true;
+              const remembered = readRememberedDisplay(session.hostId);
+              if (
+                remembered !== null &&
+                offered?.some((display) => display.index === remembered) &&
+                remembered !== message.selected
+              ) {
+                setSelectedDisplay(remembered);
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ t: "select_display", index: remembered }));
+                }
+              }
+            }
             break;
+          }
           case "video_gap":
             // The local bridge refused an encoded frame. Every following delta
             // refers to it, so hold the last good picture until the host sends
