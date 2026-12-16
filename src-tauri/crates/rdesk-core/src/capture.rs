@@ -1091,7 +1091,7 @@ mod stream_impl {
         video_encoder: Option<H264Encoder>,
         video_width: u32,
         video_height: u32,
-        video_image: Option<FirImage>,
+        video_image: Option<FirImage<'static>>,
         video_announced: bool,
         last_video_setting: bool,
         video_generation: u16,
@@ -1887,7 +1887,7 @@ mod stream_impl {
         let mut video_encoder: Option<H264Encoder> = None;
         let mut video_width = 0u32;
         let mut video_height = 0u32;
-        let mut video_image: Option<FirImage> = None;
+        let mut video_image: Option<FirImage<'static>> = None;
         let mut video_announced = false;
         let mut last_video_setting = settings.video();
         let mut send_drop = false;
