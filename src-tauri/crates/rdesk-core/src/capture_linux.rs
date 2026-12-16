@@ -14,11 +14,11 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use fast_image_resize::images::Image as FirImage;
+use fast_image_resize::images::{Image as FirImage, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use jpeg_encoder::{ColorType, Encoder};
 use serde::Deserialize;
@@ -32,17 +32,54 @@ use crate::video_linux::{EncodedFrame, H264Config, LinuxH264Encoder};
 pub fn enable_dpi_awareness() {}
 
 pub fn monitor_by_name(name: &str) -> Option<Monitor> {
-    list_monitors()
+    list_monitors_fresh()
         .ok()?
         .into_iter()
         .find(|monitor| monitor.name == name)
+}
+
+const MONITOR_CACHE_TTL: Duration = Duration::from_secs(10);
+type MonitorCache = Mutex<Option<(Instant, Vec<Monitor>)>>;
+static MONITOR_CACHE: OnceLock<MonitorCache> = OnceLock::new();
+
+fn monitor_cache() -> &'static MonitorCache {
+    MONITOR_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Enumerates displays at most once per cache window. Calling kscreen-doctor,
+/// wlr-randr, or xrandr spawns processes, so capture loops and status polls
+/// share one cached result instead of re-querying every couple of seconds.
+pub fn list_monitors() -> Result<Vec<Monitor>, String> {
+    let cache = monitor_cache();
+    let mut guard = cache
+        .lock()
+        .map_err(|_| "monitor cache lock poisoned".to_string())?;
+    if let Some((at, monitors)) = guard.as_ref() {
+        if at.elapsed() < MONITOR_CACHE_TTL {
+            return Ok(monitors.clone());
+        }
+    }
+    let monitors = enumerate_monitors()?;
+    *guard = Some((Instant::now(), monitors.clone()));
+    Ok(monitors)
+}
+
+/// Bypasses the cache for explicit user actions such as selecting a display.
+pub fn list_monitors_fresh() -> Result<Vec<Monitor>, String> {
+    let cache = monitor_cache();
+    let mut guard = cache
+        .lock()
+        .map_err(|_| "monitor cache lock poisoned".to_string())?;
+    let monitors = enumerate_monitors()?;
+    *guard = Some((Instant::now(), monitors.clone()));
+    Ok(monitors)
 }
 
 /// Enumerates displays. KDE's `kscreen-doctor` reports the physical mode size
 /// and layout; wlroots reports the same through `wlr-randr`; X11 sessions use
 /// `xrandr` or RandR via X11; a headless session gets one synthetic display so
 /// the viewer can still boot.
-pub fn list_monitors() -> Result<Vec<Monitor>, String> {
+fn enumerate_monitors() -> Result<Vec<Monitor>, String> {
     if let Ok(output) = Command::new("kscreen-doctor").arg("-j").output() {
         if output.status.success() {
             if let Ok(mut monitors) = parse_kscreen(&output.stdout) {
@@ -499,26 +536,38 @@ impl GrimGrabber {
         Ok(Self)
     }
 
-    fn grab(&mut self, monitor: &Monitor) -> Result<RawFrame, String> {
+    fn grab_output(&mut self, output: Option<&str>) -> Result<RawFrame, String> {
         let mut command = Command::new("grim");
         command.args(["-t", "ppm"]);
-        if monitor.name != "screen" && !monitor.name.is_empty() {
-            command.args(["-o", &monitor.name]);
+        if let Some(name) = output {
+            command.args(["-o", name]);
         }
         command.arg("-");
-        let output = command
-            .output()
-            .map_err(|err| format!("could not run grim: {err}"))?;
+        let result = command.output();
+        let label = output.unwrap_or("all outputs");
+        let output = result.map_err(|err| format!("could not run grim: {err}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
-                "grim capture failed for {}: {}",
-                monitor.name,
+                "grim capture failed for {label}: {}",
                 stderr.trim()
             ));
         }
-        let raw = decode_ppm(&output.stdout)?;
+        decode_ppm(&output.stdout)
+    }
+
+    fn grab(&mut self, monitor: &Monitor) -> Result<RawFrame, String> {
+        let name = if monitor.name != "screen" && !monitor.name.is_empty() {
+            Some(monitor.name.as_str())
+        } else {
+            None
+        };
+        let raw = self.grab_output(name)?;
         Ok(crop_to_monitor(raw, monitor))
+    }
+
+    fn grab_desktop(&mut self) -> Result<RawFrame, String> {
+        self.grab_output(None)
     }
 }
 
@@ -734,6 +783,42 @@ impl ScreenGrabber {
             Self::Gnome(grabber) => grabber.grab(monitor),
             Self::Grim(grabber) => grabber.grab(monitor),
             Self::X11(grabber) => grabber.grab(monitor),
+        }
+    }
+
+    /// Grabs every display in one call when the backend supports it, so the
+    /// all-displays view does not take one full screenshot per monitor.
+    fn grab_desktop(&mut self) -> Result<Option<RawFrame>, String> {
+        match self {
+            // KWin's ScreenShot2 API exposes per-screen calls here.
+            Self::KWin(_) => Ok(None),
+            Self::Gnome(grabber) => {
+                let monitor = Monitor {
+                    index: 0,
+                    name: "screen".to_string(),
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                    primary: true,
+                    scale: 1.0,
+                };
+                grabber.grab(&monitor).map(Some)
+            }
+            Self::Grim(grabber) => grabber.grab_desktop().map(Some),
+            Self::X11(grabber) => {
+                let monitor = Monitor {
+                    index: 0,
+                    name: "screen".to_string(),
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                    primary: true,
+                    scale: 1.0,
+                };
+                grabber.grab(&monitor).map(Some)
+            }
         }
     }
 }
@@ -984,6 +1069,7 @@ fn capture_loop(
         }
     };
     let mut video = LinuxVideoState::new(video_tx);
+    let mut jpeg = LinuxJpegState::new();
     let mut failures = 0u32;
     while !stop.load(Ordering::Relaxed) {
         let started = Instant::now();
@@ -1009,7 +1095,7 @@ fn capture_loop(
 
         let encoded = Instant::now();
         let settings_now = settings.get();
-        match encode_frame(raw, settings_now, &tx, &settings, &mut video) {
+        match encode_frame(raw, settings_now, &tx, &settings, &mut video, &mut jpeg) {
             Ok(()) => {
                 settings.set_timings(capture_ms, encoded.elapsed().as_secs_f32() * 1000.0);
             }
@@ -1045,12 +1131,18 @@ fn capture_loop_all(
         }
     };
     let mut video = LinuxVideoState::new(video_tx);
+    let mut jpeg = LinuxJpegState::new();
     let mut monitors = list_monitors().unwrap_or_default();
-    let mut refreshed_at = Instant::now() - Duration::from_secs(3);
+    let mut refreshed_at = Instant::now() - Duration::from_secs(11);
     let mut failures = 0u32;
+    let mut canvas: Vec<u8> = Vec::new();
+    let direct_desktop = matches!(
+        kind,
+        BackendKind::Gnome | BackendKind::Grim | BackendKind::X11
+    );
     while !stop.load(Ordering::Relaxed) {
         let started = Instant::now();
-        if refreshed_at.elapsed() >= Duration::from_secs(2) {
+        if refreshed_at.elapsed() >= Duration::from_secs(10) {
             refreshed_at = Instant::now();
             if let Ok(latest) = list_monitors() {
                 if !latest.is_empty() {
@@ -1060,32 +1152,79 @@ fn capture_loop_all(
         }
         let width = bounds.width.max(1);
         let height = bounds.height.max(1);
-        let mut canvas = vec![0u8; width as usize * height as usize * 4];
-        let mut failed: Option<String> = None;
-        for monitor in &monitors {
-            match grabber.grab(monitor) {
-                Ok(raw) => {
-                    if let Err(err) = blit_raw(&mut canvas, width, height, bounds, monitor, &raw)
+        let grabbable = if direct_desktop {
+            match grabber.grab_desktop() {
+                Ok(Some(raw)) => {
+                    if raw.width == width
+                        && raw.height == height
+                        && bounds.x == 0
+                        && bounds.y == 0
                     {
+                        Ok(raw)
+                    } else {
+                        // The backend returned the desktop from coordinate
+                        // origin; place it into the virtual bounding box.
+                        let origin = Monitor {
+                            index: 0,
+                            name: "screen".to_string(),
+                            x: 0,
+                            y: 0,
+                            width: raw.width,
+                            height: raw.height,
+                            primary: true,
+                            scale: 1.0,
+                        };
+                        canvas.clear();
+                        canvas.resize(width as usize * height as usize * 4, 0);
+                        match blit_raw(&mut canvas, width, height, bounds, &origin, &raw) {
+                            Ok(()) => Ok(RawFrame {
+                                bytes: std::mem::take(&mut canvas),
+                                width,
+                                height,
+                                stride: width * 4,
+                                format: 6,
+                            }),
+                            Err(err) => Err(err),
+                        }
+                    }
+                }
+                Ok(None) => Err("desktop capture is unavailable".to_string()),
+                Err(err) => Err(err),
+            }
+        } else {
+            canvas.clear();
+            canvas.resize(width as usize * height as usize * 4, 0);
+            let mut failed: Option<String> = None;
+            for monitor in &monitors {
+                match grabber.grab(monitor) {
+                    Ok(raw) => {
+                        if let Err(err) =
+                            blit_raw(&mut canvas, width, height, bounds, monitor, &raw)
+                        {
+                            failed = Some(err);
+                            break;
+                        }
+                    }
+                    Err(err) => {
                         failed = Some(err);
                         break;
                     }
                 }
-                Err(err) => {
-                    failed = Some(err);
-                    break;
-                }
             }
-        }
-        let raw = match failed {
-            None => RawFrame {
-                bytes: canvas,
-                width,
-                height,
-                stride: width * 4,
-                format: 6,
-            },
-            Some(err) => {
+            match failed {
+                None => Ok(RawFrame {
+                    bytes: std::mem::take(&mut canvas),
+                    width,
+                    height,
+                    stride: width * 4,
+                    format: 6,
+                }),
+                Some(err) => Err(err),
+            }
+        };
+        let raw = match grabbable {
+            Ok(raw) => raw,
+            Err(err) => {
                 failures += 1;
                 if failures >= 3 {
                     set_error(&error, err);
@@ -1101,7 +1240,7 @@ fn capture_loop_all(
         let capture_ms = started.elapsed().as_secs_f32() * 1000.0;
         let encoded = Instant::now();
         let settings_now = settings.get();
-        match encode_frame(raw, settings_now, &tx, &settings, &mut video) {
+        match encode_frame(raw, settings_now, &tx, &settings, &mut video, &mut jpeg) {
             Ok(()) => {
                 settings.set_timings(capture_ms, encoded.elapsed().as_secs_f32() * 1000.0);
             }
@@ -1210,7 +1349,6 @@ struct LinuxVideoState {
     generation: u16,
     discard_until_keyframe: bool,
     restart_after_drop: bool,
-    resize_buffer: Vec<u8>,
 }
 
 impl LinuxVideoState {
@@ -1227,7 +1365,6 @@ impl LinuxVideoState {
             generation: 0,
             discard_until_keyframe: false,
             restart_after_drop: false,
-            resize_buffer: Vec::new(),
         }
     }
 
@@ -1265,7 +1402,7 @@ impl LinuxVideoState {
 
     fn encode(
         &mut self,
-        bgra: &mut [u8],
+        bgra: &mut Vec<u8>,
         width: u32,
         height: u32,
         settings: &Arc<LiveSettings>,
@@ -1369,47 +1506,58 @@ impl LinuxVideoState {
             }
         }
 
-        let result = if self.target_width == width && self.target_height == height {
+        let target_width = self.target_width;
+        let target_height = self.target_height;
+        let result = if target_width == width && target_height == height {
+            // Move the freshly converted capture buffer straight to the
+            // encoder thread instead of copying it into another queue buffer.
+            let input = std::mem::take(bgra);
             self.encoder
                 .as_mut()
-                .map(|encoder| encoder.encode(bgra, false))
+                .map(|encoder| encoder.encode(input, false, false))
         } else {
-            let prepared = FirImage::from_slice_u8(width, height, bgra, PixelType::U8x4)
-                .map_err(|err| format!("Could not prepare the Linux video frame: {err}"))
-                .and_then(|source| {
-                    self.resize_buffer.resize(
-                        self.target_width as usize * self.target_height as usize * 4,
-                        0,
-                    );
-                    let mut destination = FirImage::from_slice_u8(
-                        self.target_width,
-                        self.target_height,
-                        &mut self.resize_buffer,
-                        PixelType::U8x4,
-                    )
-                    .map_err(|err| format!("Could not size the Linux video frame: {err}"))?;
+            match self.encoder.as_mut() {
+                Some(encoder) => {
                     let options = ResizeOptions {
                         algorithm: ResizeAlg::Convolution(FilterType::Bilinear),
                         mul_div_alpha: false,
                         ..ResizeOptions::default()
                     };
-                    Resizer::new()
-                        .resize(&source, &mut destination, Some(&options))
-                        .map_err(|err| format!("Could not resize the Linux video frame: {err}"))
-                });
-            match prepared {
-                Ok(()) => self
-                    .encoder
-                    .as_mut()
-                    .map(|encoder| encoder.encode(&self.resize_buffer, false)),
-                Err(err) => Some(Err(err)),
+                    let mut destination_buffer =
+                        encoder.input_buffer(target_width as usize * target_height as usize * 4);
+                    let resized = ImageRef::new(width, height, bgra, PixelType::U8x4)
+                        .map_err(|err| format!("Could not prepare the Linux video frame: {err}"))
+                        .and_then(|source| {
+                            let mut destination = FirImage::from_slice_u8(
+                                target_width,
+                                target_height,
+                                &mut destination_buffer,
+                                PixelType::U8x4,
+                            )
+                            .map_err(|err| {
+                                format!("Could not size the Linux video frame: {err}")
+                            })?;
+                            Resizer::new()
+                                .resize(&source, &mut destination, Some(&options))
+                                .map_err(|err| {
+                                    format!("Could not resize the Linux video frame: {err}")
+                                })
+                        });
+                    match resized {
+                        Ok(()) => Some(encoder.encode(destination_buffer, true, false)),
+                        Err(err) => Some(Err(err)),
+                    }
+                }
+                None => None,
             }
         };
         let frames = match result {
             Some(Ok(frames)) => frames,
             Some(Err(err)) => {
                 self.disable(settings, &format!("Linux video encoder stopped: {err}"));
-                return Ok(false);
+                // Drop this frame rather than fall back with a consumed buffer;
+                // the next frame will switch cleanly to JPEG.
+                return Ok(true);
             }
             None => return Ok(false),
         };
@@ -1546,39 +1694,120 @@ fn raw_to_bgra(raw: RawFrame) -> Result<(Vec<u8>, u32, u32), String> {
     Ok((bgra, width, height))
 }
 
-fn encode_frame(
-    raw: RawFrame,
-    settings: CaptureSettings,
-    tx: &SyncSender<Frame>,
-    live: &Arc<LiveSettings>,
-    video: &mut LinuxVideoState,
-) -> Result<(), String> {
-    let (mut bgra, width, height) = raw_to_bgra(raw)?;
+struct LinuxJpegState {
+    last: Vec<u8>,
+    full: Option<(u32, u32, u32)>,
+    frames_since_full: u32,
+    last_full_at: Instant,
+    crop_scratch: Vec<u8>,
+    resize_image: Option<FirImage<'static>>,
+}
 
-    if video.encode(&mut bgra, width, height, live, settings, tx)? {
-        return Ok(());
+impl LinuxJpegState {
+    fn new() -> Self {
+        Self {
+            last: Vec::new(),
+            full: None,
+            frames_since_full: 0,
+            last_full_at: Instant::now() - Duration::from_secs(10),
+            crop_scratch: Vec::new(),
+            resize_image: None,
+        }
     }
 
-    let target_width = width.min(settings.max_width as u32).max(1);
-    let target_height =
-        ((height as u64 * target_width as u64) / width as u64).max(1) as u32;
+    fn invalidate(&mut self) {
+        self.last.clear();
+        self.full = None;
+        self.frames_since_full = 0;
+    }
+}
 
+fn resize_image<'a>(
+    slot: &'a mut Option<FirImage<'static>>,
+    width: u32,
+    height: u32,
+) -> &'a mut FirImage<'static> {
+    let replace = match slot.as_ref() {
+        Some(image) => image.width() != width || image.height() != height,
+        None => true,
+    };
+    if replace {
+        *slot = Some(FirImage::new(width, height, PixelType::U8x4));
+    }
+    slot.as_mut().expect("resize image was just created")
+}
+
+/// Bounding box of pixels that differ from the previous Linux JPEG frame.
+/// Unchanged frames are skipped so an idle host does not re-encode and resend
+/// the whole screen.
+fn changed_bbox(
+    previous: &[u8],
+    current: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<(u32, u32, u32, u32)> {
+    if width == 0 || height == 0 || previous.len() != current.len() {
+        return None;
+    }
+    let stride = width as usize * 4;
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    for y in 0..height as usize {
+        let start = y * stride;
+        let before = &previous[start..start + stride];
+        let after = &current[start..start + stride];
+        if before == after {
+            continue;
+        }
+        let mut first = 0usize;
+        while first < stride && before[first] == after[first] {
+            first += 1;
+        }
+        let mut last = stride;
+        while last > first && before[last - 1] == after[last - 1] {
+            last -= 1;
+        }
+        let left = (first / 4) as u32;
+        let right = last.div_ceil(4) as u32;
+        min_x = min_x.min(left);
+        max_x = max_x.max(right);
+        min_y = min_y.min(y as u32);
+        max_y = max_y.max(y as u32 + 1);
+    }
+    if max_x <= min_x || max_y <= min_y {
+        None
+    } else {
+        Some((min_x, min_y, max_x - min_x, max_y - min_y))
+    }
+}
+
+fn encode_full_jpeg(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    target_width: u32,
+    target_height: u32,
+    settings: CaptureSettings,
+    resize_slot: &mut Option<FirImage<'static>>,
+) -> Result<Vec<u8>, String> {
     let mut jpeg = Vec::new();
     if target_width == width && target_height == height {
         Encoder::new(&mut jpeg, settings.quality)
-            .encode(&bgra, width as u16, height as u16, ColorType::Bgra)
+            .encode(pixels, width as u16, height as u16, ColorType::Bgra)
             .map_err(|err| format!("JPEG encode failed: {err}"))?;
     } else {
-        let source = FirImage::from_slice_u8(width, height, &mut bgra, PixelType::U8x4)
+        let source = ImageRef::new(width, height, pixels, PixelType::U8x4)
             .map_err(|err| format!("could not prepare the frame for resizing: {err}"))?;
-        let mut destination = FirImage::new(target_width, target_height, PixelType::U8x4);
+        let destination = resize_image(resize_slot, target_width, target_height);
         let options = ResizeOptions {
             algorithm: ResizeAlg::Convolution(FilterType::Bilinear),
             mul_div_alpha: false,
             ..ResizeOptions::default()
         };
         Resizer::new()
-            .resize(&source, &mut destination, Some(&options))
+            .resize(&source, destination, Some(&options))
             .map_err(|err| format!("could not resize the frame: {err}"))?;
         Encoder::new(&mut jpeg, settings.quality)
             .encode(
@@ -1589,9 +1818,164 @@ fn encode_frame(
             )
             .map_err(|err| format!("JPEG encode failed: {err}"))?;
     }
+    Ok(jpeg)
+}
 
-    let _ = tx.try_send(Frame {
+fn encode_region(
+    data: &[u8],
+    screen_width: u32,
+    screen_height: u32,
+    rect: (u32, u32, u32, u32),
+    settings: CaptureSettings,
+    scratch: &mut Vec<u8>,
+    resize_slot: &mut Option<FirImage<'static>>,
+) -> Result<Option<crate::protocol::FrameRegion>, String> {
+    let (x, y, w, h) = rect;
+    let x2 = (x + w).min(screen_width);
+    let y2 = (y + h).min(screen_height);
+    if screen_width == 0 || screen_height == 0 || x >= x2 || y >= y2 {
+        return Ok(None);
+    }
+
+    let target_screen_width = screen_width.min(settings.max_width as u32).max(1);
+    let target_screen_height =
+        ((screen_height as u64 * target_screen_width as u64) / screen_width as u64).max(1) as u32;
+    let scale_x = target_screen_width as f64 / screen_width as f64;
+    let scale_y = target_screen_height as f64 / screen_height as f64;
+    let dx = (x as f64 * scale_x).round() as u32;
+    let dx2 = (x2 as f64 * scale_x).round() as u32;
+    let dy = (y as f64 * scale_y).round() as u32;
+    let dy2 = (y2 as f64 * scale_y).round() as u32;
+    let target_width = (dx2 - dx).max(1);
+    let target_height = (dy2 - dy).max(1);
+
+    let crop_width = x2 - x;
+    let crop_height = y2 - y;
+    let row_bytes = crop_width as usize * 4;
+    let stride = screen_width as usize * 4;
+    scratch.clear();
+    scratch.resize(row_bytes * crop_height as usize, 0);
+    for row in 0..crop_height as usize {
+        let start = (y as usize + row) * stride + x as usize * 4;
+        let target = row * row_bytes;
+        scratch[target..target + row_bytes].copy_from_slice(&data[start..start + row_bytes]);
+    }
+
+    let mut jpeg = Vec::new();
+    if target_width == crop_width && target_height == crop_height {
+        Encoder::new(&mut jpeg, settings.quality)
+            .encode(
+                &scratch[..],
+                crop_width as u16,
+                crop_height as u16,
+                ColorType::Bgra,
+            )
+            .map_err(|err| format!("JPEG encode failed: {err}"))?;
+    } else {
+        let source = ImageRef::new(crop_width, crop_height, &scratch[..], PixelType::U8x4)
+            .map_err(|err| format!("Could not prepare the dirty region: {err}"))?;
+        let destination = resize_image(resize_slot, target_width, target_height);
+        let options = ResizeOptions {
+            algorithm: ResizeAlg::Convolution(FilterType::Bilinear),
+            mul_div_alpha: false,
+            ..ResizeOptions::default()
+        };
+        Resizer::new()
+            .resize(&source, destination, Some(&options))
+            .map_err(|err| format!("Could not resize the dirty region: {err}"))?;
+        Encoder::new(&mut jpeg, settings.quality)
+            .encode(
+                destination.buffer(),
+                target_width as u16,
+                target_height as u16,
+                ColorType::Bgra,
+            )
+            .map_err(|err| format!("JPEG encode failed: {err}"))?;
+    }
+
+    Ok(Some(crate::protocol::FrameRegion {
         jpeg,
+        width: target_width,
+        height: target_height,
+        x,
+        y,
+    }))
+}
+
+fn encode_frame(
+    raw: RawFrame,
+    settings: CaptureSettings,
+    tx: &SyncSender<Frame>,
+    live: &Arc<LiveSettings>,
+    video: &mut LinuxVideoState,
+    jpeg: &mut LinuxJpegState,
+) -> Result<(), String> {
+    let (mut bgra, width, height) = raw_to_bgra(raw)?;
+
+    if video.encode(&mut bgra, width, height, live, settings, tx)? {
+        // Video owns the screen; any later JPEG fallback must start with a full
+        // frame instead of diffing against a stale pre-video image.
+        jpeg.invalidate();
+        return Ok(());
+    }
+
+    let target_width = width.min(settings.max_width as u32).max(1);
+    let target_height =
+        ((height as u64 * target_width as u64) / width as u64).max(1) as u32;
+    let full_needed = !live.partial()
+        || jpeg.last.len() != bgra.len()
+        || jpeg.full != Some((width, height, target_width))
+        || jpeg.frames_since_full >= 150
+        || jpeg.last_full_at.elapsed() >= Duration::from_secs(5);
+    if !full_needed {
+        let Some((x, y, w, h)) = changed_bbox(&jpeg.last, &bgra, width, height) else {
+            return Ok(());
+        };
+        let screen_area = width as u64 * height as u64;
+        if (w as u64 * h as u64) * 100 <= screen_area * 60 {
+            if let Some(region) = encode_region(
+                &bgra,
+                width,
+                height,
+                (x, y, w, h),
+                settings,
+                &mut jpeg.crop_scratch,
+                &mut jpeg.resize_image,
+            )? {
+                let _ = tx.try_send(Frame {
+                    jpeg: region.jpeg,
+                    regions: Vec::new(),
+                    width: region.width,
+                    height: region.height,
+                    x: region.x,
+                    y: region.y,
+                    screen_width: width,
+                    screen_height: height,
+                    partial: true,
+                    video: false,
+                    keyframe: false,
+                    pts_ms: crate::util::now_ms(),
+                    video_generation: 0,
+                });
+                jpeg.last.clear();
+                jpeg.last.extend_from_slice(&bgra);
+                jpeg.frames_since_full += 1;
+                return Ok(());
+            }
+        }
+    }
+
+    let jpeg_bytes = encode_full_jpeg(
+        &bgra,
+        width,
+        height,
+        target_width,
+        target_height,
+        settings,
+        &mut jpeg.resize_image,
+    )?;
+    let _ = tx.try_send(Frame {
+        jpeg: jpeg_bytes,
         regions: Vec::new(),
         width: target_width,
         height: target_height,
@@ -1605,12 +1989,29 @@ fn encode_frame(
         pts_ms: crate::util::now_ms(),
         video_generation: 0,
     });
+    jpeg.last.clear();
+    jpeg.last.extend_from_slice(&bgra);
+    jpeg.full = Some((width, height, target_width));
+    jpeg.frames_since_full = 0;
+    jpeg.last_full_at = Instant::now();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_bbox_tracks_only_the_edited_pixels() {
+        let mut before = vec![0u8; 4 * 3 * 4];
+        let mut after = before.clone();
+        let pixel = (2 * 4 + 1) * 4;
+        after[pixel + 1] = 200;
+        assert_eq!(changed_bbox(&before, &after, 4, 3), Some((1, 2, 1, 1)));
+        assert_eq!(changed_bbox(&before, &before, 4, 3), None);
+        before[0] = 1;
+        assert_eq!(changed_bbox(&before, &after, 4, 3), Some((0, 0, 2, 3)));
+    }
 
     #[test]
     fn parses_xrandr_geometry() {

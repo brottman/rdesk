@@ -741,7 +741,7 @@ pub async fn session(
     } else {
         format!("{viewer_name} · {peer}")
     };
-    let mut session_monitors = match capture::list_monitors() {
+    let mut session_monitors = match capture::list_monitors_fresh() {
         Ok(monitors) if !monitors.is_empty() => monitors,
         _ => vec![cfg.monitor.clone()],
     };
@@ -948,7 +948,7 @@ pub async fn session(
     // would otherwise freeze the image until someone reconnected by hand).
     let mut last_client_seen = TokioInstant::now();
     let mut seen_client_ping = false;
-    let mut next_display_refresh = TokioInstant::now() + Duration::from_secs(5);
+    let mut next_display_refresh = TokioInstant::now() + Duration::from_secs(10);
 
     let result: Result<(), String> = loop {
         tokio::select! {
@@ -965,7 +965,7 @@ pub async fn session(
                     break Err(message);
                 }
                 if TokioInstant::now() >= next_display_refresh {
-                    next_display_refresh = TokioInstant::now() + Duration::from_secs(5);
+                    next_display_refresh = TokioInstant::now() + Duration::from_secs(10);
                     if let Ok(fresh) = capture::list_monitors() {
                         match sync_displays(
                             fresh,
@@ -1443,7 +1443,7 @@ pub async fn session(
                         // Refresh first so a monitor added, removed, or
                         // rearranged since the last periodic scan is reflected
                         // before resolving the requested index.
-                        if let Ok(fresh) = capture::list_monitors() {
+                        if let Ok(fresh) = capture::list_monitors_fresh() {
                             match sync_displays(
                                 fresh,
                                 &mut session_monitors,

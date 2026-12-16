@@ -2,15 +2,15 @@
 //!
 //! FFmpeg is used as an encoder pipe because it already integrates the common
 //! Linux hardware H.264 backends (NVENC, VAAPI, Quick Sync, V4L2 M2M). The
-//! capture thread writes packed BGRA frames to stdin and a reader thread turns
-//! Annex B output into access units for the WebCodecs viewer.
+//! capture thread hands packed BGRA frames to a dedicated stdin writer through
+//! a small bounded queue, and reader threads turn Annex B output into access
+//! units for the WebCodecs viewer without blocking screen capture.
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
-use std::sync::OnceLock;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 /// Encoder tuning. Dimensions must be even.
 #[derive(Debug, Clone, Copy)]
@@ -152,10 +152,17 @@ pub fn hardware_encoder_label() -> Option<&'static str> {
     select_encoder().ok().map(EncoderKind::label)
 }
 
-fn spawn_encoder(
-    kind: EncoderKind,
-    config: H264Config,
-) -> Result<(Child, ChildStdin, Receiver<Vec<u8>>, JoinHandle<()>), String> {
+struct EncoderProcess {
+    child: Child,
+    input_tx: SyncSender<(Vec<u8>, bool)>,
+    writer: JoinHandle<()>,
+    writer_error: Arc<Mutex<Option<String>>>,
+    chunks_rx: Receiver<Vec<u8>>,
+    reader: JoinHandle<()>,
+    recycle_rx: Receiver<Vec<u8>>,
+}
+
+fn spawn_encoder(kind: EncoderKind, config: H264Config) -> Result<EncoderProcess, String> {
     let gop = (config.fps * 2).max(30).to_string();
     let bitrate = config.bitrate.to_string();
     let video_size = format!("{}x{}", config.width, config.height);
@@ -272,7 +279,51 @@ fn spawn_encoder(
         .stdout
         .take()
         .ok_or_else(|| "ffmpeg encoder has no output pipe".to_string())?;
-    let (tx, rx): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) = sync_channel(16);
+
+    // Keep ffmpeg fed on its own thread through a small bounded queue. A slow
+    // hardware encoder must never block screen capture; when the queue fills,
+    // the capture side drops that raw frame instead.
+    let expected = config.width as usize * config.height as usize * 4;
+    let (input_tx, input_rx) = sync_channel::<(Vec<u8>, bool)>(2);
+    let (recycle_tx, recycle_rx) = sync_channel::<Vec<u8>>(2);
+    let writer_error = Arc::new(Mutex::new(None));
+    let writer_error_for_thread = writer_error.clone();
+    let kind_name = kind.name();
+    let writer = std::thread::Builder::new()
+        .name("rdesk-h264-stdin".to_string())
+        .spawn(move || {
+            let mut stdin: ChildStdin = stdin;
+            while let Ok((pixels, recyclable)) = input_rx.recv() {
+                if pixels.len() < expected {
+                    if let Ok(mut slot) = writer_error_for_thread.lock() {
+                        *slot = Some(format!(
+                            "ffmpeg {kind_name} encoder input is {} bytes, expected {expected}",
+                            pixels.len()
+                        ));
+                    }
+                    break;
+                }
+                let written = stdin
+                    .write_all(&pixels[..expected])
+                    .and_then(|_| stdin.flush());
+                if let Err(err) = written {
+                    if let Ok(mut slot) = writer_error_for_thread.lock() {
+                        *slot = Some(format!(
+                            "ffmpeg {kind_name} encoder input failed: {err}"
+                        ));
+                    }
+                    break;
+                }
+                // Only resized-frame buffers came from the pool; return those
+                // for reuse and let capture-owned buffers drop normally.
+                if recyclable {
+                    let _ = recycle_tx.try_send(pixels);
+                }
+            }
+        })
+        .map_err(|err| format!("could not start the ffmpeg input writer: {err}"))?;
+
+    let (chunks_tx, chunks_rx) = sync_channel::<Vec<u8>>(16);
     let reader = std::thread::Builder::new()
         .name("rdesk-h264-stdout".to_string())
         .spawn(move || {
@@ -281,7 +332,7 @@ fn spawn_encoder(
                 match stdout.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(read) => {
-                        if tx.send(buffer[..read].to_vec()).is_err() {
+                        if chunks_tx.send(buffer[..read].to_vec()).is_err() {
                             break;
                         }
                     }
@@ -289,7 +340,16 @@ fn spawn_encoder(
             }
         })
         .map_err(|err| format!("could not start the ffmpeg output reader: {err}"))?;
-    Ok((child, stdin, rx, reader))
+
+    Ok(EncoderProcess {
+        child,
+        input_tx,
+        writer,
+        writer_error,
+        chunks_rx,
+        reader,
+        recycle_rx,
+    })
 }
 
 /// One Annex B stream splitter that emits frames as soon as the next access
@@ -460,27 +520,25 @@ fn find_start_code(bytes: &[u8], from: usize) -> Option<usize> {
 pub struct LinuxH264Encoder {
     kind: EncoderKind,
     config: H264Config,
-    child: Child,
-    stdin: ChildStdin,
-    rx: Receiver<Vec<u8>>,
-    reader: Option<JoinHandle<()>>,
+    process: Option<EncoderProcess>,
     parser: AnnexBParser,
     frames: Vec<EncodedFrame>,
+    submitted: u64,
+    refused: u64,
 }
 
 impl LinuxH264Encoder {
     pub fn new(config: H264Config) -> Result<Self, String> {
         let kind = select_encoder()?;
-        let (child, stdin, rx, reader) = spawn_encoder(kind, config)?;
+        let process = spawn_encoder(kind, config)?;
         Ok(Self {
             kind,
             config,
-            child,
-            stdin,
-            rx,
-            reader: Some(reader),
+            process: Some(process),
             parser: AnnexBParser::new(config.fps, 0),
             frames: Vec::new(),
+            submitted: 0,
+            refused: 0,
         })
     }
 
@@ -493,37 +551,61 @@ impl LinuxH264Encoder {
     }
 
     pub fn input_stats(&self) -> (u64, u64) {
-        (0, 0)
+        (self.submitted, self.refused)
+    }
+
+    /// A reusable input buffer for a resized frame, so the caller does not
+    /// allocate a full frame on every encode.
+    pub fn input_buffer(&mut self, len: usize) -> Vec<u8> {
+        if let Some(process) = self.process.as_mut() {
+            if let Ok(mut buffer) = process.recycle_rx.try_recv() {
+                buffer.resize(len, 0);
+                return buffer;
+            }
+        }
+        vec![0u8; len]
     }
 
     /// Restarts the encoder pipe so the next output begins with a new IDR.
     pub fn restart(&mut self) -> Result<(), String> {
         let next_pts = self.parser.next_pts_ms;
         self.stop_child();
-        let (child, stdin, rx, reader) = spawn_encoder(self.kind, self.config)?;
-        self.child = child;
-        self.stdin = stdin;
-        self.rx = rx;
-        self.reader = Some(reader);
+        self.process = Some(spawn_encoder(self.kind, self.config)?);
         self.parser = AnnexBParser::new(self.config.fps, next_pts);
         self.frames.clear();
         Ok(())
     }
 
     fn stop_child(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        let Some(process) = self.process.take() else {
+            return;
+        };
+        let EncoderProcess {
+            mut child,
+            input_tx,
+            writer,
+            writer_error: _,
+            chunks_rx,
+            reader,
+            recycle_rx: _,
+        } = process;
+        let _ = child.kill();
+        let _ = child.wait();
+        // Close the input queue so the writer exits, and drop the output
+        // channel so a reader blocked on a full queue can finish.
+        drop(input_tx);
+        drop(chunks_rx);
+        let _ = writer.join();
+        let _ = reader.join();
     }
 
-    /// Writes one packed BGRA frame and returns any access units completed by
-    /// this write. H.264 access units are emitted when the next one starts, so
-    /// output trails input by at most one frame.
+    /// Hands one packed BGRA frame to the encoder thread and returns access
+    /// units that are already available. Output trails input by at most one
+    /// frame, and the capture thread never waits for the encoder.
     pub fn encode(
         &mut self,
-        pixels: &[u8],
+        mut pixels: Vec<u8>,
+        recyclable: bool,
         force_keyframe: bool,
     ) -> Result<Vec<EncodedFrame>, String> {
         if force_keyframe {
@@ -536,27 +618,43 @@ impl LinuxH264Encoder {
                 pixels.len()
             ));
         }
-        self.stdin
-            .write_all(&pixels[..expected])
-            .map_err(|err| format!("ffmpeg encoder input failed: {err}"))?;
-        self.stdin
-            .flush()
-            .map_err(|err| format!("ffmpeg encoder flush failed: {err}"))?;
-
-        self.drain_output(Duration::from_millis(12))?;
-        if let Ok(Some(status)) = self.child.try_wait() {
+        pixels.truncate(expected);
+        let Some(process) = self.process.as_mut() else {
+            return Err("ffmpeg encoder is not running".to_string());
+        };
+        if let Ok(slot) = process.writer_error.lock() {
+            if let Some(err) = slot.as_ref() {
+                return Err(err.clone());
+            }
+        }
+        match process.input_tx.try_send((pixels, recyclable)) {
+            Ok(()) => self.submitted = self.submitted.saturating_add(1),
+            Err(TrySendError::Full(_)) => {
+                // The encoder is behind; dropping this raw frame keeps capture
+                // and input latency low without breaking the reference chain.
+                self.refused = self.refused.saturating_add(1);
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                return Err(format!("ffmpeg {} encoder input closed", self.kind.name()));
+            }
+        }
+        if let Ok(Some(status)) = process.child.try_wait() {
             return Err(format!(
                 "ffmpeg {} exited early ({status})",
                 self.kind.name()
             ));
         }
+        self.drain_output()?;
         Ok(std::mem::take(&mut self.frames))
     }
 
-    fn drain_output(&mut self, wait: Duration) -> Result<(), String> {
+    fn drain_output(&mut self) -> Result<(), String> {
+        let Some(process) = self.process.as_mut() else {
+            return Err("ffmpeg encoder is not running".to_string());
+        };
         let mut disconnected = false;
         loop {
-            match self.rx.try_recv() {
+            match process.chunks_rx.try_recv() {
                 Ok(chunk) => self.parser.feed(&chunk, &mut self.frames),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -565,16 +663,9 @@ impl LinuxH264Encoder {
                 }
             }
         }
-        if self.frames.is_empty() && !disconnected {
-            match self.rx.recv_timeout(wait) {
-                Ok(chunk) => {
-                    self.parser.feed(&chunk, &mut self.frames);
-                    while let Ok(chunk) = self.rx.try_recv() {
-                        self.parser.feed(&chunk, &mut self.frames);
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => disconnected = true,
+        if let Ok(slot) = process.writer_error.lock() {
+            if let Some(err) = slot.as_ref() {
+                return Err(err.clone());
             }
         }
         if disconnected && self.frames.is_empty() {

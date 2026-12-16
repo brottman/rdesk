@@ -208,7 +208,7 @@ pub async fn list_relay_devices(
 pub fn list_monitors() -> Result<Vec<capture::Monitor>, String> {
     // Host UI selects a default physical display. Viewers choose any display,
     // including all displays, from the viewer Controls menu.
-    capture::list_monitors()
+    capture::list_monitors_fresh()
 }
 
 #[tauri::command]

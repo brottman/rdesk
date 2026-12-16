@@ -477,7 +477,14 @@ export function ViewerPage({
   const clipboardBusyRef = useRef(false);
   const endedRef = useRef(false);
   const frameReadyRef = useRef(false);
-  const pendingFramesRef = useRef<Blob[]>([]);
+  const pendingFramesRef = useRef<ArrayBuffer[]>([]);
+  /** Reused RGBA pixels and ImageData for the decoded H.264 frame. */
+  const videoPixelsRef = useRef<{
+    width: number;
+    height: number;
+    pixels: Uint8ClampedArray;
+    imageData: ImageData;
+  } | null>(null);
   const partialModeRef = useRef(false);
   const decodingRef = useRef(false);
   const videoDecoderRef = useRef<VideoDecoder | null>(null);
@@ -1185,6 +1192,7 @@ export function ViewerPage({
     const decoder = videoDecoderRef.current;
     videoDecoderRef.current = null;
     videoModeRef.current = false;
+    videoPixelsRef.current = null;
     awaitingKeyframeRef.current = true;
     if (decoder && decoder.state !== "closed") {
       try {
@@ -1230,8 +1238,22 @@ export function ViewerPage({
                   frame.close();
                   return;
                 }
-                const pixels = new Uint8ClampedArray(width * height * 4);
-                await frame.copyTo(pixels, { format: "RGBA" });
+                let cached = videoPixelsRef.current;
+                if (
+                  !cached ||
+                  cached.width !== width ||
+                  cached.height !== height
+                ) {
+                  const pixels = new Uint8ClampedArray(width * height * 4);
+                  cached = {
+                    width,
+                    height,
+                    pixels,
+                    imageData: new ImageData(pixels, width, height),
+                  };
+                  videoPixelsRef.current = cached;
+                }
+                await frame.copyTo(cached.pixels, { format: "RGBA" });
                 frame.close();
                 const canvas = canvasRef.current;
                 if (!canvas || !aliveRef.current) return;
@@ -1241,7 +1263,7 @@ export function ViewerPage({
                   alpha: false,
                   willReadFrequently: true,
                 });
-                context?.putImageData(new ImageData(pixels, width, height), 0, 0);
+                context?.putImageData(cached.imageData, 0, 0);
                 if (!frameReadyRef.current) {
                   frameReadyRef.current = true;
                   setFrameReady(true);
@@ -1333,66 +1355,67 @@ export function ViewerPage({
     decodingRef.current = true;
     try {
       while (aliveRef.current) {
-        const blob = pendingFramesRef.current.shift();
-        if (!blob) break;
+        const frame = pendingFramesRef.current.shift();
+        if (!frame) break;
         const startedAt = performance.now();
+        const byteLength = frame.byteLength;
         try {
-          let header: DataView | null = null;
-          if (blob.size >= FRAME_HEADER_LEN) {
-            const view = new DataView(
-              await blob.slice(0, FRAME_HEADER_LEN).arrayBuffer(),
-            );
-            if (view.getUint32(0, false) === FRAME_MAGIC) header = view;
-          }
+          const header =
+            byteLength >= FRAME_HEADER_LEN
+              ? new DataView(frame, 0, FRAME_HEADER_LEN)
+              : null;
+          const hasHeader =
+            !!header && header.getUint32(0, false) === FRAME_MAGIC;
 
-          if (!header) {
+          if (!hasHeader) {
             // An older host, or a session that never negotiated partial frames.
-            const bitmap = await createImageBitmap(blob);
+            const bitmap = await createImageBitmap(
+              new Blob([new Uint8Array(frame)]),
+            );
             drawFullFrame(bitmap);
             bitmap.close();
           } else {
-            const flags = header.getUint8(4);
+            const view = new DataView(frame);
+            const flags = header!.getUint8(4);
             const partial = (flags & 1) !== 0;
             const multi = (flags & 2) !== 0;
-            const screenWidth = header.getUint16(14, false);
-            const screenHeight = header.getUint16(16, false);
+            const screenWidth = header!.getUint16(14, false);
+            const screenHeight = header!.getUint16(16, false);
 
             if (multi) {
               // Once a partial frame is seen, keep cumulative crops queued even
               // if the stream-mode message was lost.
               partialModeRef.current = true;
               if (frameReadyRef.current && screenWidth > 0 && screenHeight > 0) {
-                const countView = new DataView(
-                  await blob.slice(FRAME_HEADER_LEN, FRAME_HEADER_LEN + 2).arrayBuffer(),
-                );
-                const count = countView.getUint16(0, false);
-                let offset = FRAME_HEADER_LEN + 2;
-                for (let i = 0; i < count && offset + 12 <= blob.size; i += 1) {
-                  const meta = new DataView(
-                    await blob.slice(offset, offset + 12).arrayBuffer(),
-                  );
-                  const cropX = meta.getUint16(0, false);
-                  const cropY = meta.getUint16(2, false);
-                  const length = meta.getUint32(8, false);
-                  offset += 12;
-                  if (length === 0 || offset + length > blob.size) break;
-                  const bitmap = await createImageBitmap(
-                    blob.slice(offset, offset + length),
-                  );
-                  drawCrop(bitmap, cropX, cropY, screenWidth, screenHeight);
-                  bitmap.close();
-                  offset += length;
+                if (byteLength >= FRAME_HEADER_LEN + 2) {
+                  const count = view.getUint16(FRAME_HEADER_LEN, false);
+                  let offset = FRAME_HEADER_LEN + 2;
+                  for (let i = 0; i < count && offset + 12 <= byteLength; i += 1) {
+                    const cropX = view.getUint16(offset, false);
+                    const cropY = view.getUint16(offset + 2, false);
+                    const length = view.getUint32(offset + 8, false);
+                    offset += 12;
+                    if (length === 0 || offset + length > byteLength) break;
+                    const bitmap = await createImageBitmap(
+                      new Blob([new Uint8Array(frame, offset, length)]),
+                    );
+                    drawCrop(bitmap, cropX, cropY, screenWidth, screenHeight);
+                    bitmap.close();
+                    offset += length;
+                  }
                 }
               }
             } else {
-              const bitmap = await createImageBitmap(blob.slice(FRAME_HEADER_LEN));
+              const bitmap = await createImageBitmap(
+                new Blob([new Uint8Array(frame, FRAME_HEADER_LEN)]),
+              );
               if (partial) {
                 partialModeRef.current = true;
                 if (frameReadyRef.current && screenWidth > 0 && screenHeight > 0) {
                   drawCrop(
                     bitmap,
-                    header.getUint16(6, false),
-                    header.getUint16(8, false),
+                    header!.getUint16(6, false),
+                    header!.getUint16(8, false),
                     screenWidth,
                     screenHeight,
                   );
@@ -1419,7 +1442,7 @@ export function ViewerPage({
   }, [drawCrop, drawFullFrame, fitCanvas]);
 
   const enqueueFrame = useCallback(
-    (blob: Blob) => {
+    (frame: ArrayBuffer) => {
       const auto = autoStatsRef.current;
       auto.received += 1;
       const queue = pendingFramesRef.current;
@@ -1429,14 +1452,14 @@ export function ViewerPage({
           queue.shift();
           auto.dropped += 1;
         }
-        queue.push(blob);
+        queue.push(frame);
       } else {
         // Full frames supersede each other.
         if (queue.length) {
           auto.dropped += queue.length;
           queue.length = 0;
         }
-        queue.push(blob);
+        queue.push(frame);
       }
       void decodeNext();
     },
@@ -1445,23 +1468,21 @@ export function ViewerPage({
 
   /** Decode one Annex B H.264 access unit. The caller serializes these. */
   const decodeVideoFrame = useCallback(
-    async (blob: Blob) => {
+    (frame: ArrayBuffer) => {
       if (!aliveRef.current || !videoModeRef.current) return;
       const decoder = videoDecoderRef.current;
       if (
         !decoder ||
         decoder.state !== "configured" ||
-        blob.size < VIDEO_HEADER_LEN ||
+        frame.byteLength < VIDEO_HEADER_LEN ||
         typeof EncodedVideoChunk === "undefined"
       ) {
         return;
       }
-      const header = new DataView(
-        await blob.slice(0, VIDEO_HEADER_LEN).arrayBuffer(),
-      );
+      const header = new DataView(frame, 0, VIDEO_HEADER_LEN);
       if (header.getUint32(0, false) !== VIDEO_MAGIC) {
         // A JPEG frame raced the mode switch; the JPEG queue handles it.
-        enqueueFrame(blob);
+        enqueueFrame(frame);
         return;
       }
       if (header.getUint16(14, false) !== videoGenerationRef.current) {
@@ -1480,7 +1501,7 @@ export function ViewerPage({
         return;
       }
       if (keyframe) awaitingKeyframeRef.current = false;
-      const data = await blob.slice(VIDEO_HEADER_LEN).arrayBuffer();
+      const data = new Uint8Array(frame, VIDEO_HEADER_LEN);
       const timestamp = Math.max(ptsMs * 1000, lastVideoPtsRef.current + 1);
       lastVideoPtsRef.current = timestamp;
       videoStatsRef.current.dec += 1;
@@ -1505,15 +1526,14 @@ export function ViewerPage({
   );
 
   /**
-   * Feed H.264 access units to the decoder strictly in arrival order. Blob
-   * reads are asynchronous and can resolve out of order; decoding a P-frame
-   * before its keyframe produces exactly the short scrambled frames seen on
-   * the canvas.
+   * Feed H.264 access units to the decoder strictly in arrival order. Decoding
+   * a P-frame before its keyframe produces short scrambled frames on the
+   * canvas, so each frame waits for the previous decode call.
    */
   const handleVideoFrame = useCallback(
-    (blob: Blob) => {
+    (frame: ArrayBuffer) => {
       videoChainRef.current = videoChainRef.current
-        .then(() => decodeVideoFrame(blob))
+        .then(() => decodeVideoFrame(frame))
         .catch(() => undefined);
     },
     [decodeVideoFrame],
@@ -1523,7 +1543,7 @@ export function ViewerPage({
     aliveRef.current = true;
     displayRestoredRef.current = false;
     const ws = new WebSocket(session.wsUrl);
-    ws.binaryType = "blob";
+    ws.binaryType = "arraybuffer";
     wsRef.current = ws;
 
     ws.onopen = () => {
@@ -1533,7 +1553,7 @@ export function ViewerPage({
 
     ws.onmessage = (event) => {
       if (!aliveRef.current) return;
-      if (event.data instanceof Blob) {
+      if (event.data instanceof ArrayBuffer) {
         // Background tabs stay connected and only skip JPEG decoding.
         if (!activeRef.current) {
           // Skipped H.264 frames break the decoder's reference chain, so hold
@@ -1543,7 +1563,7 @@ export function ViewerPage({
         }
         if (videoModeRef.current) {
           videoStatsRef.current.rx += 1;
-          void handleVideoFrame(event.data);
+          handleVideoFrame(event.data);
         } else {
           enqueueFrame(event.data);
         }

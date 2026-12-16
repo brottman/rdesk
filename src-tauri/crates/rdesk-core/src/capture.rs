@@ -98,6 +98,10 @@ mod windows_impl {
         Ok(monitors)
     }
 
+    pub fn list_monitors_fresh() -> Result<Vec<Monitor>, String> {
+        list_monitors()
+    }
+
     /// Looks a monitor up by its device name (`\\.\DISPLAY1`). Used after a
     /// resolution change to refresh the cached geometry.
     pub fn monitor_by_name(name: &str) -> Option<Monitor> {
@@ -196,7 +200,9 @@ mod selection_tests {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{enable_dpi_awareness, list_monitors, monitor_by_name};
+pub use windows_impl::{
+    enable_dpi_awareness, list_monitors, list_monitors_fresh, monitor_by_name,
+};
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -449,7 +455,7 @@ mod stream_impl {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
-    use fast_image_resize::images::Image as FirImage;
+    use fast_image_resize::images::{Image as FirImage, ImageRef};
     use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
     use jpeg_encoder::{ColorType, Encoder};
     use windows_sys::Win32::System::Power::{
@@ -802,6 +808,7 @@ mod stream_impl {
         tx: SyncSender<crate::protocol::Frame>,
         error: Arc<Mutex<Option<String>>>,
         scratch: Vec<u8>,
+        resize_image: Option<FirImage<'static>>,
         last_encoded: Instant,
     }
 
@@ -820,6 +827,7 @@ mod stream_impl {
                 tx,
                 error,
                 scratch: Vec::new(),
+                resize_image: None,
                 last_encoded: Instant::now() - Duration::from_secs(1),
             })
         }
@@ -858,10 +866,16 @@ mod stream_impl {
                 self.settings.set_cursor_shape(current_cursor_shape());
             }
             let data = buffer.as_nopadding_buffer(&mut self.scratch);
-            let mut owned = data.to_vec();
             let capture_ms = started.elapsed().as_secs_f32() * 1000.0;
             let encoded = Instant::now();
-            let result = encode_bgra(&mut owned, width, height, settings, &self.tx);
+            let result = encode_bgra(
+                data,
+                width,
+                height,
+                settings,
+                &self.tx,
+                &mut self.resize_image,
+            );
             self.settings.set_timings(
                 capture_ms,
                 encoded.elapsed().as_secs_f32() * 1000.0,
@@ -870,12 +884,28 @@ mod stream_impl {
         }
     }
 
+    fn resize_image<'a>(
+        slot: &'a mut Option<FirImage<'static>>,
+        width: u32,
+        height: u32,
+    ) -> &'a mut FirImage<'static> {
+        let replace = match slot.as_ref() {
+            Some(image) => image.width() != width || image.height() != height,
+            None => true,
+        };
+        if replace {
+            *slot = Some(FirImage::new(width, height, PixelType::U8x4));
+        }
+        slot.as_mut().expect("resize image was just created")
+    }
+
     fn encode_bgra(
-        data: &mut [u8],
+        data: &[u8],
         width: u32,
         height: u32,
         settings: CaptureSettings,
         tx: &SyncSender<crate::protocol::Frame>,
+        resize_image_slot: &mut Option<FirImage<'static>>,
     ) -> Result<(), String> {
         let target_width = width.min(settings.max_width as u32).max(1);
         let target_height = ((height as u64 * target_width as u64) / width as u64).max(1) as u32;
@@ -903,10 +933,11 @@ mod stream_impl {
             };
             let _ = tx.try_send(frame);
         } else {
-            // Resize straight out of the capture buffer instead of copying it.
-            let source = FirImage::from_slice_u8(width, height, data, PixelType::U8x4)
+            // Resize straight out of the capture buffer instead of copying it,
+            // and reuse the destination image across frames.
+            let source = ImageRef::new(width, height, data, PixelType::U8x4)
                 .map_err(|e| format!("Could not prepare frame for resizing: {e}"))?;
-            let mut destination = FirImage::new(target_width, target_height, PixelType::U8x4);
+            let destination = resize_image(resize_image_slot, target_width, target_height);
             // Bilinear is close to the previous Lanczos3 result at screen
             // sizes and noticeably cheaper. Alpha is opaque for a desktop
             // capture, so skip the alpha weighting as well.
@@ -916,7 +947,7 @@ mod stream_impl {
                 ..ResizeOptions::default()
             };
             Resizer::new()
-                .resize(&source, &mut destination, Some(&options))
+                .resize(&source, destination, Some(&options))
                 .map_err(|e| format!("Could not resize the captured frame: {e}"))?;
             let encoder = Encoder::new(&mut jpeg, settings.quality);
             encoder
@@ -1099,6 +1130,7 @@ mod stream_impl {
         send_drop: bool,
         jpeg_last: Vec<u8>,
         jpeg_scratch: Vec<u8>,
+        jpeg_resize_image: Option<FirImage<'static>>,
         jpeg_full: Option<(u32, u32, u32)>,
         jpeg_frames_since_full: u32,
         jpeg_full_at: Instant,
@@ -1121,6 +1153,7 @@ mod stream_impl {
                 send_drop: false,
                 jpeg_last: Vec::new(),
                 jpeg_scratch: Vec::new(),
+                jpeg_resize_image: None,
                 jpeg_full: None,
                 jpeg_frames_since_full: 0,
                 jpeg_full_at: Instant::now() - Duration::from_secs(10),
@@ -1387,7 +1420,14 @@ mod stream_impl {
             }
 
             let encode_started = Instant::now();
-            encode_bgra(pixels, width, height, current, frame_tx)?;
+            encode_bgra(
+                pixels,
+                width,
+                height,
+                current,
+                frame_tx,
+                &mut self.jpeg_resize_image,
+            )?;
             self.jpeg_last.clear();
             self.jpeg_last.extend_from_slice(&*pixels);
             self.jpeg_full = Some((width, height, target_width));
@@ -1535,12 +1575,14 @@ mod stream_impl {
                         settings.set_cursor_shape(shape);
                     }
                     let current = settings.get();
+                    let mut resize_image = None;
                     let _ = encode_bgra(
-                        &mut seed,
+                        &seed,
                         monitor.width,
                         monitor.height,
                         current,
                         &frame_tx,
+                        &mut resize_image,
                     );
                 }
                 let _ = ready_tx.send(Ok(()));
@@ -1888,6 +1930,7 @@ mod stream_impl {
         let mut video_width = 0u32;
         let mut video_height = 0u32;
         let mut video_image: Option<FirImage<'static>> = None;
+        let mut jpeg_resize_image: Option<FirImage<'static>> = None;
         let mut video_announced = false;
         let mut last_video_setting = settings.video();
         let mut send_drop = false;
@@ -2507,11 +2550,12 @@ mod stream_impl {
             if !encoded_partial {
                 let encode_started = Instant::now();
                 if let Err(err) = encode_bgra(
-                    &mut session.scratch,
+                    &session.scratch,
                     desc.Width,
                     desc.Height,
                     current,
                     &frame_tx,
+                    &mut jpeg_resize_image,
                 ) {
                     settings.note(format!("capture backend: DXGI encode failed ({err})"));
                     break;
@@ -3234,16 +3278,24 @@ mod other {
         Ok(Vec::new())
     }
 
+    pub fn list_monitors_fresh() -> Result<Vec<Monitor>, String> {
+        list_monitors()
+    }
+
     pub fn monitor_by_name(_name: &str) -> Option<Monitor> {
         None
     }
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-pub use other::{enable_dpi_awareness, list_monitors, monitor_by_name};
+pub use other::{
+    enable_dpi_awareness, list_monitors, list_monitors_fresh, monitor_by_name,
+};
 
 #[cfg(target_os = "linux")]
-pub use crate::capture_linux::{enable_dpi_awareness, list_monitors, monitor_by_name};
+pub use crate::capture_linux::{
+    enable_dpi_awareness, list_monitors, list_monitors_fresh, monitor_by_name,
+};
 
 #[cfg(all(test, windows))]
 mod tests {
