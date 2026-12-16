@@ -84,8 +84,12 @@ testing is recommended for latency/input evaluation.
    - host cursor is visible,
    - clicking and typing works after focusing the remote screen,
    - `Allow remote input` off switches the viewer to view-only,
-   - the viewer's **Controls › View only** switch stops mouse, keyboard, wheel, and
-     clipboard input while frames keep streaming; turning it off restores control,
+   - the app-wide **Ctrl+Alt+V** hotkey toggles **View only (all sessions)** before any
+     session is open and while sessions are open: every session switches together and new
+     sessions inherit the mode; it stops mouse, keyboard, wheel, and clipboard input while
+     frames keep streaming, and turning it off restores control,
+   - full control shows the floating **Full control** box in the lower-right corner of the
+     remote desktop; view-only draws nothing over the remote desktop,
    - moving the mouse or typing while view-only sends nothing to the host,
    - Speed/Balanced/Quality changes update the stream,
    - disconnecting returns to home and the host returns to listening.

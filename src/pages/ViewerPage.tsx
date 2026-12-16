@@ -16,6 +16,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  MousePointer2,
   Pause,
   Play,
   RefreshCw,
@@ -2856,6 +2857,19 @@ export function ViewerPage({
           </div>
         )}
 
+        {phase === "live" &&
+          !ended &&
+          !reconnecting &&
+          !viewOnly &&
+          stats.inputEnabled &&
+          frameReady && (
+            <div className="full-control-badge" role="status">
+              <span className="full-control-dot" />
+              <MousePointer2 size={13} />
+              <span>Full control</span>
+            </div>
+          )}
+
         {filesOpen && !ended && (
           <div
             className="file-panel"
@@ -3329,6 +3343,7 @@ export function ViewerPage({
 
         {phase === "live" &&
           stats.inputEnabled &&
+          !viewOnly &&
           !focused &&
           !ended &&
           frameReady && (
@@ -3337,15 +3352,6 @@ export function ViewerPage({
               Click the remote screen to send keyboard and mouse input
             </div>
           )}
-
-        {phase === "live" && !ended && (viewOnly || !stats.inputEnabled) && (
-          <div className="view-only-banner">
-            <EyeOff size={15} />
-            {viewOnly
-              ? "View-only mode — mouse and keyboard input is not sent to the remote."
-              : "The host has disabled remote input. You are in view-only mode."}
-          </div>
-        )}
 
         {mobile && zoomPercent !== 100 && (
           <button
@@ -3563,12 +3569,12 @@ export function ViewerPage({
               <div className="viewer-menu" role="menu">
                 <div
                   className="viewer-menu-row"
-                  title="Stop sending mouse and keyboard input to the remote"
+                  title="Toggle view-only for every session (Ctrl+Alt+V)"
                 >
-                  <span>View only</span>
+                  <span>View only (all sessions)</span>
                   <Switch
                     checked={viewOnly}
-                    label="View only — do not send mouse or keyboard input"
+                    label="View only for all sessions — do not send mouse or keyboard input"
                     onChange={(next) => onViewOnlyChange?.(next)}
                   />
                 </div>

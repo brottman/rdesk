@@ -56,8 +56,6 @@ interface SessionTab {
   info: ConnectInfo;
   reconnect?: ReconnectTarget;
   reconnecting?: boolean;
-  /** Viewer-side mode that stops all mouse and keyboard input. */
-  viewOnly?: boolean;
 }
 
 /** Wake-on-LAN polling interval and total wait for a sleeping host. */
@@ -93,6 +91,10 @@ export default function App() {
   const configRef = useRef<AppConfig | null>(null);
   configRef.current = config;
   const [activeViewerId, setActiveViewerId] = useState<number | null>(null);
+  /** App-wide input mode shared by every viewer tab, open or future. */
+  const [viewOnly, setViewOnly] = useState(false);
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const [approvalWaiting, setApprovalWaiting] = useState<ApprovalWaiting | null>(
     null,
   );
@@ -196,6 +198,33 @@ export default function App() {
       setToasts((current) => current.filter((toast) => toast.id !== id));
     }, 4800);
   }, []);
+
+  // Global shortcut: Ctrl+Alt+V (Cmd+Alt+V on macOS) toggles full control
+  // versus view-only for the entire app, including before any session exists.
+  // Capture phase keeps the combination away from the remote viewer stage.
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.repeat) return;
+      if (!(event.ctrlKey || event.metaKey) || !event.altKey || event.shiftKey) {
+        return;
+      }
+      if (event.code !== "KeyV" && event.key.toLowerCase() !== "v") return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      const next = !viewOnlyRef.current;
+      viewOnlyRef.current = next;
+      setViewOnly(next);
+      notify(
+        next
+          ? "View-only mode enabled for all sessions"
+          : "Full control enabled for all sessions",
+        next ? "info" : "success",
+      );
+    };
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [notify]);
 
   const dropSession = useCallback((viewerId: number) => {
     setSessions((current) =>
@@ -880,16 +909,6 @@ export default function App() {
     [dropSession],
   );
 
-  // View-only is a property of the tab, so it survives React re-renders and a
-  // reconnect after a brief outage.
-  const setSessionViewOnly = useCallback((viewerId: number, viewOnly: boolean) => {
-    setSessions((current) =>
-      current.map((session) =>
-        session.info.viewerId === viewerId ? { ...session, viewOnly } : session,
-      ),
-    );
-  }, []);
-
   // Keep a valid active tab when the current one is closed.
   useEffect(() => {
     if (activeViewerId === null) return;
@@ -1174,11 +1193,9 @@ export default function App() {
                   session={session.info}
                   active={isActive}
                   reconnecting={session.reconnecting}
-                  viewOnly={session.viewOnly ?? false}
+                  viewOnly={viewOnly}
                   mobile={isMobilePlatform(local?.platform)}
-                  onViewOnlyChange={(viewOnly) =>
-                    setSessionViewOnly(session.info.viewerId, viewOnly)
-                  }
+                  onViewOnlyChange={setViewOnly}
                   onClose={() => closeSession(session.info.viewerId)}
                 />
               </div>

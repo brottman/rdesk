@@ -65,8 +65,12 @@ display-manager greeter before login.
   password into them, optionally pressing Ctrl+Alt+Del first. The credentials are encrypted
   with Windows DPAPI on the viewer and sent only on the explicit **Sign in** action. The
   panel closes automatically once the host leaves the secure desktop.
-- **View-only mode** — a viewer can stop sending mouse and keyboard input from the session
-  controls, and the host can disable remote input for everyone without ending the session.
+- **View-only mode** — `Ctrl+Alt+V` (`Cmd+Alt+V` on macOS) toggles full control / view-only
+  for the whole app, including before any session is opened. Every open session switches
+  together and the choice applies to sessions opened later. In full control a floating
+  indicator sits in the lower-right corner of the remote desktop; in view-only nothing is
+  drawn over the remote desktop. The host can also disable remote input for everyone
+  without ending the session.
 - **Hardware H.264** — on machines with an NVENC/AMF/Quick Sync Media Foundation encoder,
   the host streams H.264 at the preset width (1600 px for Speed/Balanced, 1920 for Quality)
   and the viewer decodes it in WebView2. This includes the Windows **All displays** GDI
