@@ -47,6 +47,10 @@ cargo clippy --workspace --manifest-path src-tauri/Cargo.toml --all-targets
 
 ## Releases
 
+Never publish a release (running `npm run publish` without `-NoPublish`, creating GitHub releases
+or tags, or uploading release assets) until the user explicitly tells you to publish. Committing
+code, bumping versions, and passing checks are not authorization to publish.
+
 NSIS installers must be built on the Windows build host (`starship`). On Linux, `npm run publish`
 copies the checkout to `C:/Users/Rottmans/projects/rdesk-build` on starship and builds there;
 the separate build directory keeps the starship git checkout clean. Never edit files on starship
