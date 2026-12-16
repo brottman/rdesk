@@ -811,6 +811,13 @@ pub async fn run(
                                     "generation": generation,
                                 }).to_string()));
                             }
+                            Ok(ServerMsg::Displays { displays, selected }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "displays",
+                                    "displays": displays,
+                                    "selected": selected,
+                                }).to_string()));
+                            }
                             Ok(ServerMsg::Cursor { shape }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "cursor",
@@ -957,6 +964,7 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::CursorMode { .. } => "cursor mode",
         ServerMsg::StreamMode { .. } => "stream mode",
         ServerMsg::VideoMode { .. } => "video mode",
+        ServerMsg::Displays { .. } => "displays",
         ServerMsg::Cursor { .. } => "cursor",
         ServerMsg::Pong { .. } => "pong",
         ServerMsg::AccessDecision { .. } => "access decision",

@@ -623,7 +623,7 @@ export function HomePage({
           <div className="device-options">
             <div className="mini-field">
               <label htmlFor="home-monitor">
-                <Monitor size={14} /> Shared display
+                <Monitor size={14} /> Default display
               </label>
               <select
                 id="home-monitor"

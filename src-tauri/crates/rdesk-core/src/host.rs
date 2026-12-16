@@ -22,7 +22,7 @@ use crate::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
 use crate::files;
 use crate::input::{InputState, InputWorker};
 use crate::io::BoxedIo;
-use crate::protocol::{CaptureSettings, ClientMsg, Frame, ServerMsg};
+use crate::protocol::{CaptureSettings, ClientMsg, DisplayInfo, Frame, ServerMsg};
 use crate::util;
 
 /// The subset of the host configuration a single session needs. The service
@@ -53,6 +53,139 @@ pub fn monitor_label(monitor: &Monitor) -> String {
         primary
     )
 }
+fn display_info(monitor: &Monitor) -> DisplayInfo {
+    DisplayInfo {
+        index: monitor.index,
+        name: monitor.name.clone(),
+        width: monitor.width,
+        height: monitor.height,
+        primary: monitor.primary,
+    }
+}
+
+/// Displays offered to the viewer: each physical monitor plus a composite
+/// all-displays entry when there is more than one screen.
+fn session_displays(monitors: &[Monitor]) -> Vec<DisplayInfo> {
+    let mut displays: Vec<DisplayInfo> = monitors.iter().map(display_info).collect();
+    if monitors.len() > 1 {
+        if let Some(all) = capture::all_monitors_monitor(monitors) {
+            displays.push(display_info(&all));
+        }
+    }
+    displays
+}
+
+fn resolve_display(monitors: &[Monitor], index: usize) -> Option<Monitor> {
+    if index == capture::ALL_MONITORS_INDEX {
+        if monitors.len() < 2 {
+            return None;
+        }
+        return capture::all_monitors_monitor(monitors);
+    }
+    monitors
+        .iter()
+        .find(|monitor| monitor.index == index)
+        .cloned()
+}
+
+/// Owns one capture session and its forwarding thread so a viewer can switch
+/// displays without reconnecting.
+struct CaptureStream {
+    session: capture::CaptureSession,
+    forward: Option<std::thread::JoinHandle<()>>,
+    stop_forward: Arc<AtomicBool>,
+}
+
+impl CaptureStream {
+    fn start(
+        monitor: &Monitor,
+        desktop_following: bool,
+        live: Arc<capture::LiveSettings>,
+        frame_tx: mpsc::Sender<Frame>,
+        ctrl_tx: mpsc::UnboundedSender<ServerMsg>,
+        error_tx: mpsc::UnboundedSender<String>,
+    ) -> Result<Self, String> {
+        let mut session = if desktop_following {
+            capture::CaptureSession::start_desktop(monitor, live, Some(ctrl_tx))
+        } else {
+            capture::CaptureSession::start(monitor, live)
+        }?;
+        let frames = session
+            .take_frames()
+            .ok_or_else(|| "Could not open the screen capture stream".to_string())?;
+        let error_handle = session.error_handle();
+        let stop_forward = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop_forward.clone();
+        let forward = std::thread::Builder::new()
+            .name("rdesk-capture-forward".to_string())
+            .spawn(move || loop {
+                if thread_stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                match frames.recv_timeout(Duration::from_millis(400)) {
+                    Ok(frame) => {
+                        if frame.video {
+                            // An H.264 reference frame must never be dropped:
+                            // every later delta refers to it, so losing one
+                            // scrambles the picture until the next IDR. Apply
+                            // backpressure to the capture thread instead,
+                            // which in turn drops a frame and asks the encoder
+                            // for a keyframe.
+                            if frame_tx.blocking_send(frame).is_err() {
+                                return;
+                            }
+                        } else {
+                            // JPEG frames supersede each other, so dropping a
+                            // stale one only costs latency, never integrity.
+                            let _ = frame_tx.try_send(frame);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if thread_stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let message = error_handle
+                            .lock()
+                            .ok()
+                            .and_then(|slot| slot.clone());
+                        if let Some(message) = message {
+                            let _ = error_tx.send(message);
+                            return;
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        if thread_stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let message = error_handle
+                            .lock()
+                            .ok()
+                            .and_then(|slot| slot.clone())
+                            .unwrap_or_else(|| {
+                                "Screen capture stopped unexpectedly".to_string()
+                            });
+                        let _ = error_tx.send(message);
+                        return;
+                    }
+                }
+            })
+            .map_err(|e| format!("Could not start the capture forwarder: {e}"))?;
+        Ok(Self {
+            session,
+            forward: Some(forward),
+            stop_forward,
+        })
+    }
+
+    fn stop(&mut self) {
+        self.stop_forward.store(true, Ordering::Relaxed);
+        self.session.stop();
+        if let Some(forward) = self.forward.take() {
+            let _ = forward.join();
+        }
+    }
+}
+
 enum ViewerInput {
     Message(ClientMsg),
     Closed,
@@ -346,7 +479,31 @@ pub async fn session(
     } else {
         format!("{viewer_name} · {peer}")
     };
-    let monitor_text = monitor_label(&cfg.monitor);
+    let session_monitors = match capture::list_monitors() {
+        Ok(monitors) if !monitors.is_empty() => monitors,
+        _ => vec![cfg.monitor.clone()],
+    };
+    let displays = session_displays(&session_monitors);
+    let mut selected_display = if cfg.monitor.index == capture::ALL_MONITORS_INDEX
+        && session_monitors.len() > 1
+    {
+        capture::ALL_MONITORS_INDEX
+    } else if session_monitors
+        .iter()
+        .any(|monitor| monitor.index == cfg.monitor.index)
+    {
+        cfg.monitor.index
+    } else {
+        session_monitors
+            .iter()
+            .find(|monitor| monitor.primary)
+            .or_else(|| session_monitors.first())
+            .map(|monitor| monitor.index)
+            .unwrap_or(0)
+    };
+    let mut current_monitor =
+        resolve_display(&session_monitors, selected_display).unwrap_or_else(|| cfg.monitor.clone());
+    let monitor_text = monitor_label(&current_monitor);
 
     events.status(HostStatusUpdate::Connected {
         peer: peer_label.clone(),
@@ -390,21 +547,23 @@ pub async fn session(
     let frame_width = Arc::new(AtomicU32::new(0));
     let frame_height = Arc::new(AtomicU32::new(0));
 
-    let mut capture_session = match if cfg.desktop_following {
-        capture::CaptureSession::start_desktop(
-            &cfg.monitor,
-            live.clone(),
-            Some(ctrl_tx.clone()),
-        )
-    } else {
-        capture::CaptureSession::start(&cfg.monitor, live.clone())
-    } {
-        Ok(session) => {
-            if let Some(note) = session.startup_note() {
+    let mut capture_stream = match CaptureStream::start(
+        &current_monitor,
+        cfg.desktop_following,
+        live.clone(),
+        frame_tx.clone(),
+        ctrl_tx.clone(),
+        capture_error_tx.clone(),
+    ) {
+        Ok(stream) => {
+            if let Some(note) = stream.session.startup_note() {
                 events.log(format!("host capture fallback: {note}"));
             }
-            events.log(format!("host capture started ({})", session.backend_name()));
-            session
+            events.log(format!(
+                "host capture started ({})",
+                stream.session.backend_name()
+            ));
+            stream
         }
         Err(err) => {
             let message = format!("Could not start screen capture: {err}");
@@ -420,56 +579,10 @@ pub async fn session(
             return Err(message);
         }
     };
-    let capture_error_handle = capture_session.error_handle();
-    let capture_frames = capture_session
-        .take_frames()
-        .ok_or_else(|| "Could not open the screen capture stream".to_string())?;
-    let capture_forward_tx = frame_tx.clone();
-    let capture_forward_error_tx = capture_error_tx.clone();
-    let capture_forward = std::thread::Builder::new()
-        .name("rdesk-capture-forward".to_string())
-        .spawn(move || loop {
-            match capture_frames.recv_timeout(Duration::from_millis(400)) {
-                Ok(frame) => {
-                    if frame.video {
-                        // An H.264 reference frame must never be dropped: every
-                        // later delta refers to it, so losing one scrambles the
-                        // picture until the next IDR. Apply backpressure to the
-                        // capture thread instead, which in turn drops a frame
-                        // and asks the encoder for a keyframe.
-                        if capture_forward_tx.blocking_send(frame).is_err() {
-                            return;
-                        }
-                    } else {
-                        // JPEG frames supersede each other, so dropping a stale
-                        // one only costs latency, never picture integrity.
-                        let _ = capture_forward_tx.try_send(frame);
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    let message = capture_error_handle
-                        .lock()
-                        .ok()
-                        .and_then(|slot| slot.clone());
-                    if let Some(message) = message {
-                        let _ = capture_forward_error_tx.send(message);
-                        return;
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    let message = capture_error_handle
-                        .lock()
-                        .ok()
-                        .and_then(|slot| slot.clone())
-                        .unwrap_or_else(|| {
-                            "Windows Graphics Capture stopped unexpectedly".to_string()
-                        });
-                    let _ = capture_forward_error_tx.send(message);
-                    return;
-                }
-            }
-        })
-        .map_err(|e| format!("Could not start the capture forwarder: {e}"))?;
+    let _ = ctrl_tx.send(ServerMsg::Displays {
+        displays: displays.clone(),
+        selected: selected_display,
+    });
 
     let writer_crypto = channel.clone();
     let writer_cancel = cancel.clone();
@@ -538,10 +651,10 @@ pub async fn session(
     let mut input_state = if use_input_worker {
         None
     } else {
-        Some(InputState::new(cfg.monitor.clone()))
+        Some(InputState::new(current_monitor.clone()))
     };
     let mut input_worker = if use_input_worker {
-        Some(InputWorker::start(cfg.monitor.clone()))
+        Some(InputWorker::start(current_monitor.clone()))
     } else {
         None
     };
@@ -877,6 +990,116 @@ pub async fn session(
                         let _ = ctrl_tx.send(ServerMsg::FileOpDone { error });
                     }
                     Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
+                    Some(ViewerInput::Message(ClientMsg::SelectDisplay { index })) => {
+                        if index == selected_display {
+                            let _ = ctrl_tx.send(ServerMsg::Displays {
+                                displays: displays.clone(),
+                                selected: selected_display,
+                            });
+                        } else if let Some(next_monitor) = resolve_display(&session_monitors, index) {
+                            events.log(format!(
+                                "viewer requested display {}",
+                                monitor_label(&next_monitor)
+                            ));
+                            if start.4 && cfg.desktop_following {
+                                let _ = ctrl_tx.send(ServerMsg::VideoMode {
+                                    enabled: false,
+                                    codec: String::new(),
+                                    width: 0,
+                                    height: 0,
+                                    generation: 0,
+                                });
+                            }
+                            capture_stream.stop();
+                            let previous_monitor = current_monitor.clone();
+                            let previous_selected = selected_display;
+                            match CaptureStream::start(
+                                &next_monitor,
+                                cfg.desktop_following,
+                                live.clone(),
+                                frame_tx.clone(),
+                                ctrl_tx.clone(),
+                                capture_error_tx.clone(),
+                            ) {
+                                Ok(stream) => {
+                                    if let Some(note) = stream.session.startup_note() {
+                                        events.log(format!("host capture fallback: {note}"));
+                                    }
+                                    events.log(format!(
+                                        "host capture switched to {} ({})",
+                                        monitor_label(&next_monitor),
+                                        stream.session.backend_name()
+                                    ));
+                                    capture_stream = stream;
+                                    current_monitor = next_monitor.clone();
+                                    selected_display = index;
+                                    if let Some(worker) = input_worker.as_ref() {
+                                        worker.set_monitor(next_monitor.clone());
+                                    }
+                                    if let Some(state) = input_state.as_mut() {
+                                        state.set_monitor(next_monitor.clone());
+                                    }
+                                    events.status(HostStatusUpdate::Connected {
+                                        peer: peer_label.clone(),
+                                        monitor: monitor_label(&next_monitor),
+                                        allow_input: cfg
+                                            .allow_input
+                                            .load(Ordering::Relaxed),
+                                    });
+                                    let _ = ctrl_tx.send(ServerMsg::Displays {
+                                        displays: displays.clone(),
+                                        selected: selected_display,
+                                    });
+                                }
+                                Err(err) => {
+                                    events.log(format!(
+                                        "could not switch to {}: {err}",
+                                        monitor_label(&next_monitor)
+                                    ));
+                                    match CaptureStream::start(
+                                        &previous_monitor,
+                                        cfg.desktop_following,
+                                        live.clone(),
+                                        frame_tx.clone(),
+                                        ctrl_tx.clone(),
+                                        capture_error_tx.clone(),
+                                    ) {
+                                        Ok(stream) => {
+                                            capture_stream = stream;
+                                            let _ = ctrl_tx.send(ServerMsg::Info {
+                                                message: format!(
+                                                    "Could not switch display: {err}"
+                                                ),
+                                            });
+                                            let _ = ctrl_tx.send(ServerMsg::Displays {
+                                                displays: displays.clone(),
+                                                selected: previous_selected,
+                                            });
+                                        }
+                                        Err(restore_err) => {
+                                            let message = format!(
+                                                "Screen capture could not restart: {err}; \
+                                                 restoring the previous display failed: \
+                                                 {restore_err}"
+                                            );
+                                            let _ = ctrl_tx.send(ServerMsg::Error {
+                                                message: message.clone(),
+                                            });
+                                            break Err(message);
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            let _ = ctrl_tx.send(ServerMsg::Info {
+                                message: "That display is not available".to_string(),
+                            });
+                            let _ = ctrl_tx.send(ServerMsg::Displays {
+                                displays: displays.clone(),
+                                selected: selected_display,
+                            });
+                        }
+                    }
                     Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name, video, .. })) => {
                         live.set(CaptureSettings::clamped(fps, quality, max_width));
                         live.set_video(video);
@@ -934,8 +1157,7 @@ pub async fn session(
     };
 
     reader_task.abort();
-    capture_session.stop();
-    let _ = capture_forward.join();
+    capture_stream.stop();
     if let Some(worker) = input_worker.as_mut() {
         worker.stop();
     }

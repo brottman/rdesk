@@ -123,9 +123,7 @@ impl UiHub {
         if config.discovery_port < 1024 {
             return Err("Discovery port must be at least 1024.".to_string());
         }
-        if config.monitor_index > 32
-            && config.monitor_index != rdesk_core::capture::ALL_MONITORS_INDEX
-        {
+        if config.monitor_index > 32 {
             return Err("The selected display is not valid.".to_string());
         }
         config.relay_url = if config.relay_url.trim().is_empty() {

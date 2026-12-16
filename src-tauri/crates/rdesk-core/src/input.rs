@@ -580,12 +580,7 @@ mod worker {
     fn select_monitor(index: usize, fallback: &Monitor) -> Monitor {
         list_monitors()
             .ok()
-            .and_then(|monitors| {
-                monitors
-                    .get(index)
-                    .cloned()
-                    .or_else(|| monitors.first().cloned())
-            })
+            .and_then(|monitors| crate::capture::choose_monitor(&monitors, index))
             .unwrap_or_else(|| fallback.clone())
     }
 }

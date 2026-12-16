@@ -162,9 +162,7 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
     if stored.discovery_port < 1024 {
         stored.discovery_port = 47101;
     }
-    if stored.monitor_index > 32
-        && stored.monitor_index != rdesk_core::capture::ALL_MONITORS_INDEX
-    {
+    if stored.monitor_index > 32 {
         stored.monitor_index = 0;
     }
 

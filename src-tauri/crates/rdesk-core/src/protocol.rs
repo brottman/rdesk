@@ -22,6 +22,19 @@ pub struct Mods {
     pub meta: bool,
 }
 
+/// One display the host offers to viewers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayInfo {
+    pub index: usize,
+    #[serde(default)]
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub primary: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum ClientMsg {
@@ -166,6 +179,11 @@ pub enum ClientMsg {
         from: String,
         to: String,
     },
+    /// Switches the shared display to one advertised by [`ServerMsg::Displays`].
+    /// The all-displays sentinel selects the composite virtual desktop.
+    SelectDisplay {
+        index: usize,
+    },
     Bye,
     /// Commands added by newer viewers are ignored by older hosts instead of
     /// ending the session. Serde requires this to be the last variant.
@@ -296,6 +314,12 @@ pub enum ServerMsg {
     FileOpDone {
         #[serde(default)]
         error: String,
+    },
+    /// The host's available displays and which one the viewer currently sees.
+    /// Sent after `Start` and again after a viewer display switch.
+    Displays {
+        displays: Vec<DisplayInfo>,
+        selected: usize,
     },
     Error {
         message: String,
@@ -547,6 +571,28 @@ mod tests {
         assert_eq!(value["sas"], true);
         assert_eq!(value["clipboard"], true);
         assert_eq!(value["hostVersion"], "0.3.51");
+    }
+
+    #[test]
+    fn display_selection_round_trips() {
+        let select: ClientMsg =
+            serde_json::from_str(r#"{"t":"select_display","index":1000}"#).unwrap();
+        assert!(matches!(select, ClientMsg::SelectDisplay { index: 1000 }));
+        let displays = ServerMsg::Displays {
+            displays: vec![DisplayInfo {
+                index: 0,
+                name: r"\\.\DISPLAY1".to_string(),
+                width: 1920,
+                height: 1080,
+                primary: true,
+            }],
+            selected: 0,
+        };
+        let value = serde_json::to_value(&displays).unwrap();
+        assert_eq!(value["type"], "displays");
+        assert_eq!(value["selected"], 0);
+        assert_eq!(value["displays"][0]["index"], 0);
+        assert_eq!(value["displays"][0]["primary"], true);
     }
 
     #[test]

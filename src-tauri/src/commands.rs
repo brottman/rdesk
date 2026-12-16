@@ -202,14 +202,9 @@ pub async fn list_relay_devices(
 
 #[tauri::command]
 pub fn list_monitors() -> Result<Vec<capture::Monitor>, String> {
-    let mut monitors = capture::list_monitors()?;
-    // Offer a composite "All displays" choice when more than one screen exists.
-    if monitors.len() > 1 {
-        if let Some(all) = capture::all_monitors_monitor(&monitors) {
-            monitors.push(all);
-        }
-    }
-    Ok(monitors)
+    // Host UI selects a default physical display. Viewers choose any display,
+    // including all displays, from the viewer Controls menu.
+    capture::list_monitors()
 }
 
 #[tauri::command]

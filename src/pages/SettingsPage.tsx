@@ -629,8 +629,8 @@ export function SettingsPage({
 
           <div className="settings-row">
             <div className="settings-label">
-              <strong>Shared display</strong>
-              <span>The monitor captured for remote viewers.</span>
+              <strong>Default display</strong>
+              <span>The display shown when a viewer connects. Viewers can switch displays from their Controls menu.</span>
             </div>
             <select
               className="select-input"

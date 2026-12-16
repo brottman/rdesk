@@ -40,8 +40,10 @@ import {
   formatRate,
   formatResolution,
   presetId,
+  remoteDisplayLabel,
   type ConnectInfo,
   type PresetId,
+  type RemoteDisplay,
 } from "../lib/types";
 
 interface ViewerStats {
@@ -204,6 +206,8 @@ export function ViewerPage({
   const [loginStatus, setLoginStatus] = useState<string | null>(null);
   const [hasSavedCredentials, setHasSavedCredentials] = useState(false);
   const [videoCodec, setVideoCodec] = useState("");
+  const [displays, setDisplays] = useState<RemoteDisplay[]>([]);
+  const [selectedDisplay, setSelectedDisplay] = useState<number | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [filesPath, setFilesPath] = useState("");
@@ -504,6 +508,15 @@ export function ViewerPage({
       sendPresetStart(next, videoRequestedRef.current);
     },
     [sendPresetStart],
+  );
+
+  /** Ask the host to switch which display (or all displays) the session shows. */
+  const selectDisplay = useCallback(
+    (index: number) => {
+      setSelectedDisplay(index);
+      sendJson({ t: "select_display", index });
+    },
+    [sendJson],
   );
 
   const releaseRemoteInput = useCallback(() => {
@@ -958,6 +971,8 @@ export function ViewerPage({
           name?: string;
           size?: number;
           data?: string;
+          displays?: RemoteDisplay[];
+          selected?: number;
         };
         switch (message.type) {
           case "hello":
@@ -1088,6 +1103,14 @@ export function ViewerPage({
               videoRequestedRef.current = false;
               stopVideoDecoder();
               setVideoCodec("");
+            }
+            break;
+          case "displays":
+            if (Array.isArray(message.displays)) {
+              setDisplays(message.displays);
+            }
+            if (typeof message.selected === "number") {
+              setSelectedDisplay(message.selected);
             }
             break;
           case "video_gap":
@@ -2357,6 +2380,27 @@ export function ViewerPage({
                     ))}
                   </select>
                 </label>
+                {displays.length > 1 && (
+                  <>
+                    <div className="viewer-menu-sep" />
+                    <label className="viewer-menu-row">
+                      <span>Display</span>
+                      <select
+                        value={selectedDisplay ?? ""}
+                        onChange={(event) =>
+                          selectDisplay(Number(event.target.value))
+                        }
+                        title="Choose which host display to view"
+                      >
+                        {displays.map((display) => (
+                          <option key={display.index} value={display.index}>
+                            {remoteDisplayLabel(display)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
                 <div className="viewer-menu-sep" />
                 <button
                   type="button"

@@ -61,6 +61,23 @@ export function monitorOptionLabel(monitor: Monitor): string {
   return `Display ${monitor.index + 1}${monitor.primary ? " · Primary" : ""} (${monitor.width}×${monitor.height})`;
 }
 
+/** A display advertised by the remote host in a viewer session. */
+export interface RemoteDisplay {
+  index: number;
+  name: string;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
+/** Label for the remote host's display picker. */
+export function remoteDisplayLabel(display: RemoteDisplay): string {
+  if (display.index === ALL_MONITORS_INDEX) {
+    return `All displays (${display.width}×${display.height})`;
+  }
+  return `Display ${display.index + 1}${display.primary ? " · Primary" : ""} (${display.width}×${display.height})`;
+}
+
 export interface HostStatus {
   running: boolean;
   port: number;
