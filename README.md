@@ -71,6 +71,12 @@ display-manager greeter before login.
   indicator sits in the lower-right corner of the remote desktop; in view-only nothing is
   drawn over the remote desktop. The host can also disable remote input for everyone
   without ending the session.
+- **Remote host updates** — `Ctrl+Alt+U` (`Cmd+Alt+U` on macOS) enables one-click remote
+  updating. Connected hosts reporting a lower rDesk version than the viewer then show an
+  **Update host** action in the session status bar and Controls menu. Clicking it tells that
+  host to install the newest release immediately; Windows hosts use the service updater or
+  the direct installer flow and restart, while unsupported hosts report why they cannot
+  self-update.
 - **Hardware H.264** — on machines with an NVENC/AMF/Quick Sync Media Foundation encoder,
   the host streams H.264 at the preset width (1600 px for Speed/Balanced, 1920 for Quality)
   and the viewer decodes it in WebView2. This includes the Windows **All displays** GDI
@@ -581,12 +587,14 @@ not carry the version in `tauri.conf.json`, because publishing an old build unde
 would make every copy offer the same update forever.
 
 A copy running anything older checks GitHub on launch and can also check and install an
-update in one click from the sidebar's **Check & install update** button. On a
-service-managed Windows install with automatic updates enabled (the default), the service
-downloads, verifies, and applies updates silently as SYSTEM once no remote session is
-active; the launch-time update prompt is skipped because no user action is needed. Manual
-checks from the sidebar or tray still show the update prompt, and **Install now** downloads
-the
+update in one click from the sidebar's **Check & install update** button. While connected
+to a host on an older build, **Ctrl+Alt+U** (`Cmd+Alt+U` on macOS) enables an **Update host**
+action for that session; clicking it asks the host to install the newest release
+immediately and restart. On a service-managed Windows install with automatic updates
+enabled (the default), the service downloads, verifies, and applies updates silently as
+SYSTEM once no remote session is active; the launch-time update prompt is skipped because
+no user action is needed. Manual checks from the sidebar or tray still show the update
+prompt, and **Install now** downloads the
 installer, verifies the SHA-256 GitHub reports for the asset (or the published sidecar), and
 starts it in silent update mode (`/S /UPDATE /R`): the app quits, the NSIS installer replaces the
 old build without any dialog, and the new build reopens when it is done. The installer is

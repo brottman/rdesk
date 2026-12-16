@@ -130,6 +130,8 @@ pub enum AgentControl {
     ApprovalClosed {
         request_id: String,
     },
+    /// The viewer asked the host to install the newest release immediately.
+    RequestUpdate,
     /// The viewer requested Ctrl+Alt+Del. The service process can generate SAS
     /// under the services-only policy; the session agent cannot.
     SendSas,

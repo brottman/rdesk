@@ -271,6 +271,30 @@ impl HostEvents for TauriHostEvents {
             .app
             .emit("connection-request-closed", request_id.to_string());
     }
+
+    fn request_update(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let app = self.app.clone();
+            tauri::async_runtime::spawn(async move {
+                match crate::updates::install_remote_update(app.clone()).await {
+                    Ok(message) => log_event(&app, format!("remote update: {message}")),
+                    Err(err) => {
+                        log_event(&app, format!("remote update failed: {err}"));
+                        let _ = app.emit("host-error", format!("Remote update failed: {err}"));
+                    }
+                }
+            });
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            Err(
+                "This host cannot self-update on this platform; update rDesk with its package manager"
+                    .to_string(),
+            )
+        }
+    }
 }
 
 fn apply_host_status(status: &mut HostStatus, update: HostStatusUpdate) {

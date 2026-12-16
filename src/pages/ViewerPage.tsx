@@ -39,11 +39,13 @@ import {
 } from "../lib/places";
 import { readRememberedDisplay, rememberDisplay } from "../lib/displayPrefs";
 import { Switch } from "../components/Switch";
+import type { ToastKind } from "../components/Toast";
 import {
   PRESETS,
   formatAppVersion,
   formatRate,
   formatResolution,
+  isOlderVersion,
   presetId,
   remoteDisplayLabel,
   type ConnectInfo,
@@ -383,6 +385,9 @@ export function ViewerPage({
   reconnecting = false,
   viewOnly = false,
   onViewOnlyChange,
+  viewerVersion = "",
+  remoteUpdateEnabled = false,
+  onNotify,
   mobile = false,
 }: {
   session: ConnectInfo;
@@ -392,6 +397,11 @@ export function ViewerPage({
   /** Local viewer mode that suppresses all mouse and keyboard input. */
   viewOnly?: boolean;
   onViewOnlyChange?: (viewOnly: boolean) => void;
+  /** Viewer app version used to compare against the host's reported version. */
+  viewerVersion?: string;
+  /** Hotkey-armed mode exposing one-click updates for older host versions. */
+  remoteUpdateEnabled?: boolean;
+  onNotify?: (message: string, kind?: ToastKind) => void;
   /** Touch controls for the Android viewer. */
   mobile?: boolean;
 }) {
@@ -419,6 +429,7 @@ export function ViewerPage({
   const [autoPreset, setAutoPreset] = useState<PresetId>(presetId(session.preset));
   const [secureLogin, setSecureLogin] = useState(false);
   const [sasSupported, setSasSupported] = useState(false);
+  const [remoteUpdatePending, setRemoteUpdatePending] = useState(false);
   const [signInOpen, setSignInOpen] = useState(false);
   const [loginUser, setLoginUser] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
@@ -1574,6 +1585,7 @@ export function ViewerPage({
           shape?: string;
           ms?: number;
           message?: string;
+          ok?: boolean;
           reason?: string;
           error?: string;
           entries?: RemoteFileEntry[];
@@ -1888,6 +1900,16 @@ export function ViewerPage({
           case "info":
             if (message.message) setLoginStatus(message.message);
             break;
+          case "update_result": {
+            const ok = !!message.ok;
+            setRemoteUpdatePending(false);
+            onNotify?.(
+              message.message ||
+                (ok ? "Host update started" : "Host update failed"),
+              ok ? "success" : "error",
+            );
+            break;
+          }
           case "error":
             endedRef.current = true;
             setEnded(message.message || "The remote session failed.");
@@ -1925,7 +1947,7 @@ export function ViewerPage({
       ws.close();
       wsRef.current = null;
     };
-  }, [advanceFileProgress, completeFileTransfer, consumePendingUploads, enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, requestFileList, sendJson, session.wsUrl, startVideoDecoder, stopVideoDecoder, updateFileTransfer]);
+  }, [advanceFileProgress, completeFileTransfer, consumePendingUploads, enqueueFrame, handleVideoFrame, onNotify, releaseRemoteInput, reportVideoIssue, requestFileList, sendJson, session.wsUrl, startVideoDecoder, stopVideoDecoder, updateFileTransfer]);
 
   // Native file drops from the OS are delivered by Tauri and contain local
   // paths; in-page DataTransfer drops are handled by the viewer's drag events.
@@ -2118,6 +2140,10 @@ export function ViewerPage({
       pointerRafRef.current = null;
     }
   }, [releaseRemoteInput, viewOnly]);
+
+  useEffect(() => {
+    if (reconnecting || ended) setRemoteUpdatePending(false);
+  }, [reconnecting, ended]);
 
   // "Adaptive" nurses the stream between the fixed presets. It steps down when
   // frames are dropped, decode is slow, or the host cannot sustain the frame
@@ -2655,6 +2681,17 @@ export function ViewerPage({
     sendJson({ t: "send_sas" });
   }, [sendJson]);
 
+  const requestRemoteUpdate = useCallback(() => {
+    if (remoteUpdatePending) return;
+    if (!inputAllowedRef.current) {
+      onNotify?.("Full control is required to update the host", "info");
+      return;
+    }
+    setRemoteUpdatePending(true);
+    onNotify?.("Asking the host to update…", "info");
+    sendJson({ t: "remote_update" });
+  }, [onNotify, remoteUpdatePending, sendJson]);
+
   /**
    * Types the Windows sign-in into the remote desktop. The password is only
    * sent on this explicit action, and is written to the DPAPI store only when
@@ -2780,6 +2817,11 @@ export function ViewerPage({
 
   const activePreset: PresetId = quality === "auto" ? autoPreset : quality;
   const qualityMeta = PRESETS[activePreset];
+  const hostIsOlder =
+    remoteUpdateEnabled &&
+    !!viewerVersion &&
+    !!session.hostVersion &&
+    isOlderVersion(session.hostVersion, viewerVersion);
 
   return (
     <div
@@ -3538,6 +3580,28 @@ export function ViewerPage({
                 <span className="dot-sep">·</span>
               </>
             )}
+            {hostIsOlder && (
+              <>
+                <button
+                  type="button"
+                  className="viewer-update-host"
+                  disabled={remoteUpdatePending || viewOnly || !stats.inputEnabled}
+                  onClick={() => requestRemoteUpdate()}
+                  title={
+                    viewOnly
+                      ? "Turn off View only to update the host"
+                      : `Install rDesk ${formatAppVersion(viewerVersion)} on this host now`
+                  }
+                >
+                  <RefreshCw
+                    size={11}
+                    className={remoteUpdatePending ? "spin" : undefined}
+                  />
+                  <span>{remoteUpdatePending ? "Updating host…" : "Update host"}</span>
+                </button>
+                <span className="dot-sep">·</span>
+              </>
+            )}
             <span>Session {session.sessionId.slice(0, 8)}</span>
             <span className="dot-sep">·</span>
             <span>{session.peerAddr.includes("via relay") ? "Relay" : "Direct"}</span>
@@ -3578,6 +3642,36 @@ export function ViewerPage({
                     onChange={(next) => onViewOnlyChange?.(next)}
                   />
                 </div>
+                {hostIsOlder && (
+                  <>
+                    <div className="viewer-menu-sep" />
+                    <button
+                      type="button"
+                      className="viewer-menu-item"
+                      role="menuitem"
+                      disabled={remoteUpdatePending || viewOnly || !stats.inputEnabled}
+                      title={
+                        viewOnly
+                          ? "Turn off View only to update the host"
+                          : `Install rDesk ${formatAppVersion(viewerVersion)} on this host now`
+                      }
+                      onClick={() => {
+                        setMenuOpen(false);
+                        requestRemoteUpdate();
+                      }}
+                    >
+                      <RefreshCw
+                        size={14}
+                        className={remoteUpdatePending ? "spin" : undefined}
+                      />
+                      <span>
+                        {remoteUpdatePending
+                          ? "Updating host…"
+                          : `Update host to ${formatAppVersion(viewerVersion)}`}
+                      </span>
+                    </button>
+                  </>
+                )}
                 <div className="viewer-menu-sep" />
                 {inputAllowed && (
                   <button

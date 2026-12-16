@@ -95,6 +95,10 @@ export default function App() {
   const [viewOnly, setViewOnly] = useState(false);
   const viewOnlyRef = useRef(viewOnly);
   viewOnlyRef.current = viewOnly;
+  /** Global hotkey-armed mode exposing one-click updates for older hosts. */
+  const [remoteUpdateEnabled, setRemoteUpdateEnabled] = useState(false);
+  const remoteUpdateEnabledRef = useRef(remoteUpdateEnabled);
+  remoteUpdateEnabledRef.current = remoteUpdateEnabled;
   const [approvalWaiting, setApprovalWaiting] = useState<ApprovalWaiting | null>(
     null,
   );
@@ -267,6 +271,33 @@ export default function App() {
         next
           ? "View-only mode enabled for all sessions"
           : "Full control enabled for all sessions",
+        next ? "info" : "success",
+      );
+    };
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [notify]);
+
+  // Global shortcut: Ctrl+Alt+U (Cmd+Alt+U on macOS) arms one-click remote
+  // host updates. Each session whose host reports an older version then shows
+  // an Update host action; the host is only asked to update when clicked.
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.repeat) return;
+      if (!(event.ctrlKey || event.metaKey) || !event.altKey || event.shiftKey) {
+        return;
+      }
+      if (event.code !== "KeyU" && event.key.toLowerCase() !== "u") return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      const next = !remoteUpdateEnabledRef.current;
+      remoteUpdateEnabledRef.current = next;
+      setRemoteUpdateEnabled(next);
+      notify(
+        next
+          ? "Remote update mode enabled — Update host buttons are shown for older hosts"
+          : "Remote update mode disabled",
         next ? "info" : "success",
       );
     };
@@ -1244,6 +1275,9 @@ export default function App() {
                   active={isActive}
                   reconnecting={session.reconnecting}
                   viewOnly={viewOnly}
+                  viewerVersion={local?.version || ""}
+                  remoteUpdateEnabled={remoteUpdateEnabled}
+                  onNotify={notify}
                   mobile={isMobilePlatform(local?.platform)}
                   onViewOnlyChange={setViewOnly}
                   onClose={() => closeSession(session.info.viewerId)}

@@ -130,6 +130,31 @@ export function formatAppVersion(version: string): string {
   return build ? `build ${build[1]}` : `v${version}`;
 }
 
+/**
+ * True when `version` is strictly older than `other`. Versions are compared
+ * numerically component by component; missing components count as zero. Used
+ * to decide whether a remote host is on an older build than this viewer.
+ */
+export function isOlderVersion(version: string, other: string): boolean {
+  const parse = (value: string) =>
+    value
+      .trim()
+      .replace(/^v/i, "")
+      .split(/[^0-9]+/)
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((part) => Number.parseInt(part, 10));
+  const left = parse(version);
+  const right = parse(other);
+  if (!left.length || !right.length) return false;
+  for (let index = 0; index < 3; index += 1) {
+    const a = left[index] ?? 0;
+    const b = right[index] ?? 0;
+    if (a !== b) return a < b;
+  }
+  return false;
+}
+
 /** True on Android and iOS, where rDesk is a viewer only. */
 export function isMobilePlatform(platform: string | undefined): boolean {
   return platform === "android" || platform === "ios";

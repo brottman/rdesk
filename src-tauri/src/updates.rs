@@ -371,6 +371,28 @@ pub fn install_update(app: tauri::AppHandle, path: String) -> Result<(), String>
     Ok(())
 }
 
+/// Check GitHub, download and verify the newest installer, then start it.
+/// Used by the authenticated viewer's one-click remote host update request.
+#[cfg(windows)]
+pub async fn install_remote_update(app: AppHandle) -> Result<String, String> {
+    let check = check_for_update(app.clone()).await?;
+    if !check.available {
+        return Err(format!(
+            "rDesk {} is already up to date",
+            check.current_version
+        ));
+    }
+    let url = check
+        .download_url
+        .ok_or_else(|| "This release has no installer to download.".to_string())?;
+    let file_name = check
+        .file_name
+        .ok_or_else(|| "This release has no installer file name.".to_string())?;
+    let path = download_update(app.clone(), url, file_name, check.sha256).await?;
+    install_update(app, path)?;
+    Ok(format!("Installing rDesk {}", check.latest_version))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

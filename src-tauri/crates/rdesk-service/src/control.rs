@@ -157,6 +157,10 @@ async fn handle_connection(
                         pending_requests.remove(&request_id);
                         hub.close_approval(&request_id);
                     }
+                    Ok(AgentControl::RequestUpdate) => {
+                        hub.request_update_install();
+                        log::write("viewer requested an immediate host update");
+                    }
                     Ok(AgentControl::SendSas) => {
                         // The service process is a real Windows service, so
                         // it can generate SAS under the services-only

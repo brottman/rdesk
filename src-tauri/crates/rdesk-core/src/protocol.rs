@@ -204,6 +204,10 @@ pub enum ClientMsg {
     SelectDisplay {
         index: usize,
     },
+    /// The authenticated viewer asks this host to install the newest rDesk
+    /// release immediately. Hosts without a self-update path ignore it or
+    /// answer with an error.
+    RemoteUpdate,
     Bye,
     /// Commands added by newer viewers are ignored by older hosts instead of
     /// ending the session. Serde requires this to be the last variant.
@@ -304,6 +308,12 @@ pub enum ServerMsg {
         reason: String,
     },
     Info {
+        message: String,
+    },
+    /// The host accepted or rejected a viewer-requested immediate update.
+    UpdateResult {
+        ok: bool,
+        #[serde(default)]
         message: String,
     },
     /// The remote clipboard changed to this text.
@@ -610,8 +620,21 @@ mod tests {
     }
 
     #[test]
-    fn file_transfer_control_messages_round_trip() {
-        let pause: ClientMsg = serde_json::from_str(
+    fn remote_update_command_and_result_round_trip() {
+        let msg: ClientMsg = serde_json::from_str(r#"{"t":"remote_update"}"#).unwrap();
+        assert!(matches!(msg, ClientMsg::RemoteUpdate));
+        let result = ServerMsg::UpdateResult {
+            ok: true,
+            message: "Updating".to_string(),
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["type"], "update_result");
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["message"], "Updating");
+    }
+
+    #[test]
+    fn file_transfer_control_messages_round_trip() {        let pause: ClientMsg = serde_json::from_str(
             r#"{"t":"file_transfer_pause","transferId":7,"paused":true}"#,
         )
         .unwrap();

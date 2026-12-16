@@ -58,4 +58,11 @@ pub trait HostEvents: Send + Sync + 'static {
     fn send_sas(&self) -> Result<(), String> {
         crate::sas::send()
     }
+
+    /// Installs the newest release immediately after an authenticated viewer
+    /// request. Implementations without self-update support return an error
+    /// that is shown to the viewer.
+    fn request_update(&self) -> Result<(), String> {
+        Err("Remote update is not supported on this host".to_string())
+    }
 }

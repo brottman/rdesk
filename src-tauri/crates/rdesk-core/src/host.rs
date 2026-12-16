@@ -1542,6 +1542,33 @@ pub async fn session(
                             });
                         }
                     }
+                    Some(ViewerInput::Message(ClientMsg::RemoteUpdate)) => {
+                        let (ok, message, log) = if !allow_input.load(Ordering::Relaxed) {
+                            (
+                                false,
+                                "Remote update requires full-control input on the host"
+                                    .to_string(),
+                                "viewer requested remote update but host input is disabled"
+                                    .to_string(),
+                            )
+                        } else {
+                            match events.request_update() {
+                                Ok(()) => (
+                                    true,
+                                    "Host update started — the host will restart shortly"
+                                        .to_string(),
+                                    "viewer requested an immediate host update".to_string(),
+                                ),
+                                Err(err) => (
+                                    false,
+                                    err.clone(),
+                                    format!("viewer requested an immediate host update: {err}"),
+                                ),
+                            }
+                        };
+                        events.log(log);
+                        let _ = ctrl_tx.send(ServerMsg::UpdateResult { ok, message });
+                    }
                     Some(ViewerInput::Message(ClientMsg::Ping { stamp })) => {
                         seen_client_ping = true;
                         let _ = ctrl_tx.send(ServerMsg::Pong { t: stamp });

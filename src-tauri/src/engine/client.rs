@@ -911,6 +911,13 @@ pub async fn run(
                                     "message": message,
                                 }).to_string()));
                             }
+                            Ok(ServerMsg::UpdateResult { ok, message }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "update_result",
+                                    "ok": ok,
+                                    "message": message,
+                                }).to_string()));
+                            }
                             Ok(ServerMsg::Clipboard { text }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "clipboard",
@@ -1040,6 +1047,7 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::Pong { .. } => "pong",
         ServerMsg::AccessDecision { .. } => "access decision",
         ServerMsg::Info { .. } => "info",
+        ServerMsg::UpdateResult { .. } => "update result",
         ServerMsg::Clipboard { .. } => "clipboard",
         ServerMsg::FileList { .. } => "file list",
         ServerMsg::FileStart { .. } => "file start",

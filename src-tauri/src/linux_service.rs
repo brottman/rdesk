@@ -746,6 +746,11 @@ impl HostEvents for ServiceAgentEvents {
     }
 
     fn close_approval(&self, _request_id: &str) {}
+
+    fn request_update(&self) -> Result<(), String> {
+        Err("This Linux host cannot self-update; update rDesk with its package manager"
+            .to_string())
+    }
 }
 
 #[cfg(test)]
