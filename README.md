@@ -44,11 +44,13 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
   The Linux host captures the KDE screen with ScreenShot2 and streams full-frame JPEG at the
   selected preset. On Windows the pointer is drawn locally from the host's cursor shape so it
   never waits for a frame; the Linux capture includes the pointer in the frame.
-- **Automatic display fitting** — the viewer tells the host how much room the remote screen
-  has, and the host switches the shared display to the closest supported resolution for the
-  viewer's window (and back to the previous mode when the session ends). The size is reported
-  in logical pixels and newer hosts also apply their own display scaling, so a high-DPI
-  viewer does not shrink the remote UI.
+- **Viewer-side display selection** — when the host has multiple displays, the viewer's
+  **Controls → Display** menu lists each monitor plus **All displays**, a single
+  composite stream of the host's whole virtual desktop. Switching happens live without
+  reconnecting or changing a host setting; the host's display setting is only the
+  starting/default display. The viewer scales the stream locally to fit and remembers
+  the display chosen for each host. **All displays** shows every monitor at the same
+  time in its host layout; gaps or different display sizes appear as empty areas.
 - **Mouse and keyboard control** through Win32 `SendInput`.
 - **Remote Windows sign-in** — the service host follows the lock and sign-in screens, swipes
   up the lock-screen curtain when needed, and the viewer can type a saved account and
@@ -77,7 +79,7 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
   **Remember password** toggle, and the password is saved only after the host accepts.
   They are encrypted at rest with Windows DPAPI, keyed by the remote 9-digit ID, and can
   be managed or forgotten in Settings.
-- **Local settings** for device ID, password, ports, display, auto-start, and input policy.
+- **Local settings** for device ID, password, ports, default display, auto-start, and input policy.
 - **Session tabs** — keep several remote connections open and switch between them; background
   tabs stay connected without decoding frames.
 - **Full-window viewer** with no toolbar chrome; close a session from its tab.
@@ -338,7 +340,12 @@ Host                                              Viewer
   writes the raw image into a memfd, scales it to the preset width, and JPEG-encodes it.
   Pointer and keyboard events go to a pair of uinput virtual devices, so the same path
   works under Wayland and X11. Monitor geometry comes from `kscreen-doctor` (with an
-  `xrandr` fallback) and is used to map normalized viewer coordinates onto the desktop.
+  `xrandr` fallback) and is used to map normalized viewer coordinates onto the selected
+  display or the combined layout for **All displays**.
+- The host advertises its display list to the viewer and re-enumerates it every few
+  seconds and whenever the viewer requests a switch. If a monitor is added, removed, or
+  rearranged, the updated list is sent to the viewer; if the active monitor disappears,
+  the session falls back to the primary display automatically.
 
 See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
 
@@ -515,9 +522,13 @@ and hash without uploading, `-Repo` and `-Tag` to publish somewhere else, and `-
 not carry the version in `tauri.conf.json`, because publishing an old build under a new number
 would make every copy offer the same update forever.
 
-A copy running anything older opens the update prompt on its next launch and can also be
-checked by hand from Settings → **Updates** → **Check for updates**. **Install now** downloads
-the installer, verifies the SHA-256 GitHub reports for the asset (or the published sidecar), and
+A copy running anything older checks GitHub on launch and can also be checked by hand from
+Settings → **Updates** → **Check for updates**. On a service-managed Windows install with
+automatic updates enabled (the default), the service downloads, verifies, and applies updates
+silently as SYSTEM once no remote session is active; the launch-time update prompt is skipped
+because no user action is needed. Manual checks and installs from Settings or the tray, and
+disabling automatic updates, still show the update prompt. **Install now** downloads the
+installer, verifies the SHA-256 GitHub reports for the asset (or the published sidecar), and
 starts it in silent update mode (`/S /UPDATE /R`): the app quits, the NSIS installer replaces the
 old build without any dialog, and the new build reopens when it is done. There is no signing key:
 downloads are checksummed, and the release assets are public but unsigned.
@@ -550,8 +561,13 @@ Windows-only.
   allows it; otherwise run rDesk at the same integrity level as the apps you control.
 - **The Linux host is KDE Plasma 6 only.** Capture calls KWin's ScreenShot2 D-Bus API, so
   GNOME, Sway, and other compositors can run the viewer but cannot host. ScreenShot2
-  captures the active screen; multi-monitor capture follows the display selected in rDesk
-  but pointer mapping assumes the displays share a desktop origin.
+  captures the active screen, or composites all displays for the viewer's **All displays**
+  choice; pointer mapping follows the selected display or the combined virtual-desktop
+  bounds.
+- **All displays is a software composite.** On Windows it uses GDI BitBlt over the virtual
+  desktop rather than DXGI/WGC, so it does not use hardware H.264 and costs more CPU than a
+  single-monitor stream. On Linux/KDE it captures each monitor and composites them into one
+  full-frame JPEG.
 - **The Linux host streams full-frame JPEG.** There is no dirty-region crop, hardware
   H.264, or automatic display resizing. On a large display this costs more CPU and
   bandwidth than the Windows service host.

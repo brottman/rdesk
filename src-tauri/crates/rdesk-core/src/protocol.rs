@@ -23,7 +23,7 @@ pub struct Mods {
 }
 
 /// One display the host offers to viewers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayInfo {
     pub index: usize,

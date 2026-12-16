@@ -186,6 +186,173 @@ impl CaptureStream {
     }
 }
 
+enum SwitchResult {
+    Switched,
+    /// The new display failed, but the previous capture is running again.
+    Restored(String),
+    /// The new display failed and the previous capture could not be restored.
+    Lost(String),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn switch_capture(
+    capture_stream: &mut CaptureStream,
+    current_monitor: &mut Monitor,
+    next_monitor: &Monitor,
+    desktop_following: bool,
+    video_requested: bool,
+    live: &Arc<capture::LiveSettings>,
+    frame_tx: &mpsc::Sender<Frame>,
+    ctrl_tx: &mpsc::UnboundedSender<ServerMsg>,
+    capture_error_tx: &mpsc::UnboundedSender<String>,
+    events: &Arc<dyn HostEvents>,
+) -> SwitchResult {
+    if video_requested && desktop_following {
+        // Stop the old decoder before the capture thread changes monitors so
+        // stale reference frames cannot cross into the new stream.
+        let _ = ctrl_tx.send(ServerMsg::VideoMode {
+            enabled: false,
+            codec: String::new(),
+            width: 0,
+            height: 0,
+            generation: 0,
+        });
+    }
+    capture_stream.stop();
+    let previous = current_monitor.clone();
+    match CaptureStream::start(
+        next_monitor,
+        desktop_following,
+        live.clone(),
+        frame_tx.clone(),
+        ctrl_tx.clone(),
+        capture_error_tx.clone(),
+    ) {
+        Ok(stream) => {
+            if let Some(note) = stream.session.startup_note() {
+                events.log(format!("host capture fallback: {note}"));
+            }
+            events.log(format!(
+                "host capture switched to {} ({})",
+                monitor_label(next_monitor),
+                stream.session.backend_name()
+            ));
+            *capture_stream = stream;
+            *current_monitor = next_monitor.clone();
+            SwitchResult::Switched
+        }
+        Err(err) => {
+            events.log(format!(
+                "could not switch to {}: {err}",
+                monitor_label(next_monitor)
+            ));
+            match CaptureStream::start(
+                &previous,
+                desktop_following,
+                live.clone(),
+                frame_tx.clone(),
+                ctrl_tx.clone(),
+                capture_error_tx.clone(),
+            ) {
+                Ok(stream) => {
+                    *capture_stream = stream;
+                    SwitchResult::Restored(err)
+                }
+                Err(restore_err) => {
+                    let message = format!(
+                        "Screen capture could not restart: {err}; restoring the previous \
+                         display failed: {restore_err}"
+                    );
+                    events.log(message.clone());
+                    SwitchResult::Lost(message)
+                }
+            }
+        }
+    }
+}
+
+/// Re-enumerates the host's displays and keeps the viewer's list and the
+/// session's capture selection in sync. Returns the updated monitor and
+/// selection when the viewer should be told about a change, or `Err` when
+/// capture could not be restored after the selected display disappeared.
+#[allow(clippy::too_many_arguments)]
+fn sync_displays(
+    fresh: Vec<Monitor>,
+    session_monitors: &mut Vec<Monitor>,
+    displays: &mut Vec<DisplayInfo>,
+    selected_display: &mut usize,
+    current_monitor: &mut Monitor,
+    capture_stream: &mut CaptureStream,
+    desktop_following: bool,
+    video_requested: bool,
+    live: &Arc<capture::LiveSettings>,
+    frame_tx: &mpsc::Sender<Frame>,
+    ctrl_tx: &mpsc::UnboundedSender<ServerMsg>,
+    capture_error_tx: &mpsc::UnboundedSender<String>,
+    events: &Arc<dyn HostEvents>,
+) -> Result<Option<(Monitor, usize)>, String> {
+    if fresh.is_empty() || fresh == *session_monitors {
+        return Ok(None);
+    }
+    let fresh_displays = session_displays(&fresh);
+    let selected_valid = if *selected_display == capture::ALL_MONITORS_INDEX {
+        fresh.len() > 1
+    } else {
+        fresh
+            .iter()
+            .any(|monitor| monitor.index == *selected_display)
+    };
+    if selected_valid {
+        let Some(resolved) = resolve_display(&fresh, *selected_display) else {
+            return Ok(None);
+        };
+        *session_monitors = fresh;
+        *displays = fresh_displays;
+        *current_monitor = resolved.clone();
+        return Ok(Some((resolved, *selected_display)));
+    }
+
+    let Some(fallback) = fresh
+        .iter()
+        .find(|monitor| monitor.primary)
+        .or_else(|| fresh.first())
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    events.log(format!(
+        "selected display {} is no longer available; falling back to {}",
+        *selected_display,
+        monitor_label(&fallback)
+    ));
+    match switch_capture(
+        capture_stream,
+        current_monitor,
+        &fallback,
+        desktop_following,
+        video_requested,
+        live,
+        frame_tx,
+        ctrl_tx,
+        capture_error_tx,
+        events,
+    ) {
+        SwitchResult::Switched => {
+            *session_monitors = fresh;
+            *displays = fresh_displays;
+            *selected_display = fallback.index;
+            Ok(Some((fallback, *selected_display)))
+        }
+        SwitchResult::Restored(err) => {
+            events.log(format!(
+                "could not fall back after display change: {err}; keeping previous capture"
+            ));
+            Ok(None)
+        }
+        SwitchResult::Lost(message) => Err(message),
+    }
+}
+
 enum ViewerInput {
     Message(ClientMsg),
     Closed,
@@ -479,11 +646,11 @@ pub async fn session(
     } else {
         format!("{viewer_name} · {peer}")
     };
-    let session_monitors = match capture::list_monitors() {
+    let mut session_monitors = match capture::list_monitors() {
         Ok(monitors) if !monitors.is_empty() => monitors,
         _ => vec![cfg.monitor.clone()],
     };
-    let displays = session_displays(&session_monitors);
+    let mut displays = session_displays(&session_monitors);
     let mut selected_display = if cfg.monitor.index == capture::ALL_MONITORS_INDEX
         && session_monitors.len() > 1
     {
@@ -683,6 +850,7 @@ pub async fn session(
     // would otherwise freeze the image until someone reconnected by hand).
     let mut last_client_seen = TokioInstant::now();
     let mut seen_client_ping = false;
+    let mut next_display_refresh = TokioInstant::now() + Duration::from_secs(5);
 
     let result: Result<(), String> = loop {
         tokio::select! {
@@ -697,6 +865,57 @@ pub async fn session(
                     let message = "The viewer stopped responding".to_string();
                     let _ = ctrl_tx.send(ServerMsg::Error { message: message.clone() });
                     break Err(message);
+                }
+                if TokioInstant::now() >= next_display_refresh {
+                    next_display_refresh = TokioInstant::now() + Duration::from_secs(5);
+                    if let Ok(fresh) = capture::list_monitors() {
+                        match sync_displays(
+                            fresh,
+                            &mut session_monitors,
+                            &mut displays,
+                            &mut selected_display,
+                            &mut current_monitor,
+                            &mut capture_stream,
+                            cfg.desktop_following,
+                            start.4,
+                            &live,
+                            &frame_tx,
+                            &ctrl_tx,
+                            &capture_error_tx,
+                            &events,
+                        ) {
+                            Ok(Some((monitor, selected))) => {
+                                current_monitor = monitor.clone();
+                                selected_display = selected;
+                                if let Some(worker) = input_worker.as_ref() {
+                                    worker.set_monitor(monitor.clone());
+                                }
+                                if let Some(state) = input_state.as_mut() {
+                                    state.set_monitor(monitor.clone());
+                                }
+                                events.log(format!(
+                                    "display configuration changed; now showing {}",
+                                    monitor_label(&monitor)
+                                ));
+                                events.status(HostStatusUpdate::Connected {
+                                    peer: peer_label.clone(),
+                                    monitor: monitor_label(&monitor),
+                                    allow_input: cfg.allow_input.load(Ordering::Relaxed),
+                                });
+                                let _ = ctrl_tx.send(ServerMsg::Displays {
+                                    displays: displays.clone(),
+                                    selected: selected_display,
+                                });
+                            }
+                            Ok(None) => {}
+                            Err(message) => {
+                                let _ = ctrl_tx.send(ServerMsg::Error {
+                                    message: message.clone(),
+                                });
+                                break Err(message);
+                            }
+                        }
+                    }
                 }
                 let frames = frames_sent.swap(0, Ordering::Relaxed);
                 let bytes = bytes_sent.swap(0, Ordering::Relaxed);
@@ -991,6 +1210,53 @@ pub async fn session(
                     }
                     Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
                     Some(ViewerInput::Message(ClientMsg::SelectDisplay { index })) => {
+                        // Refresh first so a monitor added, removed, or
+                        // rearranged since the last periodic scan is reflected
+                        // before resolving the requested index.
+                        if let Ok(fresh) = capture::list_monitors() {
+                            match sync_displays(
+                                fresh,
+                                &mut session_monitors,
+                                &mut displays,
+                                &mut selected_display,
+                                &mut current_monitor,
+                                &mut capture_stream,
+                                cfg.desktop_following,
+                                start.4,
+                                &live,
+                                &frame_tx,
+                                &ctrl_tx,
+                                &capture_error_tx,
+                                &events,
+                            ) {
+                                Ok(Some((monitor, selected))) => {
+                                    current_monitor = monitor.clone();
+                                    selected_display = selected;
+                                    if let Some(worker) = input_worker.as_ref() {
+                                        worker.set_monitor(monitor.clone());
+                                    }
+                                    if let Some(state) = input_state.as_mut() {
+                                        state.set_monitor(monitor.clone());
+                                    }
+                                    events.status(HostStatusUpdate::Connected {
+                                        peer: peer_label.clone(),
+                                        monitor: monitor_label(&monitor),
+                                        allow_input: cfg.allow_input.load(Ordering::Relaxed),
+                                    });
+                                    let _ = ctrl_tx.send(ServerMsg::Displays {
+                                        displays: displays.clone(),
+                                        selected: selected_display,
+                                    });
+                                }
+                                Ok(None) => {}
+                                Err(message) => {
+                                    let _ = ctrl_tx.send(ServerMsg::Error {
+                                        message: message.clone(),
+                                    });
+                                    break Err(message);
+                                }
+                            }
+                        }
                         if index == selected_display {
                             let _ = ctrl_tx.send(ServerMsg::Displays {
                                 displays: displays.clone(),
@@ -1001,47 +1267,30 @@ pub async fn session(
                                 "viewer requested display {}",
                                 monitor_label(&next_monitor)
                             ));
-                            if start.4 && cfg.desktop_following {
-                                let _ = ctrl_tx.send(ServerMsg::VideoMode {
-                                    enabled: false,
-                                    codec: String::new(),
-                                    width: 0,
-                                    height: 0,
-                                    generation: 0,
-                                });
-                            }
-                            capture_stream.stop();
-                            let previous_monitor = current_monitor.clone();
-                            let previous_selected = selected_display;
-                            match CaptureStream::start(
+                            match switch_capture(
+                                &mut capture_stream,
+                                &mut current_monitor,
                                 &next_monitor,
                                 cfg.desktop_following,
-                                live.clone(),
-                                frame_tx.clone(),
-                                ctrl_tx.clone(),
-                                capture_error_tx.clone(),
+                                start.4,
+                                &live,
+                                &frame_tx,
+                                &ctrl_tx,
+                                &capture_error_tx,
+                                &events,
                             ) {
-                                Ok(stream) => {
-                                    if let Some(note) = stream.session.startup_note() {
-                                        events.log(format!("host capture fallback: {note}"));
-                                    }
-                                    events.log(format!(
-                                        "host capture switched to {} ({})",
-                                        monitor_label(&next_monitor),
-                                        stream.session.backend_name()
-                                    ));
-                                    capture_stream = stream;
-                                    current_monitor = next_monitor.clone();
+                                SwitchResult::Switched => {
                                     selected_display = index;
+                                    let active = current_monitor.clone();
                                     if let Some(worker) = input_worker.as_ref() {
-                                        worker.set_monitor(next_monitor.clone());
+                                        worker.set_monitor(active.clone());
                                     }
                                     if let Some(state) = input_state.as_mut() {
-                                        state.set_monitor(next_monitor.clone());
+                                        state.set_monitor(active.clone());
                                     }
                                     events.status(HostStatusUpdate::Connected {
                                         peer: peer_label.clone(),
-                                        monitor: monitor_label(&next_monitor),
+                                        monitor: monitor_label(&active),
                                         allow_input: cfg
                                             .allow_input
                                             .load(Ordering::Relaxed),
@@ -1051,43 +1300,22 @@ pub async fn session(
                                         selected: selected_display,
                                     });
                                 }
-                                Err(err) => {
-                                    events.log(format!(
-                                        "could not switch to {}: {err}",
-                                        monitor_label(&next_monitor)
-                                    ));
-                                    match CaptureStream::start(
-                                        &previous_monitor,
-                                        cfg.desktop_following,
-                                        live.clone(),
-                                        frame_tx.clone(),
-                                        ctrl_tx.clone(),
-                                        capture_error_tx.clone(),
-                                    ) {
-                                        Ok(stream) => {
-                                            capture_stream = stream;
-                                            let _ = ctrl_tx.send(ServerMsg::Info {
-                                                message: format!(
-                                                    "Could not switch display: {err}"
-                                                ),
-                                            });
-                                            let _ = ctrl_tx.send(ServerMsg::Displays {
-                                                displays: displays.clone(),
-                                                selected: previous_selected,
-                                            });
-                                        }
-                                        Err(restore_err) => {
-                                            let message = format!(
-                                                "Screen capture could not restart: {err}; \
-                                                 restoring the previous display failed: \
-                                                 {restore_err}"
-                                            );
-                                            let _ = ctrl_tx.send(ServerMsg::Error {
-                                                message: message.clone(),
-                                            });
-                                            break Err(message);
-                                        }
-                                    }
+                                SwitchResult::Restored(err) => {
+                                    let _ = ctrl_tx.send(ServerMsg::Info {
+                                        message: format!(
+                                            "Could not switch display: {err}"
+                                        ),
+                                    });
+                                    let _ = ctrl_tx.send(ServerMsg::Displays {
+                                        displays: displays.clone(),
+                                        selected: selected_display,
+                                    });
+                                }
+                                SwitchResult::Lost(message) => {
+                                    let _ = ctrl_tx.send(ServerMsg::Error {
+                                        message: message.clone(),
+                                    });
+                                    break Err(message);
                                 }
                             }
                         } else {

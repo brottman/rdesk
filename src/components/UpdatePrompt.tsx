@@ -20,18 +20,24 @@ export function UpdatePrompt() {
   // because this component mounts outside the app's config state.
   const [serviceManaged, setServiceManaged] = useState(false);
   const [autoUpdate, setAutoUpdate] = useState(false);
+  const [prefsReady, setPrefsReady] = useState(false);
+  const silentAutoRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
     void Promise.allSettled([api.getLocalInfo(), api.getConfig()]).then(
       ([localResult, configResult]) => {
         if (cancelled) return;
-        if (localResult.status === "fulfilled") {
-          setServiceManaged(localResult.value.serviceMode);
-        }
-        if (configResult.status === "fulfilled") {
-          setAutoUpdate(configResult.value.autoUpdate);
-        }
+        const service =
+          localResult.status === "fulfilled" && localResult.value.serviceMode;
+        const auto =
+          configResult.status === "fulfilled" && configResult.value.autoUpdate;
+        setServiceManaged(service);
+        setAutoUpdate(auto);
+        // The service updates silently in the background; do not raise a
+        // launch-time dialog for it. Manual checks still show results.
+        silentAutoRef.current = service && auto;
+        setPrefsReady(true);
       },
     );
     return () => {
@@ -39,14 +45,14 @@ export function UpdatePrompt() {
     };
   }, []);
 
-  const runCheck = useCallback(() => {
+  const runCheck = useCallback((manual = false) => {
     return api
       .checkForUpdate()
       .then((result) => {
-        if (result.available) {
-          setUpdate(result);
-          setHidden(false);
-        }
+        if (!result.available) return;
+        if (!manual && silentAutoRef.current) return;
+        setUpdate(result);
+        setHidden(false);
       })
       .catch(() => {
         // Offline, or GitHub is not reachable from here.
@@ -56,24 +62,34 @@ export function UpdatePrompt() {
   runCheckRef.current = runCheck;
 
   useEffect(() => {
+    // Wait until we know whether the service handles updates silently, so the
+    // startup check can stay quiet on service-managed automatic installs.
+    if (!prefsReady) return;
     // On Android and iOS the backend reports no update (those builds come from
     // the platform's store), so this stays silent there by itself.
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      if (!cancelled) void runCheckRef.current();
+      if (!cancelled) void runCheckRef.current(false);
     }, CHECK_DELAY_MS);
-
-    // The tray menu's "Check for updates" re-runs the same check on demand.
-    let unlisten: (() => void) | undefined;
-    listen("tray-check-updates", () => void runCheckRef.current())
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => undefined);
-
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+    };
+  }, [prefsReady]);
+
+  useEffect(() => {
+    // The tray menu's "Check for updates" re-runs the check on demand and
+    // always shows the result, even when automatic updates are silent.
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    listen("tray-check-updates", () => void runCheckRef.current(true))
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
       unlisten?.();
     };
   }, []);

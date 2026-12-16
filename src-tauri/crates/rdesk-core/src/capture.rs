@@ -2,7 +2,7 @@ use serde::Serialize;
 
 use crate::protocol::CaptureSettings;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Monitor {
     pub index: usize,
