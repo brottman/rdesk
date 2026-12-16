@@ -61,6 +61,30 @@ interface HostEntry {
   book?: AddressBookEntry;
 }
 
+/** Returns the 9-digit device ID from an explicit ID or a target string. */
+function hostIdFor(hostId: string | undefined, target: string | undefined): string {
+  if (hostId) return hostId.replace(/[\s-]/g, "");
+  const clean = (target || "")
+    .trim()
+    .replace(/^relay:/i, "")
+    .replace(/[\s-]/g, "");
+  return /^[1-9]\d{8}$/.test(clean) ? clean : "";
+}
+
+/** A saved/recent host is online when it matches a live relay or LAN peer. */
+function hostIsOnline(
+  hostId: string | undefined,
+  target: string | undefined,
+  relayIds: Set<string>,
+  peerIds: Set<string>,
+  peerAddrs: Set<string>,
+): boolean {
+  const id = hostIdFor(hostId, target);
+  if (id && (relayIds.has(id) || peerIds.has(id))) return true;
+  const clean = (target || "").trim().replace(/^relay:/i, "");
+  return peerAddrs.has(clean);
+}
+
 interface HomePageProps {
   config: AppConfig;
   status: HostStatus | null;
@@ -143,6 +167,8 @@ export function HomePage({
   useEffect(() => {
     setRecent(readRecent());
     void scan();
+    const timer = window.setInterval(() => void scan(true), 15000);
+    return () => window.clearInterval(timer);
   }, []);
 
   // The Relay tab is hidden until its special hotkey reveals it.
@@ -156,14 +182,15 @@ export function HomePage({
     if (remoteUpdateEnabled && relayTabEnabled) setTab("relay");
   }, [remoteUpdateEnabled, relayTabEnabled]);
 
-  // The relay list is a live snapshot; only poll it while the hidden tab is
-  // actually enabled.
+  // The relay list is a live presence snapshot for both the Relay tab and the
+  // Online/Offline badges on Saved and Recent hosts, so poll it whenever a
+  // relay is configured even while the Relay tab itself is hidden.
   useEffect(() => {
-    if (!relayTabEnabled || !config.relayUrl.trim()) return;
+    if (!config.relayUrl.trim()) return;
     void loadRelayDevices();
     const timer = window.setInterval(() => void loadRelayDevices(), 10000);
     return () => window.clearInterval(timer);
-  }, [config.relayUrl, config.relaySecret, relayTabEnabled]);
+  }, [config.relayUrl, config.relaySecret]);
 
   useEffect(() => {
     const url = config.relayUrl.trim();
@@ -204,6 +231,19 @@ export function HomePage({
     [relayDevices, config.id],
   );
 
+  const relayOnlineIds = useMemo(
+    () => new Set(otherRelayDevices.map((device) => device.id)),
+    [otherRelayDevices],
+  );
+
+  const peerPresence = useMemo(
+    () => ({
+      ids: new Set(peers.map((peer) => peer.id)),
+      addrs: new Set(peers.map((peer) => `${peer.ip}:${peer.port}`)),
+    }),
+    [peers],
+  );
+
   // A self-connection is useful for testing but never belongs in the picker.
   const ownRecent = useMemo(
     () => recent.filter((item) => !config.id || item.hostId !== config.id),
@@ -236,13 +276,19 @@ export function HomePage({
               entry.label ||
               (entry.hostId ? formatId(entry.hostId) : entry.target),
             detail,
-            online: false,
+            online: hostIsOnline(
+              entry.hostId,
+              entry.target,
+              relayOnlineIds,
+              peerPresence.ids,
+              peerPresence.addrs,
+            ),
             busy: false,
             saved: !!entry.hostId && savedByHost.has(entry.hostId),
             book: entry,
           };
         }),
-    [addressBook, config.id, savedByHost],
+    [addressBook, config.id, savedByHost, relayOnlineIds, peerPresence],
   );
 
   const recentHostEntries = useMemo<HostEntry[]>(
@@ -253,12 +299,18 @@ export function HomePage({
           : `recent:${item.target}-${item.at}`,
         name: item.label,
         detail: `${item.hostId ? formatId(item.hostId) : item.target} \u00b7 ${relativeTime(item.at)}`,
-        online: false,
+        online: hostIsOnline(
+          item.hostId,
+          item.target,
+          relayOnlineIds,
+          peerPresence.ids,
+          peerPresence.addrs,
+        ),
         busy: false,
         saved: !!item.hostId && savedByHost.has(item.hostId),
         recent: item,
       })),
-    [ownRecent, savedByHost],
+    [ownRecent, savedByHost, relayOnlineIds, peerPresence],
   );
 
   const nearbyHostEntries = useMemo<HostEntry[]>(() => {
@@ -297,7 +349,7 @@ export function HomePage({
         ]
           .filter(Boolean)
           .join(" \u00b7 "),
-        online: !device.busy,
+        online: true,
         busy: device.busy,
         saved: savedByHost.has(device.id),
         relay: device,
@@ -323,21 +375,21 @@ export function HomePage({
     }
   }
 
-  async function scan() {
+  async function scan(silent = false) {
     if (scanningRef.current) return;
     scanningRef.current = true;
-    setScanning(true);
+    if (!silent) setScanning(true);
     try {
       const found = await api.discoverPeers(2400);
       setPeers(found);
-      if (found.length === 0) {
+      if (!silent && found.length === 0) {
         notify("No nearby devices answered. Ask the other device to start remote control.", "info");
       }
     } catch (error) {
-      notify(errorText(error), "error");
+      if (!silent) notify(errorText(error), "error");
     } finally {
       scanningRef.current = false;
-      setScanning(false);
+      if (!silent) setScanning(false);
     }
   }
 
@@ -469,15 +521,23 @@ export function HomePage({
                 </span>
                 <span className="device-detail">{entry.detail}</span>
                 <span className="device-card-foot">
-                  {entry.busy ? (
-                    <span className="saved-pill">In session</span>
-                  ) : entry.saved ? (
-                    <span className="saved-pill">
-                      <KeyRound size={11} /> Saved
+                  <span className="device-card-status">
+                    <span
+                      className={`presence-badge ${
+                        entry.online ? "online" : "offline"
+                      }`}
+                    >
+                      <span className="presence-dot" aria-hidden="true" />
+                      {entry.online ? "Online" : "Offline"}
                     </span>
-                  ) : (
-                    <span />
-                  )}
+                    {entry.busy ? (
+                      <span className="saved-pill">In session</span>
+                    ) : entry.saved ? (
+                      <span className="saved-pill">
+                        <KeyRound size={11} /> Saved
+                      </span>
+                    ) : null}
+                  </span>
                   <span className="peer-action">
                     {entry.busy ? "Busy" : "Use"}
                   </span>

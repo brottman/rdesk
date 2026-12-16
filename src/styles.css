@@ -2028,6 +2028,56 @@ code,
   gap: 8px;
 }
 
+.device-card-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.presence-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 3px 7px;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.presence-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.presence-badge.online {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: rgba(50, 190, 166, 0.28);
+}
+
+.presence-badge.online .presence-dot {
+  background: var(--green);
+  box-shadow: 0 0 5px var(--green);
+}
+
+.presence-badge.offline {
+  color: var(--muted);
+  background: rgba(var(--overlay-rgb), 0.05);
+  border-color: var(--border-soft);
+}
+
+.presence-badge.offline .presence-dot {
+  background: var(--dot-muted);
+}
+
 .device-card:hover .peer-action {
   opacity: 1;
 }
