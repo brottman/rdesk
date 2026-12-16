@@ -338,6 +338,8 @@ npm run build
 npm run tauri build -- --no-bundle
 # or build the complete Nix package, which also installs the desktop file and icon
 nix build .#rdesk
+# or build a standalone AppImage at ~/projects/rDesk.AppImage
+npm run build:appimage
 ```
 
 The Linux binary needs GTK 3 and WebKitGTK 4.1. With Nix, `nix develop` provides the
