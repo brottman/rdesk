@@ -4,7 +4,7 @@ default-members = ["."]
 resolver = "2"
 
 [workspace.package]
-version = "0.3.67"
+version = "0.3.68"
 
 [package]
 name = "rdesk"
@@ -72,6 +72,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Services",
 ] }
 windows-capture = "2.0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [profile.dev]
 opt-level = 1

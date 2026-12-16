@@ -8,9 +8,9 @@
 
 rDesk is an independent recreation of the RustDesk remote-control experience for
 trusted machines on a local network or through a relay you host yourself. It
-captures a desktop on the GPU with DXGI Desktop Duplication on Windows, or with
-KDE's ScreenShot2 API on Linux, streams JPEG crops or hardware H.264 over an
-AES-256-GCM encrypted channel, and injects mouse and keyboard input with Win32
+captures a desktop with DXGI Desktop Duplication on Windows, or KWin, GNOME Shell,
+wlroots (`grim`), or X11 on Linux, streams JPEG frames/crops or hardware H.264 over
+an AES-256-GCM encrypted channel, and injects mouse and keyboard input with Win32
 `SendInput` on Windows or a uinput virtual device on Linux.
 
 This is a **working MVP**, not a drop-in RustDesk replacement. Internet sessions work
@@ -18,7 +18,9 @@ through the optional self-hosted relay (`relay/`), but there is no hosted servic
 traversal/hole punching, or audio/chat.
 
 The Tauri viewer runs on Windows and Linux. The host is supported on Windows and on
-KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only for now.
+Linux (KDE Plasma, GNOME, wlroots, and X11); macOS is viewer-only for now. Linux also
+has a systemd host service that follows the active logind session, including the
+display-manager greeter before login.
 
 ## What works
 
@@ -45,9 +47,11 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
   Desktop Duplication and sends only the changed regions as cropped JPEG updates, which the
   viewer paints onto a persistent canvas. When the host has a hardware H.264 encoder, it offers
   a Media Foundation H.264 stream instead and the WebView2 viewer decodes it with WebCodecs.
-  The Linux host captures the KDE screen with ScreenShot2 and streams full-frame JPEG at the
-  selected preset. On Windows the pointer is drawn locally from the host's cursor shape so it
-  never waits for a frame; the Linux capture includes the pointer in the frame.
+  The Linux host captures through KWin ScreenShot2, GNOME Shell, wlroots `grim`, or X11
+  `XGetImage` and streams full-frame JPEG or hardware H.264 through FFmpeg (NVENC, VAAPI,
+  Quick Sync, or V4L2 M2M) when an encoder is available. On Windows the pointer is drawn
+  locally from the host's cursor shape so it never waits for a frame; the Linux capture
+  includes the pointer in the frame.
 - **Viewer-side display selection** — when the host has multiple displays, the viewer's
   **Controls → Display** menu lists each monitor plus **All displays**, a single
   composite stream of the host's whole virtual desktop. Switching happens live without
@@ -112,14 +116,13 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
 | --- | --- |
 | NAT traversal / hole punching / P2P | Not implemented; a self-hosted relay covers the internet case |
 | Hosted relay / accounts | Not implemented; you run your own relay with a shared secret |
-| H.264/VP9/AV1 or hardware video encoding | Hardware H.264 via Media Foundation (NVENC/AMF/Quick Sync) with WebCodecs decode on Windows; JPEG crops remain the fallback. The Linux host uses full-frame JPEG only. VP9/AV1 are not implemented |
+| H.264/VP9/AV1 or hardware video encoding | Hardware H.264 via Media Foundation (NVENC/AMF/Quick Sync) on Windows and FFmpeg NVENC/VAAPI/QSV/V4L2 M2M on Linux, decoded with WebCodecs; JPEG remains the fallback. VP9/AV1 are not implemented |
 | Audio, chat | Not implemented |
 | Terminal, port forwarding, camera view | Navigation placeholders only |
 | UAC secure desktop and SendSAS validation | SendSAS is implemented and policy-gated; end-to-end UAC/SAS validation is still pending. The console agent covers pre-login and lock-screen sessions |
-| Mobile / macOS host | Not implemented; Windows and KDE Plasma 6 on Linux are the supported hosts. The Android build is a **viewer only** |
+| Mobile / macOS host | Not implemented; Windows and Linux (KDE, GNOME, wlroots, X11) are the supported hosts. The Android build is a **viewer only** |
 | Android hosting | Not implemented; capture needs MediaProjection and input needs an AccessibilityService, so the APK can connect to a host but not serve as one |
-| Linux host on non-KDE desktops | Not implemented; capture uses KWin's `org.kde.KWin.ScreenShot2` API |
-| Linux H.264, display resizing, secure desktop, service mode | Not implemented; the Linux host runs in-process and uses uinput for input |
+| Linux dirty-region crops / display resizing | Not implemented; the Linux host sends full frames and the viewer scales locally. Wayland pre-login capture depends on the compositor exposing capture to the active greeter session |
 | RustDesk protocol compatibility | Not attempted; rDesk uses its own protocol |
 
 ## Requirements
@@ -133,14 +136,18 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
 
 **Linux host**
 
-- **KDE Plasma 6** on Wayland or X11. Capture uses KWin's ScreenShot2 D-Bus API, so
-  GNOME, Sway, and other desktops are viewer-only for now.
-- `kscreen-doctor` (part of Plasma) for display enumeration. If it is unavailable,
-  rDesk falls back to `xrandr` or a single 1920×1080 display.
-- Read/write access to `/dev/uinput` for the user running rDesk. The NixOS module in
-  `flake.nix` installs a `uaccess` udev rule; the Steam input rule on many systems
-  already grants it.
+- **KDE Plasma, GNOME, a wlroots compositor (Sway/Hyprland with `grim`), or X11.**
+  KDE uses `org.kde.KWin.ScreenShot2`, GNOME uses `org.gnome.Shell.Screenshot`, wlroots
+  uses `grim`, and X11 uses RandR/`XGetImage`.
+- Display enumeration uses `kscreen-doctor`, `wlr-randr --json`, `xrandr`, or X11 RandR.
+- **Hardware H.264** is available when `ffmpeg` has NVENC, VAAPI, Quick Sync, or V4L2 M2M;
+  otherwise the host falls back to full-frame JPEG.
+- Read/write access to `/dev/uinput` for the user running rDesk (or the active session
+  user for the system service). The NixOS module installs a `uaccess` udev rule; the
+  Steam input rule on many systems already grants it.
 - WebKitGTK 4.1 and GTK 3 at runtime (provided by the Nix package).
+- For the pre-login host service: `systemd-logind`, `loginctl`, and a root-writable
+  `/var/lib/rdesk/config.json` or `RDESK_CONFIG` path.
 
 **Viewer**
 
@@ -187,6 +194,11 @@ nix profile install .#rdesk
 
 # Or from a flake-based NixOS configuration
 programs.rdesk.enable = true;
+
+# Optional: run the host as a systemd system service, including the
+# display-manager greeter before login. Copy your config to /etc/rdesk/config.json
+# (root-only) or set services.rdesk-host.configFile.
+services.rdesk-host.enable = true;
 ```
 
 For a plain `/etc/nixos/configuration.nix`, add the package to the user or system
@@ -201,13 +213,18 @@ networking.firewall.allowedUDPPorts = [ 47101 ];
 ```
 
 Start rDesk, click **Start** under *This device*, and share the 9-digit ID exactly as
-on Windows. The Linux host captures the KDE screen and injects input through uinput, so
-no portal permission dialog is needed after the udev rule is in place. The relay, LAN
+on Windows. The Linux host captures the desktop and injects input through uinput, so no
+portal permission dialog is needed after the udev rule is in place. The relay, LAN
 discovery, encryption, approval prompt, address book, and session tabs work the same way.
+For pre-login access run `rdesk --linux-daemon` as a systemd service (or enable
+`services.rdesk-host`), with the host config at `/etc/rdesk/config.json` or
+`RDESK_CONFIG`; the daemon spawns a session helper as the user of the active logind
+session (greeter before login, desktop after). Service-mode approval requests are denied
+because there is no GUI prompt, so connect with the saved host password.
 
-Linux host limitations: full-frame JPEG only (no hardware H.264 or dirty-region
-crops), no automatic display resizing, no secure-desktop/login-screen capture, and no
-Windows service. The in-process host must stay running while a session is active.
+Linux host limitations: full-frame JPEG/H.264 only (no dirty-region crops), no automatic
+display resizing, and Wayland pre-login capture depends on the greeter compositor's
+capture API. Hardware H.264 requires `ffmpeg` with a supported hardware encoder.
 
 See [Linux notes](docs/LINUX.md) for the capture/input implementation, permissions, and
 troubleshooting.
@@ -330,7 +347,7 @@ Host                                              Viewer
 ┌────────────────────────────┐                    ┌────────────────────────────┐
 │ DXGI / WGC / GDI capture   │   AES-256-GCM      │ local WebSocket bridge     │
 │  → full + dirty JPEG crops  │◄──────────────────►│  → persistent canvas       │
-│  (Linux: KDE ScreenShot2)   │   password proof   │  ← pointer/keyboard events │
+│  (Linux: ScreenShot2/grim) │   password proof   │  ← pointer/keyboard events │
 │  → encrypted TCP records   │                    │                            │
 │  ← input events            │                    │ React + Tauri UI           │
 │  → Win32 SendInput / uinput│                    │                            │
@@ -358,12 +375,19 @@ Host                                              Viewer
   rectangles become up to 12 coalesced crops per frame; full-screen changes and periodic
   refreshes still use a full JPEG. Frames are bounded by a small channel so a slow network
   drops frames instead of growing memory.
-- The Linux host asks KWin for the active screen through `org.kde.KWin.ScreenShot2`,
-  writes the raw image into a memfd, scales it to the preset width, and JPEG-encodes it.
-  Pointer and keyboard events go to a pair of uinput virtual devices, so the same path
-  works under Wayland and X11. Monitor geometry comes from `kscreen-doctor` (with an
-  `xrandr` fallback) and is used to map normalized viewer coordinates onto the selected
-  display or the combined layout for **All displays**.
+- The Linux host captures through KWin ScreenShot2, GNOME Shell screenshot, wlroots
+  `grim`, or X11 `XGetImage`/RandR. It scales the frame to the preset width and encodes
+  either full-frame JPEG or hardware H.264 through FFmpeg (NVENC/VAAPI/QSV/V4L2 M2M),
+  falling back to JPEG when no encoder is usable. Pointer and keyboard events go to a
+  pair of uinput virtual devices, so the same path works under Wayland and X11. Monitor
+  geometry comes from `kscreen-doctor`, `wlr-randr`, `xrandr`, or RandR and is used to
+  map normalized viewer coordinates onto the selected display or the combined layout
+  for **All displays**.
+- The Linux system service (`rdesk --linux-daemon`) watches `systemd-logind` for the
+  active seat session and launches one helper as that session's user over an inherited
+  socketpair. The helper inherits the greeter or desktop environment (Wayland/X11/D-Bus)
+  and runs the normal host session; approvals are denied in service mode, so password
+  authentication is required.
 - The host advertises its display list to the viewer and re-enumerates it every few
   seconds and whenever the viewer requests a switch. If a monitor is added, removed, or
   rearranged, the updated list is sent to the viewer; if the active monitor disappears,
@@ -425,6 +449,7 @@ src-tauri/
   src/commands.rs          Tauri commands and runtime lifecycle
   src/config.rs            Local config, ID/password generation
   src/state.rs             App state, host/viewer handles, event emitters
+  src/linux_service.rs     Linux systemd host daemon and per-session helper
   src/service_client.rs    Windows service UI pipe (stub on other platforms)
   crates/rdesk-core/src/
     crypto.rs              X25519/HKDF approval, PBKDF2 fallback, AES-GCM records
@@ -432,14 +457,15 @@ src-tauri/
     discovery.rs           UDP LAN announcements and scanning
     wol.rs                 Wake-on-LAN magic packets and local ARP lookup
     capture.rs             Windows monitor enumeration, DXGI/WGC/GDI capture
-    capture_linux.rs       KDE ScreenShot2 capture and Linux monitor enumeration
+    capture_linux.rs       KWin/GNOME/grim/X11 capture and Linux monitors
+    video_linux.rs         FFmpeg hardware H.264 encoder pipe (Linux)
     video.rs               Media Foundation H.264 encoder (Windows)
     host.rs                Listener, session, capture pipeline, input handling
     input.rs               Win32 SendInput and the platform input workers
     input_linux.rs         uinput virtual mouse/keyboard
   crates/rdesk-service/    Windows host service
   crates/rdesk-agent/      Windows console-session agent
-nix/                       Nix package and desktop entry
+nix/                       Nix package, desktop entry, and Linux host unit
 flake.nix                  Nix package, dev shell, and NixOS module
 docs/                      Architecture, security, service and testing notes
 relay/                     optional self-hosted internet relay (separate crate)
@@ -471,10 +497,11 @@ npm run build
 nix build .#rdesk
 ```
 
-The Linux capture example enumerates displays, captures one frame through KWin, and
-writes `/tmp/opencode/rdesk-linux-frame.jpg`. The uinput path can be checked by starting
-the host and looking for `rDesk virtual mouse` and `rDesk virtual keyboard` in
-`/proc/bus/input/devices`.
+The Linux capture example enumerates displays, captures one frame through the detected
+compositor backend, and writes `/tmp/opencode/rdesk-linux-frame.jpg`. The uinput path
+can be checked by starting the host and looking for `rDesk virtual mouse` and
+`rDesk virtual keyboard` in `/proc/bus/input/devices`. The headless service can be tested
+from a desktop terminal with `./result/bin/rdesk --linux-daemon --config /tmp/rdesk-host.json`.
 
 ### Android APK
 
@@ -590,24 +617,25 @@ Windows-only.
 - **Ctrl+Alt+Delete and elevated windows** are not injectable from a normal-integrity
   process. The service agent can send Ctrl+Alt+Del with `SendSAS` when the machine policy
   allows it; otherwise run rDesk at the same integrity level as the apps you control.
-- **The Linux host is KDE Plasma 6 only.** Capture calls KWin's ScreenShot2 D-Bus API, so
-  GNOME, Sway, and other compositors can run the viewer but cannot host. ScreenShot2
-  captures the active screen, or composites all displays for the viewer's **All displays**
-  choice; pointer mapping follows the selected display or the combined virtual-desktop
-  bounds.
+- **Linux capture backends cover KDE, GNOME, wlroots, and X11.** KDE uses KWin's
+  ScreenShot2 D-Bus API, GNOME uses the Shell screenshot service (or X11 on GNOME X11),
+  wlroots compositors use `grim`, and X11 uses RandR/`XGetImage`. Wayland pre-login
+  capture still depends on the greeter compositor exposing its capture API.
 - **All displays is a software composite.** On Windows it uses GDI BitBlt over the virtual
   desktop rather than DXGI/WGC, so it costs more CPU than a single-monitor DXGI stream.
   When the viewer supports it, the composite is encoded with hardware H.264 (capped to the
   preset width); otherwise unchanged frames are skipped and changed areas are sent as
-  dirty-region JPEG crops. On Linux/KDE it captures each monitor and composites them into
-  one full-frame JPEG.
-- **The Linux host streams full-frame JPEG.** There is no dirty-region crop, hardware
-  H.264, or automatic display resizing. On a large display this costs more CPU and
-  bandwidth than the Windows service host.
+  dirty-region JPEG crops. On Linux it captures each monitor and composites them into one
+  full frame (hardware H.264 or JPEG).
+- **The Linux host sends full frames.** There are no dirty-region crops or automatic
+  display resizing. On a large display this costs more CPU and bandwidth than the Windows
+  service host; hardware H.264 through FFmpeg is used when an encoder is available.
 - **The Linux host needs `/dev/uinput` write access.** Without it the session still works
   view-only, but remote input is ignored. The NixOS module adds the `uaccess` rule.
-- **The Linux host is in-process.** There is no service or pre-login agent, so it stops
-  when rDesk exits and cannot control a display manager login screen.
+- **The Linux host service is path- and permission-bound.** `rdesk --linux-daemon` needs
+  systemd-logind for pre-login session discovery and spawns helpers as the active session
+  user. Service-mode approval prompts are denied; use the host password. In-process
+  hosting still stops when rDesk exits.
 - **Self-connect** (`127.0.0.1` on the same machine) works for diagnostics but creates a
   mirror and a pointer feedback loop. Use two machines for a real test.
 - **JPEG is bandwidth-heavy** compared with H.264/VP9. Hardware H.264 is used when the host

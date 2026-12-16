@@ -766,8 +766,9 @@ pub async fn session(
         // A newer viewer that asked for H.264 still understands this message.
         let _ = ctrl_tx.send(ServerMsg::StreamMode { partial: false });
     }
-    if start.4 && !cfg.desktop_following {
-        // The portable Windows Graphics Capture host has no H.264 path yet.
+    // The portable Windows host has no H.264 capture path. Linux advertises
+    // hardware H.264 through its own capture backends when ffmpeg has one.
+    if start.4 && !cfg.desktop_following && cfg!(windows) {
         let _ = ctrl_tx.send(ServerMsg::VideoMode {
             enabled: false,
             codec: String::new(),

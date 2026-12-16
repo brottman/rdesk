@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk"
-version = "0.3.67"
+version = "0.3.68"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -3354,6 +3354,7 @@ dependencies = [
  "futures-util",
  "hkdf",
  "hmac",
+ "libc",
  "pbkdf2",
  "rand 0.8.8",
  "rdesk-core",
@@ -3378,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-agent"
-version = "0.3.67"
+version = "0.3.68"
 dependencies = [
  "rdesk-core",
  "serde",
@@ -3389,7 +3390,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-core"
-version = "0.3.67"
+version = "0.3.68"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -3400,6 +3401,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "if-addrs",
+ "image",
  "jpeg-encoder",
  "libc",
  "pbkdf2",
@@ -3416,13 +3418,14 @@ dependencies = [
  "windows-capture",
  "windows-core",
  "windows-sys 0.61.2",
+ "x11rb",
  "x25519-dalek",
  "zbus",
 ]
 
 [[package]]
 name = "rdesk-probe"
-version = "0.3.67"
+version = "0.3.68"
 dependencies = [
  "rdesk-core",
  "serde_json",
@@ -3432,7 +3435,7 @@ dependencies = [
 
 [[package]]
 name = "rdesk-service"
-version = "0.3.67"
+version = "0.3.68"
 dependencies = [
  "base64 0.22.1",
  "rdesk-core",

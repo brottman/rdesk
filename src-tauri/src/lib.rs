@@ -9,6 +9,8 @@ mod service_client;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod platform;
 mod state;
+#[cfg(target_os = "linux")]
+pub mod linux_service;
 /// Desktop tray icon. Mobile has no tray, so it is compiled out there.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod tray;

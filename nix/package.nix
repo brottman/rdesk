@@ -11,6 +11,7 @@
   librsvg,
   openssl,
   libayatana-appindicator,
+  ffmpeg,
   # Optional relay preconfigured at build time so users never paste it into
   # Settings. Both must be set to take effect; empty leaves the relay off.
   relayUrl ? "",
@@ -44,7 +45,7 @@ let
   frontend = buildNpmPackage {
     pname = "rdesk-frontend";
     inherit version src;
-    npmDepsHash = "sha256-BOkwDWADcAB0MQQzuGAg4SzaB3snopnMt6EVOz0zG/I=";
+    npmDepsHash = "sha256-o2QhLa0MhwBiWZi7hYDnP8afUOZ1Uz0BiXQ+jbMxTM4=";
     npmBuildScript = "build";
     installPhase = ''
       runHook preInstall
@@ -106,14 +107,18 @@ rustPlatform.buildRustPackage {
     install -Dm644 ${../app-icon.png} $out/share/icons/hicolor/1024x1024/apps/rdesk.png
     install -Dm644 ${../src-tauri/icons/128x128.png} $out/share/icons/hicolor/128x128/apps/rdesk.png
     install -Dm644 ${./rdesk.desktop} $out/share/applications/rdesk.desktop
+    install -Dm644 ${./linux/rdesk-host.service} $out/lib/systemd/system/rdesk-host.service
+    sed -i "s|@out@|$out|g" $out/lib/systemd/system/rdesk-host.service
   '';
 
   # The tray icon dlopens libayatana-appindicator at runtime and it is in
   # neither the binary's RUNPATH nor the GApps wrapper's environment, so put
   # it on LD_LIBRARY_PATH explicitly (postFixup runs after GApps wrapping).
+  # FFmpeg is on PATH for the Linux host's hardware H.264 encoder pipe.
   postFixup = ''
     wrapProgram $out/bin/rdesk \
-      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ libayatana-appindicator ]}
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ libayatana-appindicator ]} \
+      --prefix PATH : ${lib.makeBinPath [ ffmpeg ]}
   '';
 
   meta = with lib; {

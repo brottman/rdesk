@@ -1,0 +1,17 @@
+[Unit]
+Description=rDesk Linux host service
+Documentation=https://github.com/brottman/rdesk/blob/main/docs/LINUX.md
+Wants=systemd-logind.service
+After=network-online.target systemd-logind.service display-manager.service
+
+[Service]
+Type=simple
+ExecStart=@out@/bin/rdesk --linux-daemon
+Restart=on-failure
+RestartSec=2
+StateDirectory=rdesk
+StateDirectoryMode=0700
+Environment=RDESK_CONFIG=/var/lib/rdesk/config.json
+
+[Install]
+WantedBy=multi-user.target

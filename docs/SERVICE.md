@@ -160,6 +160,25 @@ Design consequences:
 - Still to verify: UAC and `SendSAS`; monitor geometry changes across desktops.
 
 
+## Linux service mode
+
+On Linux `rdesk --linux-daemon` is the headless equivalent for boot and pre-login
+hosting (see `docs/LINUX.md`):
+
+- A root systemd service (`nix/linux/rdesk-host.service`) binds the normal host port,
+  runs LAN discovery and the optional relay, and uses `systemd-logind` to find the active
+  graphical session on the seat.
+- It launches one `rdesk --linux-session-agent <fd>` helper per viewer as the active
+  session's user over a socketpair, passing the greet/desktop environment through
+  `/proc/<leader>/environ` (with fallback scanning). The helper therefore sees the
+  greeter's or user's Wayland/X11/D-Bus session and runs the standard host session.
+- Service mode has no UI approval prompt; approval requests are denied and viewers use
+  the host password. Up to four viewers are handled at once. Configuration is shared
+  from a root-only JSON file (`RDESK_CONFIG`, default `/var/lib/rdesk/config.json`).
+
+Linux Dirty-region crops and automatic display resizing remain unimplemented; the host
+streams full frames encoded as JPEG or FFmpeg hardware H.264.
+
 ## Non-goals for the first service release
 
 - Clipboard, audio, chat (unchanged: not implemented).

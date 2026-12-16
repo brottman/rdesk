@@ -1,7 +1,8 @@
 # Architecture
 
-> Windows is the reference host implementation. The Linux host (KDE ScreenShot2 +
-> uinput) and its packaging are documented in [LINUX.md](LINUX.md).
+> Windows and Linux are both supported hosts. Linux capture (KWin ScreenShot2, GNOME
+> Shell, wlroots `grim`, X11 RandR/XGetImage), hardware H.264, and the systemd
+> pre-login service are documented in [LINUX.md](LINUX.md).
 
 ## Overview
 
@@ -46,6 +47,9 @@ rDesk has two roles in one Tauri application:
 | `src-tauri/src/config.rs` | Config file, validation, ID/password generation |
 | `src-tauri/src/secrets.rs` | DPAPI-encrypted saved viewer passwords and Windows sign-ins |
 | `src-tauri/src/state.rs` | Shared runtime state, handles, event emitters |
+| `src-tauri/src/linux_service.rs` | Linux systemd daemon, logind session discovery, per-viewer session helper |
+| `src-tauri/crates/rdesk-core/src/capture_linux.rs` | KWin/GNOME/grim/X11 capture, monitor enumeration, Linux H.264 pipeline |
+| `src-tauri/crates/rdesk-core/src/video_linux.rs` | FFmpeg hardware H.264 encoder pipe and Annex B access-unit parser |
 | `src-tauri/crates/rdesk-core/src/crypto.rs` | X25519/HKDF approval, password fallback, record framing |
 | `src-tauri/crates/rdesk-core/src/protocol.rs` | Versioned JSON messages, settings, frame and dirty-region types |
 | `src-tauri/src/engine/discovery.rs` | UDP announcements and peer scans |
