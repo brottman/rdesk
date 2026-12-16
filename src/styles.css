@@ -3111,7 +3111,7 @@ body.viewer-maximized .session-tabs {
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(16, 18, 24, 0.86);
-  color: var(--text-soft);
+  color: #f1f3f8;
   font-family: inherit;
   font-size: 10.5px;
   backdrop-filter: blur(10px);
@@ -3339,8 +3339,8 @@ body.viewer-maximized .session-tabs {
   align-items: center;
   gap: 7px;
   background: rgba(22, 24, 31, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: var(--text-soft);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f1f3f8;
   border-radius: 999px;
   padding: 8px 13px;
   font-size: 10.5px;
@@ -3407,7 +3407,7 @@ body.viewer-maximized .session-tabs {
   padding: 0 16px;
   background: #101116;
   border-top: 1px solid #242630;
-  color: var(--muted-2);
+  color: #aeb7c5;
   font-size: 9.5px;
   font-variant-numeric: tabular-nums;
 }
@@ -3455,9 +3455,9 @@ body.viewer-maximized .session-tabs {
   height: 22px;
   padding: 0 7px;
   border-radius: 6px;
-  border: 1px solid var(--border-soft);
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--muted);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #d7dde8;
   font-family: inherit;
   font-size: 9.5px;
   font-weight: 600;
@@ -3467,13 +3467,13 @@ body.viewer-maximized .session-tabs {
 
 .viewer-menu-button:hover,
 .viewer-menu-button.active {
-  border-color: rgba(90, 164, 255, 0.42);
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-soft);
+  border-color: rgba(90, 164, 255, 0.5);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
 }
 
 .viewer-menu-button svg {
-  color: #7fb1f7;
+  color: #8ab8f8;
 }
 
 .viewer-menu {
@@ -3486,9 +3486,10 @@ body.viewer-maximized .session-tabs {
   flex-direction: column;
   gap: 2px;
   padding: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 10px;
-  background: #16171d;
+  background: #191b22;
+  color: #eef1f6;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
   animation: fade-up 120ms ease both;
 }
@@ -3503,7 +3504,7 @@ body.viewer-maximized .session-tabs {
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--text-soft);
+  color: #e6eaf1;
   font-family: inherit;
   font-size: 11px;
   text-align: left;
@@ -3511,19 +3512,19 @@ body.viewer-maximized .session-tabs {
 }
 
 .viewer-menu-item:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.1);
   color: #fff;
 }
 
 .viewer-menu-item svg {
   flex: none;
-  color: #7fb1f7;
+  color: #8ab8f8;
 }
 
 .viewer-menu-sep {
   height: 1px;
   margin: 4px 2px;
-  background: var(--border-soft);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .viewer-menu-row {
@@ -3532,7 +3533,7 @@ body.viewer-maximized .session-tabs {
   justify-content: space-between;
   gap: 12px;
   padding: 4px 9px;
-  color: var(--muted);
+  color: #d3d9e3;
   font-size: 10px;
 }
 
@@ -3541,7 +3542,7 @@ body.viewer-maximized .session-tabs {
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--muted-2);
+  color: #b5bfce;
 }
 
 .viewer-menu-row select {
@@ -3551,27 +3552,38 @@ body.viewer-maximized .session-tabs {
   height: 26px;
   padding: 0 22px 0 8px;
   border-radius: 6px;
-  border: 1px solid var(--border);
-  background-color: #0f1015;
-  background-image: linear-gradient(45deg, transparent 50%, #7d8492 50%),
-    linear-gradient(135deg, #7d8492 50%, transparent 50%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background-color: #101218;
+  background-image: linear-gradient(45deg, transparent 50%, #b5bfce 50%),
+    linear-gradient(135deg, #b5bfce 50%, transparent 50%);
   background-position:
     calc(100% - 13px) 50%,
     calc(100% - 8px) 50%;
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
-  color: var(--text-soft);
+  color: #f1f3f8;
   font-family: inherit;
   font-size: 10px;
   outline: none;
 }
 
+.viewer-menu-row select option {
+  background: #191b22;
+  color: #f1f3f8;
+}
+
 .viewer-menu-row select:focus {
-  border-color: rgba(0, 113, 255, 0.55);
+  border-color: #5aa4ff;
+  box-shadow: 0 0 0 2px rgba(90, 164, 255, 0.2);
+}
+
+.viewer-menu-row select:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 
 .dot-sep {
-  color: #3f424d;
+  color: #565c6b;
 }
 
 .viewer-overlay {
