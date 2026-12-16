@@ -20,6 +20,10 @@ use rdesk_core::util;
 const CONFIG_FILE: &str = "config.json";
 const LEGACY_APP_DIR: &str = "com.rdesk.desktop";
 
+fn default_true() -> bool {
+    true
+}
+
 /// Plaintext host settings held by the service while it runs.
 #[allow(dead_code)] // password/relay_secret are consumed by the agent wiring in M2
 pub struct ServiceConfig {
@@ -29,6 +33,7 @@ pub struct ServiceConfig {
     pub discovery_port: u16,
     pub monitor_index: usize,
     pub allow_input: bool,
+    pub allow_multiple_viewers: bool,
     pub relay_url: String,
     pub relay_secret: String,
     pub auto_start: bool,
@@ -47,6 +52,8 @@ struct StoredConfig {
     discovery_port: u16,
     monitor_index: usize,
     allow_input: bool,
+    #[serde(default = "default_true")]
+    allow_multiple_viewers: bool,
     relay_url: String,
     relay_secret_dpapi: String,
     /// The compiled-in relay settings have been offered to this config once.
@@ -69,6 +76,7 @@ impl Default for StoredConfig {
             discovery_port: 47101,
             monitor_index: 0,
             allow_input: true,
+            allow_multiple_viewers: true,
             relay_url: String::new(),
             relay_secret_dpapi: String::new(),
             relay_seeded: false,
@@ -184,6 +192,7 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
         discovery_port: stored.discovery_port,
         monitor_index: stored.monitor_index,
         allow_input: stored.allow_input,
+        allow_multiple_viewers: stored.allow_multiple_viewers,
         relay_url: stored.relay_url,
         relay_secret,
         auto_start: stored.auto_start,
@@ -211,6 +220,7 @@ pub fn save(data_dir: &Path, config: &UiConfig) -> Result<(), String> {
     stored.discovery_port = config.discovery_port;
     stored.monitor_index = config.monitor_index;
     stored.allow_input = config.allow_input;
+    stored.allow_multiple_viewers = config.allow_multiple_viewers;
     stored.relay_url = config.relay_url.clone();
     stored.relay_secret_dpapi = protect(&config.relay_secret)?;
     stored.auto_update = config.auto_update;
@@ -254,6 +264,7 @@ fn from_legacy(legacy: LegacyConfig) -> Result<StoredConfig, String> {
         discovery_port: legacy.discovery_port,
         monitor_index: legacy.monitor_index,
         allow_input: legacy.allow_input,
+        allow_multiple_viewers: true,
         relay_url: legacy.relay_url,
         relay_secret_dpapi: protect(&legacy.relay_secret)?,
         relay_seeded: false,

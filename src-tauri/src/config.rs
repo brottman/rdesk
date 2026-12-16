@@ -22,6 +22,7 @@ pub struct Config {
     pub discovery_port: u16,
     pub monitor_index: usize,
     pub allow_input: bool,
+    pub allow_multiple_viewers: bool,
     pub auto_start: bool,
     /// Desktop only: closing the window hides it to the tray instead of
     /// quitting the UI. Unused on mobile, where there is no tray.
@@ -65,6 +66,7 @@ impl Default for Config {
             discovery_port: DEFAULT_DISCOVERY_PORT,
             monitor_index: 0,
             allow_input: true,
+            allow_multiple_viewers: true,
             auto_start: false,
             minimize_to_tray: true,
             master_password_set: baked_master.is_some(),

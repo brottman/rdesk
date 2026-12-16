@@ -284,6 +284,14 @@ impl CaptureSession {
         Self::start_inner(monitor, settings, None)
     }
 
+    pub fn start_with_video(
+        monitor: &Monitor,
+        settings: Arc<LiveSettings>,
+        _video_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerMsg>>,
+    ) -> Result<Self, String> {
+        Self::start_inner(monitor, settings, None)
+    }
+
     pub fn start_desktop(
         monitor: &Monitor,
         settings: Arc<LiveSettings>,

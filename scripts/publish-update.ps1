@@ -236,6 +236,20 @@ try {
     }
     $uploads = @([pscustomobject]@{ Path = $localExe; Name = $releaseName }) + $uploads
 
+    if ($env:RDESK_SIGN_PFX -or $env:RDESK_SIGN_THUMBPRINT) {
+        $signScript = Join-Path $repoRoot 'scripts/sign-windows.ps1'
+        if (-not (Test-Path -LiteralPath $signScript -PathType Leaf)) {
+            throw "Missing signing helper: $signScript"
+        }
+        & $signScript $localExe
+    }
+    elseif (-not $DryRun) {
+        throw 'Set RDESK_SIGN_PFX and RDESK_SIGN_PASSWORD (or RDESK_SIGN_THUMBPRINT) to sign the installer.'
+    }
+    else {
+        Write-Warning 'No signing certificate configured; the dry-run installer is unsigned.'
+    }
+
     $hash = (Get-FileHash -LiteralPath $localExe -Algorithm SHA256).Hash.ToLowerInvariant()
     $size = (Get-Item -LiteralPath $localExe).Length
     $localSidecar = "$localExe.sha256"

@@ -43,10 +43,16 @@ pub struct UiConfig {
     pub discovery_port: u16,
     pub monitor_index: usize,
     pub allow_input: bool,
+    #[serde(default = "allow_multiple_default")]
+    pub allow_multiple_viewers: bool,
     pub relay_url: String,
     pub relay_secret: String,
     /// Service-side automatic updates: check, download, and apply when idle.
     pub auto_update: bool,
+}
+
+fn allow_multiple_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,6 +118,8 @@ pub enum AgentControl {
         width: u32,
         height: u32,
         allow_input: bool,
+        #[serde(default)]
+        view_only: bool,
     },
     ApprovalRequest {
         request_id: String,
@@ -177,5 +185,8 @@ pub struct SessionStart {
     pub hostname: String,
     pub monitor: usize,
     pub allow_input: bool,
+    /// Additional viewers beyond the first are forced view-only.
+    #[serde(default)]
+    pub view_only: bool,
     pub peer: String,
 }

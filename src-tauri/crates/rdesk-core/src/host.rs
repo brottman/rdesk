@@ -35,6 +35,8 @@ pub struct SessionConfig {
     pub hostname: String,
     pub monitor: Monitor,
     pub allow_input: Arc<AtomicBool>,
+    /// Secondary viewer sessions can watch but never inject input.
+    pub view_only: bool,
     /// Use the desktop-following GDI backend and the dedicated input thread.
     /// The service agent sets this; the portable app keeps the WGC path.
     pub desktop_following: bool,
@@ -108,7 +110,7 @@ impl CaptureStream {
         let mut session = if desktop_following {
             capture::CaptureSession::start_desktop(monitor, live, Some(ctrl_tx))
         } else {
-            capture::CaptureSession::start(monitor, live)
+            capture::CaptureSession::start_with_video(monitor, live, Some(ctrl_tx))
         }?;
         let frames = session
             .take_frames()
@@ -382,17 +384,18 @@ pub async fn session(
     events.log(format!("host session from {peer}: mode {mode}"));
 
     let intro = host_intro.intro;
+    let host_password = cfg
+        .password
+        .lock()
+        .expect("host password lock poisoned")
+        .clone();
     let mut approval_code = None;
+    let mut resumed_session_id = None;
     let key = match mode {
         crypto::MODE_PASSWORD => {
-            let password = cfg
-                .password
-                .lock()
-                .expect("host password lock poisoned")
-                .clone();
             match timeout(
                 Duration::from_secs(12),
-                crypto::password_host_finish(&mut reader, &password, &host_intro.intro),
+                crypto::password_host_finish(&mut reader, &host_password, &host_intro.intro),
             )
             .await
             {
@@ -423,10 +426,53 @@ pub async fn session(
             approval_code = Some(keys.code);
             keys.key
         }
+        crypto::MODE_RESUME => {
+            let resumed = match timeout(
+                Duration::from_secs(12),
+                crypto::resume_host_finish(
+                    &mut reader,
+                    &mut writer,
+                    &host_intro.intro,
+                    &cfg.id,
+                    &host_password,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(resumed)) => resumed,
+                Ok(Err(crypto::CryptoError::Authentication)) => {
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    return Err(format!("A viewer at {peer} failed session resume"));
+                }
+                Ok(Err(crypto::CryptoError::Io(_))) | Err(_) => return Ok(()),
+                Ok(Err(err)) => return Err(format!("Viewer resume failed: {err}")),
+            };
+            events.log(format!("host session resumed from {peer}"));
+            resumed_session_id = Some(resumed.session_id);
+            resumed.key
+        }
         _ => unreachable!("read_mode validates mode"),
     };
     let channel = ChannelCrypto::new(&key);
-    let session_id = util::random_hex(8);
+    let session_id = resumed_session_id.unwrap_or_else(|| util::random_hex(8));
+    let resume_token = crypto::issue_resume_token(
+        &cfg.id,
+        &host_password,
+        &session_id,
+        util::now_ms(),
+        crypto::RESUME_TOKEN_LIFETIME_MS,
+    );
+    let allow_input = if cfg.view_only {
+        Arc::new(AtomicBool::new(false))
+    } else {
+        cfg.allow_input.clone()
+    };
+    let view_only = cfg.view_only;
+    let emit_status = |update: HostStatusUpdate| {
+        if !view_only {
+            events.status(update);
+        }
+    };
 
     // `read_record` is not cancellation safe. A prompt, stats tick, or
     // cancellation must not interrupt a partially read viewer record, so read
@@ -577,7 +623,7 @@ pub async fn session(
         height: cfg.monitor.height,
         monitor: monitor_label(&cfg.monitor),
         session_id: session_id.clone(),
-        input_enabled: cfg.allow_input.load(Ordering::Relaxed),
+        input_enabled: allow_input.load(Ordering::Relaxed),
         // FitDisplay is accepted for protocol compatibility but ignored: the
         // host display is never resized (mode switching blanked the screen);
         // the viewer scales the stream to fit instead.
@@ -588,6 +634,7 @@ pub async fn session(
         sas: cfg.desktop_following && crate::sas::allowed(),
         clipboard: cfg!(any(windows, target_os = "linux")),
         host_version: crate::APP_VERSION.to_string(),
+        resume_token,
     };
     let hello_json =
         serde_json::to_vec(&hello).map_err(|e| format!("Could not encode the host hello: {e}"))?;
@@ -672,14 +719,14 @@ pub async fn session(
         resolve_display(&session_monitors, selected_display).unwrap_or_else(|| cfg.monitor.clone());
     let monitor_text = monitor_label(&current_monitor);
 
-    events.status(HostStatusUpdate::Connected {
+    emit_status(HostStatusUpdate::Connected {
         peer: peer_label.clone(),
         monitor: monitor_text.clone(),
-        allow_input: cfg.allow_input.load(Ordering::Relaxed),
+        allow_input: allow_input.load(Ordering::Relaxed),
     });
 
     let live = Arc::new(capture::LiveSettings::new(settings));
-    live.set_draw_cursor(!overlay_cursor || !cfg.allow_input.load(Ordering::Relaxed));
+    live.set_draw_cursor(!overlay_cursor || !allow_input.load(Ordering::Relaxed));
     live.set_partial(start.3);
     live.set_video(start.4);
     let (frame_tx, frame_rx) = mpsc::channel::<Frame>(if start.4 { 8 } else { 1 });
@@ -825,7 +872,7 @@ pub async fn session(
     } else {
         None
     };
-    let mut last_allowed = cfg.allow_input.load(Ordering::Relaxed);
+    let mut last_allowed = allow_input.load(Ordering::Relaxed);
     let mut timer = interval_at(
         TokioInstant::now() + Duration::from_secs(1),
         Duration::from_secs(1),
@@ -897,10 +944,10 @@ pub async fn session(
                                     "display configuration changed; now showing {}",
                                     monitor_label(&monitor)
                                 ));
-                                events.status(HostStatusUpdate::Connected {
+                                emit_status(HostStatusUpdate::Connected {
                                     peer: peer_label.clone(),
                                     monitor: monitor_label(&monitor),
-                                    allow_input: cfg.allow_input.load(Ordering::Relaxed),
+                                    allow_input: allow_input.load(Ordering::Relaxed),
                                 });
                                 let _ = ctrl_tx.send(ServerMsg::Displays {
                                     displays: displays.clone(),
@@ -921,7 +968,7 @@ pub async fn session(
                 let bytes = bytes_sent.swap(0, Ordering::Relaxed);
                 let width = frame_width.load(Ordering::Relaxed);
                 let height = frame_height.load(Ordering::Relaxed);
-                let allowed = cfg.allow_input.load(Ordering::Relaxed);
+                let allowed = allow_input.load(Ordering::Relaxed);
                 if allowed != last_allowed {
                     if !allowed {
                         if let Some(worker) = &input_worker {
@@ -974,7 +1021,7 @@ pub async fn session(
                         video.discards
                     ));
                 }
-                events.status(HostStatusUpdate::Stats {
+                emit_status(HostStatusUpdate::Stats {
                     fps: frames as f32,
                     kbps: (bytes.saturating_mul(8) / 1000) as f32,
                     width,
@@ -983,7 +1030,7 @@ pub async fn session(
                 });
             }
             _ = clipboard_timer.tick() => {
-                let allowed = cfg.allow_input.load(Ordering::Relaxed);
+                let allowed = allow_input.load(Ordering::Relaxed);
                 let secure = input_worker
                     .as_ref()
                     .map(|worker| worker.secure_desktop())
@@ -1015,7 +1062,7 @@ pub async fn session(
                     // the stream locally so there is no mode-switch blanking.
                     Some(ViewerInput::Message(ClientMsg::FitDisplay { .. })) => {}
                     Some(ViewerInput::Message(ClientMsg::SendSas)) => {
-                        if cfg.allow_input.load(Ordering::Relaxed) {
+                        if allow_input.load(Ordering::Relaxed) {
                             events.log("viewer sent Ctrl+Alt+Del".to_string());
                             let message = match events.send_sas() {
                                 Ok(()) => "Ctrl+Alt+Del sent".to_string(),
@@ -1037,7 +1084,7 @@ pub async fn session(
                             .as_ref()
                             .map(|worker| worker.secure_desktop())
                             .unwrap_or(false);
-                        if cfg.allow_input.load(Ordering::Relaxed)
+                        if allow_input.load(Ordering::Relaxed)
                             && !secure
                             && text.len() <= crate::clipboard::MAX_TEXT
                         {
@@ -1238,10 +1285,10 @@ pub async fn session(
                                     if let Some(state) = input_state.as_mut() {
                                         state.set_monitor(monitor.clone());
                                     }
-                                    events.status(HostStatusUpdate::Connected {
+                                    emit_status(HostStatusUpdate::Connected {
                                         peer: peer_label.clone(),
                                         monitor: monitor_label(&monitor),
-                                        allow_input: cfg.allow_input.load(Ordering::Relaxed),
+                                        allow_input: allow_input.load(Ordering::Relaxed),
                                     });
                                     let _ = ctrl_tx.send(ServerMsg::Displays {
                                         displays: displays.clone(),
@@ -1288,12 +1335,10 @@ pub async fn session(
                                     if let Some(state) = input_state.as_mut() {
                                         state.set_monitor(active.clone());
                                     }
-                                    events.status(HostStatusUpdate::Connected {
+                                    emit_status(HostStatusUpdate::Connected {
                                         peer: peer_label.clone(),
                                         monitor: monitor_label(&active),
-                                        allow_input: cfg
-                                            .allow_input
-                                            .load(Ordering::Relaxed),
+                                        allow_input: allow_input.load(Ordering::Relaxed),
                                     });
                                     let _ = ctrl_tx.send(ServerMsg::Displays {
                                         displays: displays.clone(),
@@ -1333,7 +1378,7 @@ pub async fn session(
                         live.set_video(video);
                         live.set_draw_cursor(!overlay_cursor || !last_allowed);
                         if !name.trim().is_empty() {
-                            events.status(HostStatusUpdate::Peer {
+                            emit_status(HostStatusUpdate::Peer {
                                 label: format!(
                                     "{} · {peer}",
                                     util::sanitize_label(&name, 64)
@@ -1348,7 +1393,7 @@ pub async fn session(
                     Some(ViewerInput::Message(ClientMsg::Bye)) => break Ok(()),
                     Some(ViewerInput::Message(ClientMsg::RequestAccess { .. })) => {}
                     Some(ViewerInput::Message(message @ (ClientMsg::Pointer { .. } | ClientMsg::Button { .. } | ClientMsg::Wheel { .. } | ClientMsg::Key { .. }))) => {
-                        if cfg.allow_input.load(Ordering::Relaxed) {
+                        if allow_input.load(Ordering::Relaxed) {
                             if let Some(worker) = &input_worker {
                                 worker.apply(message);
                             } else if let Some(state) = input_state.as_mut() {
@@ -1359,7 +1404,7 @@ pub async fn session(
                         }
                     }
                     Some(ViewerInput::Message(message @ (ClientMsg::Login { .. } | ClientMsg::TypeText { .. }))) => {
-                        if cfg.allow_input.load(Ordering::Relaxed) {
+                        if allow_input.load(Ordering::Relaxed) {
                             // Never log the account or password. The operator can
                             // correlate this line with the viewer's explicit action.
                             let action = match &message {

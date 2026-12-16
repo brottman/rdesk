@@ -439,6 +439,21 @@ export function SettingsPage({
             />
           </div>
 
+          <div className="settings-row">
+            <div className="settings-label">
+              <strong>Allow multiple viewers</strong>
+              <span>
+                Let up to four viewers watch together. The first viewer keeps input;
+                additional viewers join view-only.
+              </span>
+            </div>
+            <Switch
+              checked={draft.allowMultipleViewers}
+              label="Allow multiple viewers"
+              onChange={(value) => update("allowMultipleViewers", value)}
+            />
+          </div>
+
           <div className="security-note">
             <ShieldCheck size={16} />
             <div>

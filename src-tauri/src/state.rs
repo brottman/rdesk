@@ -79,6 +79,7 @@ pub struct HostRuntime {
     pub id: u64,
     pub cancel: CancellationToken,
     pub input_enabled: Arc<AtomicBool>,
+    pub allow_multiple: Arc<AtomicBool>,
     pub password: Arc<Mutex<String>>,
 }
 

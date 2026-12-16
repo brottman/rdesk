@@ -87,6 +87,7 @@ fn ui_config(config: &Config) -> UiConfig {
         discovery_port: config.discovery_port,
         monitor_index: config.monitor_index,
         allow_input: config.allow_input,
+        allow_multiple_viewers: config.allow_multiple_viewers,
         relay_url: config.relay_url.clone(),
         relay_secret: config.relay_secret.clone(),
         auto_update: config.auto_update,
@@ -109,6 +110,8 @@ pub struct ConnectInfo {
     pub peer_addr: String,
     pub input_enabled: bool,
     pub preset: String,
+    /// Opaque host credential for resuming this session without re-approval.
+    pub resume_token: String,
 }
 
 #[tauri::command]
@@ -129,6 +132,7 @@ fn merged_config(state: &AppState, service: &Arc<ServiceClient>) -> Config {
         config.discovery_port = host.discovery_port;
         config.monitor_index = host.monitor_index;
         config.allow_input = host.allow_input;
+        config.allow_multiple_viewers = host.allow_multiple_viewers;
         config.relay_url = host.relay_url;
         config.relay_secret = host.relay_secret;
         config.auto_update = host.auto_update;
@@ -266,6 +270,8 @@ pub async fn save_config(
     if let Some(host) = state.host.lock().expect("host lock poisoned").as_ref() {
         host.input_enabled
             .store(next.allow_input, Ordering::Relaxed);
+        host.allow_multiple
+            .store(next.allow_multiple_viewers, Ordering::Relaxed);
         *host
             .password
             .lock()
@@ -365,6 +371,7 @@ pub async fn start_host(
         .port();
 
     let input_enabled = Arc::new(AtomicBool::new(config.allow_input));
+    let allow_multiple = Arc::new(AtomicBool::new(config.allow_multiple_viewers));
     let password = Arc::new(Mutex::new(config.password.clone()));
     let cancel = CancellationToken::new();
     let runtime_id = state.next_runtime_id();
@@ -381,6 +388,7 @@ pub async fn start_host(
             id: runtime_id,
             cancel: cancel.clone(),
             input_enabled: input_enabled.clone(),
+            allow_multiple: allow_multiple.clone(),
             password: password.clone(),
         });
     }
@@ -400,6 +408,7 @@ pub async fn start_host(
         discovery_port: config.discovery_port,
         monitor: monitor.clone(),
         allow_input: input_enabled,
+        allow_multiple,
         relay: relay_cfg,
     };
 
@@ -620,6 +629,7 @@ pub async fn connect_peer(
     mode: String,
     password: String,
     preset: String,
+    resume_token: Option<String>,
 ) -> Result<ConnectInfo, String> {
     // One approval handshake owns the pending-password channel, so serialise
     // connection attempts. Tabs that are already connected keep running.
@@ -627,7 +637,17 @@ pub async fn connect_peer(
         return Err("Another connection is still being set up.".to_string());
     }
     let _reset = ConnectingGuard(&state.viewer_connecting);
-    connect_peer_inner(app, &state, target, address, mode, password, preset).await
+    connect_peer_inner(
+        app,
+        &state,
+        target,
+        address,
+        mode,
+        password,
+        preset,
+        resume_token,
+    )
+    .await
 }
 
 /// Clears the single-flight connection flag on every exit path, including
@@ -648,6 +668,7 @@ async fn connect_peer_inner(
     mode: String,
     password: String,
     preset: String,
+    resume_token: Option<String>,
 ) -> Result<ConnectInfo, String> {
     let auth_mode = mode.parse::<client::AuthMode>()?;
     let service = app.state::<Arc<ServiceClient>>();
@@ -671,6 +692,7 @@ async fn connect_peer_inner(
         connect_target,
         &password,
         auth_mode,
+        resume_token.as_deref(),
         config.discovery_port,
         &config.id,
         &app,
@@ -738,6 +760,7 @@ async fn connect_peer_inner(
         peer_addr,
         input_enabled: hello.input_enabled,
         preset: config.viewer_preset,
+        resume_token: hello.resume_token,
     };
 
     let app_handle = app.clone();

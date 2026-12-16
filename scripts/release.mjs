@@ -275,6 +275,98 @@ function localVersion() {
     return String(config.version).trim();
 }
 
+function findOsslsigncode() {
+    const configured = (process.env.OSSLSIGNCODE || "").trim();
+    if (configured) {
+        if (!fs.existsSync(configured)) abort(`OSSLSIGNCODE does not exist: ${configured}`);
+        return configured;
+    }
+    const probe = spawnSync("osslsigncode", ["--version"], { encoding: "utf8" });
+    if (!probe.error && probe.status === 0) return "osslsigncode";
+    const cached = path.join(os.tmpdir(), "rdesk-osslsigncode-path");
+    if (fs.existsSync(cached)) {
+        const value = fs.readFileSync(cached, "utf8").trim();
+        if (value && fs.existsSync(value)) return value;
+    }
+    const nix = spawnSync(
+        "nix",
+        ["build", "--no-link", "--print-out-paths", "nixpkgs#osslsigncode"],
+        { encoding: "utf8" },
+    );
+    const out = (nix.stdout || "").trim().split(/\r?\n/).pop() || "";
+    const tool = out ? path.join(out, "bin", "osslsigncode") : "";
+    if (nix.status === 0 && tool && fs.existsSync(tool)) {
+        try {
+            fs.writeFileSync(cached, tool);
+        } catch {
+            // The cache is only a speed-up; rebuild discovery next time.
+        }
+        return tool;
+    }
+    abort(
+        "osslsigncode was not found. Install it on PATH or set OSSLSIGNCODE.",
+    );
+}
+
+/**
+ * Authenticode-sign the Windows installer with the rDesk code-signing
+ * certificate. The private PFX/password stay on this machine; only the signed
+ * installer is uploaded.
+ */
+function signInstaller(file, scratchDir, signing) {
+    const tool = findOsslsigncode();
+    step(`Authenticode-signing ${path.basename(file)}`);
+    const signed = `${file}.signed`;
+    const args = [
+        "sign",
+        "-pkcs12",
+        signing.pfx,
+        "-pass",
+        signing.password,
+        "-n",
+        "rDesk",
+        "-i",
+        "https://github.com/brottman/rdesk",
+        "-h",
+        "sha256",
+    ];
+    if (signing.timestampUrl) args.push("-ts", signing.timestampUrl);
+    args.push("-in", file, "-out", signed);
+    const result = spawnSync(tool, args, { encoding: "utf8" });
+    if (result.status !== 0) {
+        fs.rmSync(signed, { force: true });
+        abort(
+            `Authenticode signing failed:\n${`${result.stdout ?? ""}\n${result.stderr ?? ""}`.trim()}`,
+        );
+    }
+    fs.renameSync(signed, file);
+
+    let certPath = signing.cert;
+    if (!certPath || !fs.existsSync(certPath)) {
+        const derPath = path.join(repoRoot, "docs/rdesk-codesign.cer");
+        if (fs.existsSync(derPath)) {
+            const body = fs
+                .readFileSync(derPath)
+                .toString("base64")
+                .match(/.{1,64}/g)
+                .join("\n");
+            certPath = path.join(scratchDir, "rdesk-codesign.pem");
+            fs.writeFileSync(
+                certPath,
+                `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`,
+            );
+        }
+    }
+    const verifyArgs = ["verify", "-in", file];
+    if (certPath && fs.existsSync(certPath)) verifyArgs.push("-CAfile", certPath);
+    const verify = spawnSync(tool, verifyArgs, { encoding: "utf8" });
+    const output = `${verify.stdout ?? ""}\n${verify.stderr ?? ""}`;
+    if (verify.status !== 0 || !/Signature verification: ok/.test(output)) {
+        abort(`Signed installer failed Authenticode verification:\n${output.trim()}`);
+    }
+    detail("Authenticode signature verified");
+}
+
 function parseOptions(argv) {
     const options = { dryRun: false, noPublish: false };
     for (const argument of argv) {
@@ -299,7 +391,8 @@ function parseOptions(argv) {
                     "",
                     "Windows builds locally; Linux builds in a separate directory on starship over SSH.",
                     "Env: RELEASE_BUILD_HOST/_USER/_HOME/_DIR,",
-                    "     RELEASE_PUBLISH_REPO",
+                    "     RELEASE_PUBLISH_REPO,",
+                    "     RDESK_SIGN_PFX / RDESK_SIGN_PASSWORD / RDESK_SIGN_TIMESTAMP_URL,",
                     "     GITHUB_TOKEN (or GH_TOKEN) with contents:write on the repository",
                 ].join("\n"),
             );
@@ -348,12 +441,50 @@ if ((bakedRelay || bakedMasterPassword) && !options.noPublish) {
     abort("Refusing to publish a build with a baked relay or master password. Run with -NoPublish.");
 }
 
+const defaultSignPfx = path.join(
+    os.homedir(),
+    "projects",
+    "dotfiles",
+    ".secrets",
+    "rdesk-codesign.pfx",
+);
+const signPfx =
+    (process.env.RDESK_SIGN_PFX || "").trim() ||
+    (fs.existsSync(defaultSignPfx) ? defaultSignPfx : "");
+let signPassword = (process.env.RDESK_SIGN_PASSWORD || "").trim();
+if (!signPassword && signPfx) {
+    const siblingPass = signPfx.replace(/\.pfx$/i, ".pass");
+    if (fs.existsSync(siblingPass)) {
+        signPassword = fs.readFileSync(siblingPass, "utf8").trim();
+    }
+}
+const signCert =
+    (process.env.RDESK_SIGN_CERT || "").trim() ||
+    (signPfx ? signPfx.replace(/\.pfx$/i, ".crt") : "");
+const signTimestampUrl = (
+    process.env.RDESK_SIGN_TIMESTAMP_URL || "http://timestamp.digicert.com"
+).trim();
+const signing = signPfx ? { pfx: signPfx, password: signPassword, cert: signCert, timestampUrl: signTimestampUrl } : null;
+
 if (options.dryRun) {
     step(`Would publish ${app} ${current} (no version bump)`);
     detail(`build on ${buildTarget} at ${buildDir}`);
     detail(`publish ${options.noPublish ? "(skipped)" : `to ${publishRepo} releases`}`);
+    if (signing) detail(`sign installer with ${signing.pfx}`);
     process.exit(0);
 }
+
+if (!signing) {
+    abort(
+        [
+            "No Windows code-signing certificate was found.",
+            "Set RDESK_SIGN_PFX and RDESK_SIGN_PASSWORD, or place the PFX in",
+            `${defaultSignPfx} (password in the sibling .pass file).`,
+        ].join("\n"),
+    );
+}
+if (!fs.existsSync(signing.pfx)) abort(`Signing certificate not found: ${signing.pfx}`);
+if (!signing.password) abort("Set RDESK_SIGN_PASSWORD (or the sibling .pass file) for the signing certificate.");
 
 step(`Build host ${buildTarget}`);
 const login = ssh(buildTarget, "echo ok");
@@ -521,6 +652,8 @@ try {
     localExe = path.join(tempDir, installerName);
     fs.renameSync(path.join(tempDir, path.basename(remote.installer)), localExe);
     detail(`${installerName} (${(fs.statSync(localExe).size / 1024 / 1024).toFixed(1)} MB)`);
+
+    signInstaller(localExe, tempDir, signing);
 
     if (options.noPublish) {
         const bundle = path.join(repoRoot, "src-tauri/target/release/bundle/nsis");

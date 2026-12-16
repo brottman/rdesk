@@ -16,6 +16,7 @@ export interface AppConfig {
   discoveryPort: number;
   monitorIndex: number;
   allowInput: boolean;
+  allowMultipleViewers: boolean;
   autoStart: boolean;
   /** Desktop only: closing the window hides it to the tray instead of quitting. */
   minimizeToTray: boolean;
@@ -184,6 +185,7 @@ export interface ConnectInfo {
   peerAddr: string;
   inputEnabled: boolean;
   preset: PresetId;
+  resumeToken: string;
 }
 
 export interface SavedDevice {

@@ -90,11 +90,13 @@ async fn run_once(log_path: &PathBuf) -> Result<(), String> {
         hostname: start.hostname,
         monitor,
         allow_input: Arc::new(AtomicBool::new(start.allow_input)),
+        view_only: start.view_only,
         desktop_following: true,
     };
     let events = Arc::new(AgentEvents {
         log_path: log_path.clone(),
         control,
+        view_only: start.view_only,
     });
     let cancel = CancellationToken::new();
     session(events, config, Box::new(client), start.peer, cancel).await?;
@@ -102,7 +104,7 @@ async fn run_once(log_path: &PathBuf) -> Result<(), String> {
 }
 
 async fn connect_control(log_path: &Path) -> Option<mpsc::UnboundedSender<ControlCommand>> {
-    for _ in 0..3 {
+    for _ in 0..15 {
         match ClientOptions::new().open(CONTROL_PIPE) {
             Ok(client) => return Some(spawn_control(client, log_path.to_path_buf())),
             Err(err) => {
@@ -127,6 +129,7 @@ fn pick_monitor(index: usize) -> Result<Monitor, String> {
 struct AgentEvents {
     log_path: PathBuf,
     control: Option<mpsc::UnboundedSender<ControlCommand>>,
+    view_only: bool,
 }
 
 enum ControlCommand {
@@ -143,6 +146,7 @@ enum ControlCommand {
         width: u32,
         height: u32,
         allow_input: bool,
+        view_only: bool,
     },
     SendSas,
 }
@@ -191,6 +195,7 @@ fn spawn_control(
                             width,
                             height,
                             allow_input,
+                            view_only,
                         } => {
                             let message = AgentControl::Stats {
                                 fps,
@@ -198,6 +203,7 @@ fn spawn_control(
                                 width,
                                 height,
                                 allow_input,
+                                view_only,
                             };
                             if write_agent_control(&mut write, &message).await.is_err() {
                                 break;
@@ -280,6 +286,7 @@ impl HostEvents for AgentEvents {
                     width,
                     height,
                     allow_input,
+                    view_only: self.view_only,
                 });
             }
         }

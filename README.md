@@ -61,8 +61,9 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
   controls, and the host can disable remote input for everyone without ending the session.
 - **Hardware H.264** — on machines with an NVENC/AMF/Quick Sync Media Foundation encoder,
   the host streams H.264 at the preset width (1600 px for Speed/Balanced, 1920 for Quality)
-  and the viewer decodes it in WebView2. Hosts without a hardware encoder (for example the
-  QXL VM) and viewers without WebCodecs automatically stay on the JPEG crop path.
+  and the viewer decodes it in WebView2. This includes the Windows **All displays** GDI
+  composite, which is hardware-encoded at the preset width. Hosts without a hardware
+  encoder (for example the QXL VM) and viewers without WebCodecs stay on the JPEG crop path.
 - **Adaptive / Speed / Balanced / Quality presets** — Adaptive starts from your default
   preset and steps between them as frames are dropped, decode is slow, or the host cannot
   keep up; the fixed presets update the live stream immediately.
@@ -80,12 +81,22 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
   They are encrypted at rest with Windows DPAPI, keyed by the remote 9-digit ID, and can
   be managed or forgotten in Settings.
 - **Local settings** for device ID, password, ports, default display, auto-start, and input policy.
+- **Automatic session resume** — the host issues a password-bound resume token in its greeting.
+  If the connection drops (network blip or host restart), the viewer retries with backoff and
+  reconnects without another approval or password prompt for up to 24 hours; changing the host
+  password revokes outstanding tokens. The tab, view-only mode, display choice, and session ID
+  are preserved across the reconnect.
+- **Multiple viewers** — with **Allow multiple viewers** enabled (the default), up to four
+  viewers can watch together. The first viewer has mouse/keyboard control; additional
+  viewers join view-only. The host can turn the setting off to allow only one session.
 - **Session tabs** — keep several remote connections open and switch between them; background
   tabs stay connected without decoding frames.
 - **Full-window viewer** with no toolbar chrome; close a session from its tab.
 - **Android viewer APK** — the same UI runs on Android phones and tablets. Tap to
-  click, drag to move the pointer, and hold still to right-click; desktop-only
-  sections (hosting, the Windows service, updates) are hidden there.
+  click, drag to move the pointer, hold still to right-click, pinch to zoom the remote
+  view, two-finger scroll (or pan while zoomed), use sticky Ctrl/Shift/Alt/Win
+  modifiers, and open a compact on-screen keyboard for special keys and text input.
+  Desktop-only sections (hosting, the Windows service, updates) are hidden there.
 
 ## What is intentionally missing
 
@@ -298,8 +309,11 @@ build environment; without Nix, install the equivalents for your distribution (f
 example `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`, `librsvg2-dev`,
 and `pkg-config`).
 
-This repository does not ship prebuilt binaries. Builds are unsigned, so Windows
-SmartScreen may warn on first launch.
+This repository does not ship prebuilt binaries. Windows release installers are
+Authenticode-signed with the rDesk self-signed certificate
+([`docs/rdesk-codesign.cer`](docs/rdesk-codesign.cer)); because that certificate is not
+issued by a public CA, SmartScreen still warns until you explicitly trust the certificate
+or replace it with a CA-issued code-signing certificate. Linux builds are unsigned.
 
 ## How it works
 
@@ -495,7 +509,11 @@ Windows-only.
 
 Publishing needs a GitHub token with `contents: write` on the repository, in `GITHUB_TOKEN` (or
 `GH_TOKEN`). The repository has to stay **public**: the check is unauthenticated and the app
-ships no token.
+ships no token. Windows installers are signed after the build is copied back to Linux using
+`osslsigncode`; the signing certificate is `RDESK_SIGN_PFX` with its password in
+`RDESK_SIGN_PASSWORD` (or the defaults `~/projects/dotfiles/.secrets/rdesk-codesign.pfx` and
+the sibling `.pass` file), with an optional `RDESK_SIGN_TIMESTAMP_URL` (default
+`http://timestamp.digicert.com`).
 
 On Linux the NSIS installer cannot be built locally, so `scripts/release.mjs` copies the checkout
 to a separate build directory (`projects/<app>-build`) on the starship build box over SSH, runs
@@ -530,8 +548,12 @@ because no user action is needed. Manual checks and installs from Settings or th
 disabling automatic updates, still show the update prompt. **Install now** downloads the
 installer, verifies the SHA-256 GitHub reports for the asset (or the published sidecar), and
 starts it in silent update mode (`/S /UPDATE /R`): the app quits, the NSIS installer replaces the
-old build without any dialog, and the new build reopens when it is done. There is no signing key:
-downloads are checksummed, and the release assets are public but unsigned.
+old build without any dialog, and the new build reopens when it is done. The installer is
+Authenticode-signed with the rDesk code-signing certificate; the public certificate is
+`docs/rdesk-codesign.cer`. Trust that certificate in **Trusted Root Certification
+Authorities** and **Trusted Publishers** if you want Windows to recognize rDesk as a trusted
+publisher; replace it with a CA-issued certificate to remove the "unknown publisher" warning
+without manual trust setup.
 
 Linux builds are updated by rebuilding or upgrading the Nix package (for example
 `nix profile upgrade rdesk` or `nixos-rebuild switch`); the `.exe` publisher below is
@@ -565,9 +587,11 @@ Windows-only.
   choice; pointer mapping follows the selected display or the combined virtual-desktop
   bounds.
 - **All displays is a software composite.** On Windows it uses GDI BitBlt over the virtual
-  desktop rather than DXGI/WGC, so it does not use hardware H.264 and costs more CPU than a
-  single-monitor stream. On Linux/KDE it captures each monitor and composites them into one
-  full-frame JPEG.
+  desktop rather than DXGI/WGC, so it costs more CPU than a single-monitor DXGI stream.
+  When the viewer supports it, the composite is encoded with hardware H.264 (capped to the
+  preset width); otherwise unchanged frames are skipped and changed areas are sent as
+  dirty-region JPEG crops. On Linux/KDE it captures each monitor and composites them into
+  one full-frame JPEG.
 - **The Linux host streams full-frame JPEG.** There is no dirty-region crop, hardware
   H.264, or automatic display resizing. On a large display this costs more CPU and
   bandwidth than the Windows service host.
@@ -580,7 +604,9 @@ Windows-only.
 - **JPEG is bandwidth-heavy** compared with H.264/VP9. Hardware H.264 is used when the host
   has an encoder; otherwise Balanced mode typically uses several Mbps to ~20 Mbps depending
   on motion and content.
-- **Single viewer per host** in this MVP.
+- **Up to four viewers per host** (three view-only secondaries). The first viewer keeps
+  input; if that viewer leaves, existing secondary viewers stay view-only and the next new
+  connection becomes interactive. More viewers require higher capture/JPEG bandwidth.
 - The viewer quality menu changes the live capture path; the next session starts from the
   saved starting quality, and Adaptive adapts from there. Hardware H.264 keeps the session's
   starting quality for the life of the stream.

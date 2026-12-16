@@ -221,6 +221,10 @@ pub enum ServerMsg {
         /// The rDesk version the host is running. Empty for older hosts.
         #[serde(default)]
         host_version: String,
+        /// Bearer credential for resuming this session without re-approval.
+        /// Empty for older hosts, which cannot resume.
+        #[serde(default)]
+        resume_token: String,
     },
     Stats {
         fps: f32,
@@ -539,12 +543,14 @@ mod tests {
                 secure_login,
                 sas,
                 host_version,
+                resume_token,
                 ..
             } => {
                 assert!(!fit_display);
                 assert!(!secure_login);
                 assert!(!sas);
                 assert!(host_version.is_empty());
+                assert!(resume_token.is_empty());
             }
             _ => panic!("expected a hello"),
         }
@@ -565,12 +571,14 @@ mod tests {
             sas: true,
             clipboard: true,
             host_version: "0.3.51".to_string(),
+            resume_token: "v1.token".to_string(),
         };
         let value = serde_json::to_value(&msg).unwrap();
         assert_eq!(value["secureLogin"], true);
         assert_eq!(value["sas"], true);
         assert_eq!(value["clipboard"], true);
         assert_eq!(value["hostVersion"], "0.3.51");
+        assert_eq!(value["resumeToken"], "v1.token");
     }
 
     #[test]

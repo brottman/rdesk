@@ -50,6 +50,7 @@ interface HomePageProps {
   onStartHost: () => Promise<boolean>;
   onStopHost: () => Promise<boolean>;
   onToggleAllowInput: (enabled: boolean) => Promise<boolean>;
+  onToggleAllowMultipleViewers: (enabled: boolean) => Promise<boolean>;
   onMonitorChange: (index: number) => Promise<boolean>;
   onOpenConnection: (request: {
     target: string;
@@ -74,6 +75,7 @@ export function HomePage({
   onStartHost,
   onStopHost,
   onToggleAllowInput,
+  onToggleAllowMultipleViewers,
   onMonitorChange,
   onOpenConnection,
   savedDevices,
@@ -652,6 +654,20 @@ export function HomePage({
                 checked={config.allowInput}
                 label="Allow remote input"
                 onChange={(value) => void withHostBusy(() => onToggleAllowInput(value))}
+              />
+            </div>
+
+            <div className="mini-toggle">
+              <div>
+                <label>Allow multiple viewers</label>
+                <span>Extra viewers join view-only</span>
+              </div>
+              <Switch
+                checked={config.allowMultipleViewers}
+                label="Allow multiple viewers"
+                onChange={(value) =>
+                  void withHostBusy(() => onToggleAllowMultipleViewers(value))
+                }
               />
             </div>
           </div>

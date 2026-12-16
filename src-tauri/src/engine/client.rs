@@ -67,6 +67,7 @@ pub struct RemoteHello {
     pub sas: bool,
     pub clipboard: bool,
     pub host_version: String,
+    pub resume_token: String,
 }
 
 pub struct Prepared {
@@ -153,6 +154,7 @@ pub async fn connect(
     target: &str,
     password: &str,
     mode: AuthMode,
+    resume_token: Option<&str>,
     discovery_port: u16,
     local_id: &str,
     app: &AppHandle,
@@ -162,7 +164,39 @@ pub async fn connect(
     let target = util::sanitize_target(target)
         .ok_or_else(|| "Enter a valid device ID or address".to_string())?;
     let resolved = resolve_target(&target, discovery_port, Some(local_id), relay).await?;
-    let (io, peer_label) = open_connection(&resolved, relay).await?;
+    let mut token = resume_token.map(str::trim).filter(|value| !value.is_empty());
+    loop {
+        if let Some(prepared) = connect_once(
+            &resolved,
+            relay,
+            &target,
+            password,
+            mode,
+            token,
+            app,
+            local_hostname,
+        )
+        .await?
+        {
+            return Ok(prepared);
+        }
+        // The host rejected the resume token (expired or password changed).
+        // Fall back to the normal password/approval flow on a fresh connection.
+        token = None;
+    }
+}
+
+async fn connect_once(
+    resolved: &ResolvedTarget,
+    relay: Option<&RelayConfig>,
+    target: &str,
+    password: &str,
+    mode: AuthMode,
+    resume_token: Option<&str>,
+    app: &AppHandle,
+    local_hostname: &str,
+) -> Result<Option<Prepared>, String> {
+    let (io, peer_label) = open_connection(resolved, relay).await?;
     let (mut read, mut write) = tokio::io::split(io);
 
     let intro = match timeout(Duration::from_secs(8), crypto::read_intro(&mut read)).await {
@@ -171,108 +205,132 @@ pub async fn connect(
         Err(_) => return Err("Remote device did not answer in time".to_string()),
     };
 
-    let key = match mode {
-        AuthMode::Password => {
-            match timeout(
-                Duration::from_secs(12),
-                crypto::password_viewer_finish(&mut write, password, &intro),
-            )
-            .await
-            {
-                Ok(Ok(key)) => key,
-                Ok(Err(err)) => {
-                    return Err(format!("Could not authenticate with the remote device: {err}"))
-                }
-                Err(_) => return Err("Authentication timed out".to_string()),
+    let key = if let Some(token) = resume_token {
+        match timeout(
+            Duration::from_secs(12),
+            crypto::resume_viewer_finish(&mut read, &mut write, &intro, token),
+        )
+        .await
+        {
+            Ok(Ok(key)) => key,
+            Ok(Err(crypto::CryptoError::Authentication)) => return Ok(None),
+            Ok(Err(err)) => {
+                return Err(format!("Could not resume the remote session: {err}"))
             }
+            Err(_) => return Err("Session resume timed out".to_string()),
         }
-        AuthMode::Approval => {
-            let keys = match timeout(
-                Duration::from_secs(15),
-                crypto::approval_viewer_finish(&mut read, &mut write, &intro),
-            )
-            .await
-            {
-                Ok(Ok(keys)) => keys,
-                Ok(Err(err)) => {
-                    return Err(format!("Could not establish the approval channel: {err}"))
+    } else {
+        match mode {
+            AuthMode::Password => {
+                match timeout(
+                    Duration::from_secs(12),
+                    crypto::password_viewer_finish(&mut write, password, &intro),
+                )
+                .await
+                {
+                    Ok(Ok(key)) => key,
+                    Ok(Err(err)) => {
+                        return Err(format!(
+                            "Could not authenticate with the remote device: {err}"
+                        ))
+                    }
+                    Err(_) => return Err("Authentication timed out".to_string()),
                 }
-                Err(_) => return Err("Approval key exchange timed out".to_string()),
-            };
-            let channel = ChannelCrypto::new(&keys.key);
-            let _ = app.emit(
-                "approval-waiting",
-                ApprovalWaiting {
-                    code: keys.code,
-                    peer: target.clone(),
-                    address: peer_label.clone(),
-                },
-            );
-            let password_proof = if password.is_empty() {
-                None
-            } else {
-                Some(BASE64.encode(crypto::password_proof(password, &intro)))
-            };
-            let request = ClientMsg::RequestAccess {
-                name: util::sanitize_label(local_hostname, 64),
-                password_proof,
-            };
-            let data = serde_json::to_vec(&request)
-                .map_err(|e| format!("Could not encode the access request: {e}"))?;
-            timeout(
-                Duration::from_secs(8),
-                crypto::write_record(&mut write, &channel, KIND_JSON, &data),
-            )
-            .await
-            .map_err(|_| "Could not send the access request in time".to_string())?
-            .map_err(|e| format!("Could not send the access request: {e}"))?;
-
-            // While the host prompt is open, a password typed in the viewer is
-            // written over this same authenticated stream by `submit_password`.
-            {
-                let state = app.state::<AppState>();
-                *state.pending_password.lock().await = Some(PendingPassword {
-                    write,
-                    channel: channel.clone(),
-                    intro,
-                });
             }
+            AuthMode::Approval => {
+                let keys = match timeout(
+                    Duration::from_secs(15),
+                    crypto::approval_viewer_finish(&mut read, &mut write, &intro),
+                )
+                .await
+                {
+                    Ok(Ok(keys)) => keys,
+                    Ok(Err(err)) => {
+                        return Err(format!(
+                            "Could not establish the approval channel: {err}"
+                        ))
+                    }
+                    Err(_) => return Err("Approval key exchange timed out".to_string()),
+                };
+                let channel = ChannelCrypto::new(&keys.key);
+                let _ = app.emit(
+                    "approval-waiting",
+                    ApprovalWaiting {
+                        code: keys.code,
+                        peer: target.to_string(),
+                        address: peer_label.clone(),
+                    },
+                );
+                let password_proof = if password.is_empty() {
+                    None
+                } else {
+                    Some(BASE64.encode(crypto::password_proof(password, &intro)))
+                };
+                let request = ClientMsg::RequestAccess {
+                    name: util::sanitize_label(local_hostname, 64),
+                    password_proof,
+                };
+                let data = serde_json::to_vec(&request)
+                    .map_err(|e| format!("Could not encode the access request: {e}"))?;
+                timeout(
+                    Duration::from_secs(8),
+                    crypto::write_record(&mut write, &channel, KIND_JSON, &data),
+                )
+                .await
+                .map_err(|_| "Could not send the access request in time".to_string())?
+                .map_err(|e| format!("Could not send the access request: {e}"))?;
 
-            let decision = timeout(
-                Duration::from_secs(70),
-                read_server_message(&mut read, &channel),
-            )
-            .await;
-            let pending = {
-                let state = app.state::<AppState>();
-                let mut guard = state.pending_password.lock().await;
-                guard.take()
-            };
-            let Some(pending) = pending else {
-                return Err("The password channel is no longer available".to_string());
-            };
-            write = pending.write;
+                // While the host prompt is open, a password typed in the viewer is
+                // written over this same authenticated stream by `submit_password`.
+                {
+                    let state = app.state::<AppState>();
+                    *state.pending_password.lock().await = Some(PendingPassword {
+                        write,
+                        channel: channel.clone(),
+                        intro,
+                    });
+                }
 
-            match decision {
-                Ok(Ok(ServerMsg::AccessDecision { accepted, reason })) => {
-                    if !accepted {
-                        return Err(if reason.is_empty() {
-                            "The target machine declined the connection".to_string()
-                        } else {
-                            reason
-                        });
+                let decision = timeout(
+                    Duration::from_secs(70),
+                    read_server_message(&mut read, &channel),
+                )
+                .await;
+                let pending = {
+                    let state = app.state::<AppState>();
+                    let mut guard = state.pending_password.lock().await;
+                    guard.take()
+                };
+                let Some(pending) = pending else {
+                    return Err("The password channel is no longer available".to_string());
+                };
+                write = pending.write;
+
+                match decision {
+                    Ok(Ok(ServerMsg::AccessDecision { accepted, reason })) => {
+                        if !accepted {
+                            return Err(if reason.is_empty() {
+                                "The target machine declined the connection".to_string()
+                            } else {
+                                reason
+                            });
+                        }
+                    }
+                    Ok(Ok(other)) => {
+                        return Err(format!(
+                            "Remote device sent an unexpected response: {}",
+                            server_message_label(&other)
+                        ))
+                    }
+                    Ok(Err(err)) => return Err(format!("Approval request failed: {err}")),
+                    Err(_) => {
+                        return Err(
+                            "The target machine did not answer the access request".to_string()
+                        )
                     }
                 }
-                Ok(Ok(other)) => {
-                    return Err(format!(
-                        "Remote device sent an unexpected response: {}",
-                        server_message_label(&other)
-                    ))
-                }
-                Ok(Err(err)) => return Err(format!("Approval request failed: {err}")),
-                Err(_) => return Err("The target machine did not answer the access request".to_string()),
+                keys.key
             }
-            keys.key
         }
     };
     let channel = ChannelCrypto::new(&key);
@@ -296,6 +354,7 @@ pub async fn connect(
             sas,
             clipboard,
             host_version,
+            resume_token,
         })) => RemoteHello {
             host_id: if host_id.is_empty() {
                 target.to_string()
@@ -313,6 +372,7 @@ pub async fn connect(
             sas,
             clipboard,
             host_version,
+            resume_token,
         },
         Ok(Ok(other)) => {
             return Err(format!(
@@ -329,13 +389,13 @@ pub async fn connect(
         Err(_) => return Err("Remote device did not send a greeting in time".to_string()),
     };
 
-    Ok(Prepared {
+    Ok(Some(Prepared {
         read,
         write,
         channel,
         hello,
         addr: peer_label,
-    })
+    }))
 }
 
 async fn open_direct(host: &str, port: u16) -> Result<TcpStream, String> {    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))

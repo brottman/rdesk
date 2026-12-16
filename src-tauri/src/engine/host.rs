@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,7 +26,16 @@ pub struct HostConfig {
     pub discovery_port: u16,
     pub monitor: Monitor,
     pub allow_input: Arc<AtomicBool>,
+    pub allow_multiple: Arc<AtomicBool>,
     pub relay: Option<RelayConfig>,
+}
+
+const MAX_VIEWERS: usize = 4;
+
+struct ActiveSession {
+    id: u64,
+    cancel: CancellationToken,
+    interactive: bool,
 }
 
 pub async fn run(
@@ -35,7 +44,8 @@ pub async fn run(
     listener: TcpListener,
     cancel: CancellationToken,
 ) {
-    let active: Arc<Mutex<Option<CancellationToken>>> = Arc::new(Mutex::new(None));
+    let active: Arc<Mutex<Vec<ActiveSession>>> = Arc::new(Mutex::new(Vec::new()));
+    let next_id = Arc::new(AtomicU64::new(1));
     let events: Arc<dyn HostEvents> = Arc::new(TauriHostEvents::new(app.clone()));
 
     let discovery_token = cancel.child_token();
@@ -84,6 +94,7 @@ pub async fn run(
                     addr.to_string(),
                     cancel.clone(),
                     active.clone(),
+                    next_id.clone(),
                 );
             }
             Some((io, peer)) = relay_rx.recv() => {
@@ -95,15 +106,29 @@ pub async fn run(
                     peer,
                     cancel.clone(),
                     active.clone(),
+                    next_id.clone(),
                 ) {
-                    queue_relay_session(events.clone(), cfg.clone(), io, label, cancel.clone(), active.clone());
+                    queue_relay_session(
+                        events.clone(),
+                        cfg.clone(),
+                        io,
+                        label,
+                        cancel.clone(),
+                        active.clone(),
+                        next_id.clone(),
+                    );
                 }
             }
         }
     }
 
-    if let Some(token) = active.lock().expect("active session lock poisoned").take() {
-        token.cancel();
+    let sessions: Vec<ActiveSession> = active
+        .lock()
+        .expect("active session lock poisoned")
+        .drain(..)
+        .collect();
+    for session in sessions {
+        session.cancel.cancel();
     }
     events.status(HostStatusUpdate::Stopped);
 }
@@ -114,15 +139,26 @@ fn spawn_session(
     io: BoxedIo,
     peer: String,
     cancel: CancellationToken,
-    active: Arc<Mutex<Option<CancellationToken>>>,
+    active: Arc<Mutex<Vec<ActiveSession>>>,
+    next_id: Arc<AtomicU64>,
 ) -> Result<(), BoxedIo> {
     let session_cancel = cancel.child_token();
+    let id = next_id.fetch_add(1, Ordering::Relaxed);
+    let interactive;
     {
-        let mut slot = active.lock().expect("active session lock poisoned");
-        if slot.is_some() {
+        let mut sessions = active.lock().expect("active session lock poisoned");
+        if !sessions.is_empty() && !cfg.allow_multiple.load(Ordering::Relaxed) {
             return Err(io);
         }
-        *slot = Some(session_cancel.clone());
+        if sessions.len() >= MAX_VIEWERS {
+            return Err(io);
+        }
+        interactive = !sessions.iter().any(|session| session.interactive);
+        sessions.push(ActiveSession {
+            id,
+            cancel: session_cancel.clone(),
+            interactive,
+        });
     }
 
     let session_events = events.clone();
@@ -132,6 +168,7 @@ fn spawn_session(
         hostname: cfg.hostname.clone(),
         monitor: cfg.monitor.clone(),
         allow_input: cfg.allow_input.clone(),
+        view_only: !interactive,
         desktop_following: false,
     };
     let session_allow_input = session_cfg.allow_input.clone();
@@ -154,24 +191,29 @@ fn spawn_session(
                 session_events.error(err);
             }
         }
-        *active_ref.lock().expect("active session lock poisoned") = None;
-        session_events.status(HostStatusUpdate::Disconnected {
-            allow_input: session_allow_input.load(Ordering::Relaxed),
-        });
+        let remaining = {
+            let mut sessions = active_ref.lock().expect("active session lock poisoned");
+            sessions.retain(|session| session.id != id);
+            sessions.len()
+        };
+        if remaining == 0 {
+            session_events.status(HostStatusUpdate::Disconnected {
+                allow_input: session_allow_input.load(Ordering::Relaxed),
+            });
+        }
     });
 
     Ok(())
 }
 
-/// A relayed viewer can arrive while the previous session is still tearing down.
-/// Hold its stream briefly instead of failing the connection.
 fn queue_relay_session(
     events: Arc<dyn HostEvents>,
     cfg: HostConfig,
     io: BoxedIo,
     peer: String,
     cancel: CancellationToken,
-    active: Arc<Mutex<Option<CancellationToken>>>,
+    active: Arc<Mutex<Vec<ActiveSession>>>,
+    next_id: Arc<AtomicU64>,
 ) {
     tokio::spawn(async move {
         let mut pending = Some(io);
@@ -190,6 +232,7 @@ fn queue_relay_session(
                 peer.clone(),
                 cancel.clone(),
                 active.clone(),
+                next_id.clone(),
             ) {
                 Ok(()) => return,
                 Err(stream) => pending = Some(stream),

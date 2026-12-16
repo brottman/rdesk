@@ -2944,6 +2944,91 @@ body.viewer-maximized .session-tabs {
   cursor: none;
 }
 
+.viewer-zoom-reset {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 8;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(16, 18, 24, 0.86);
+  color: var(--text-soft);
+  font-family: inherit;
+  font-size: 10.5px;
+  backdrop-filter: blur(10px);
+}
+
+.viewer-mobile-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  overflow-x: auto;
+  background: #101116;
+  border-top: 1px solid #242630;
+}
+
+.mobile-mod,
+.mobile-key {
+  flex: none;
+  min-height: 32px;
+  border-radius: 7px;
+  border: 1px solid #2b2e3a;
+  background: #181a22;
+  color: var(--text-soft);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mobile-mod {
+  padding: 0 10px;
+}
+
+.mobile-mod.active {
+  background: #2f6fd4;
+  border-color: #4d8df0;
+  color: #fff;
+}
+
+.viewer-mobile-keyboard {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 5px 6px;
+  background: #0d0e12;
+  border-top: 1px solid #242630;
+}
+
+.mobile-key-row {
+  display: flex;
+  gap: 4px;
+}
+
+.mobile-key-row .mobile-key {
+  flex: 1;
+  min-width: 0;
+  padding: 0 2px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.mobile-key-row .mobile-key.wide {
+  flex: 1.7;
+}
+
+.mobile-key:active {
+  background: #2f6fd4;
+  color: #fff;
+}
+
 .signin-panel {
   position: absolute;
   top: 12px;

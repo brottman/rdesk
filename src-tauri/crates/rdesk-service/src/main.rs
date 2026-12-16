@@ -285,6 +285,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         discovery_port: config.discovery_port,
         monitor_index: config.monitor_index,
         allow_input: config.allow_input,
+        allow_multiple_viewers: config.allow_multiple_viewers,
         relay_url: config.relay_url.clone(),
         relay_secret: config.relay_secret.clone(),
         auto_update: config.auto_update,
@@ -310,7 +311,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         hub.clone(),
         cancel.clone(),
     ));
-    let (viewer_tx, viewer_rx) = mpsc::channel::<(BoxedIo, String)>(1);
+    let (viewer_tx, viewer_rx) = mpsc::channel::<(BoxedIo, String)>(16);
     // Relay loop manager: owns the registration loop and restarts it whenever
     // Settings saves new relay settings, so configuring (or clearing) the
     // relay on an already-running service takes effect immediately instead of
@@ -430,7 +431,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
                         match viewer_tx.try_send((Box::new(stream), addr.to_string())) {
                             Ok(()) => log::write(format!("viewer queued from {addr}")),
                             Err(_) => log::write(format!(
-                                "viewer from {addr} rejected: a session is already active"
+                                "viewer from {addr} rejected: viewer queue is full"
                             )),
                         }
                     }

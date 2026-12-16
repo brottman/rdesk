@@ -53,6 +53,7 @@ export const api = {
     mode: AuthMode,
     password: string,
     preset: PresetId,
+    resumeToken?: string,
   ) =>
     invoke<ConnectInfo>("connect_peer", {
       target,
@@ -60,6 +61,7 @@ export const api = {
       mode,
       password,
       preset,
+      resumeToken: resumeToken || null,
     }),
   sendPasswordProof: (password: string) =>
     invoke<void>("send_password_proof", { password }),

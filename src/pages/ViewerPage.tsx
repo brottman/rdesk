@@ -150,6 +150,117 @@ const MOUSE_BUTTONS: Record<number, string> = {
   4: "forward",
 };
 
+type StickyModifier = "ctrl" | "shift" | "alt" | "meta";
+
+const STICKY_MODIFIERS: Array<{
+  id: StickyModifier;
+  label: string;
+  code: string;
+  key: string;
+}> = [
+  { id: "ctrl", label: "Ctrl", code: "ControlLeft", key: "Control" },
+  { id: "shift", label: "Shift", code: "ShiftLeft", key: "Shift" },
+  { id: "alt", label: "Alt", code: "AltLeft", key: "Alt" },
+  { id: "meta", label: "Win", code: "MetaLeft", key: "Meta" },
+];
+
+const EMPTY_STICKY_MODS: Record<StickyModifier, boolean> = {
+  ctrl: false,
+  shift: false,
+  alt: false,
+  meta: false,
+};
+
+const KEYBOARD_LETTERS = [
+  ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
+  ["a", "s", "d", "f", "g", "h", "j", "k", "l"],
+  ["z", "x", "c", "v", "b", "n", "m"],
+];
+
+const KEYBOARD_SYMBOLS = [
+  ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
+  ["-", "_", "=", "+", "/", "\\", "(", ")", ":", ";"],
+  ["@", "#", "$", "%", "&", "*", "!", "?", "\"", "'"],
+];
+
+const SHIFTED_CHARS: Record<string, string> = {
+  "`": "~",
+  "1": "!",
+  "2": "@",
+  "3": "#",
+  "4": "$",
+  "5": "%",
+  "6": "^",
+  "7": "&",
+  "8": "*",
+  "9": "(",
+  "0": ")",
+  "-": "_",
+  "=": "+",
+  "[": "{",
+  "]": "}",
+  "\\": "|",
+  ";": ":",
+  "'": "\"",
+  ",": "<",
+  ".": ">",
+  "/": "?",
+};
+
+const SHIFTED_BASE: Record<string, string> = Object.fromEntries(
+  Object.entries(SHIFTED_CHARS).map(([base, shifted]) => [shifted, base]),
+);
+
+const PUNCTUATION_CODES: Record<string, string> = {
+  "-": "Minus",
+  "_": "Minus",
+  "=": "Equal",
+  "+": "Equal",
+  "[": "BracketLeft",
+  "{": "BracketLeft",
+  "]": "BracketRight",
+  "}": "BracketRight",
+  "\\": "Backslash",
+  "|": "Backslash",
+  ";": "Semicolon",
+  ":": "Semicolon",
+  "'": "Quote",
+  "\"": "Quote",
+  "`": "Backquote",
+  "~": "Backquote",
+  ",": "Comma",
+  "<": "Comma",
+  ".": "Period",
+  ">": "Period",
+  "/": "Slash",
+  "?": "Slash",
+  "!": "Digit1",
+  "@": "Digit2",
+  "#": "Digit3",
+  "$": "Digit4",
+  "%": "Digit5",
+  "^": "Digit6",
+  "&": "Digit7",
+  "*": "Digit8",
+  "(": "Digit9",
+  ")": "Digit0",
+};
+
+function keyInfoForChar(ch: string): { code: string; key: string } {
+  const base = SHIFTED_BASE[ch] ?? ch;
+  if (base >= "a" && base <= "z") {
+    return { code: `Key${base.toUpperCase()}`, key: ch };
+  }
+  if (base >= "A" && base <= "Z") {
+    return { code: `Key${base.toUpperCase()}`, key: ch };
+  }
+  if (base >= "0" && base <= "9") {
+    return { code: `Digit${base}`, key: ch };
+  }
+  if (base === " ") return { code: "Space", key: " " };
+  return { code: PUNCTUATION_CODES[base] ?? "", key: ch };
+}
+
 /** Dirty-region frames start with this fixed-size header. */
 const FRAME_MAGIC = 0x52444631;
 const FRAME_HEADER_LEN = 18;
@@ -166,6 +277,7 @@ export function ViewerPage({
   reconnecting = false,
   viewOnly = false,
   onViewOnlyChange,
+  mobile = false,
 }: {
   session: ConnectInfo;
   onClose: () => void;
@@ -174,6 +286,8 @@ export function ViewerPage({
   /** Local viewer mode that suppresses all mouse and keyboard input. */
   viewOnly?: boolean;
   onViewOnlyChange?: (viewOnly: boolean) => void;
+  /** Touch controls for the Android viewer. */
+  mobile?: boolean;
 }) {
   const [phase, setPhase] = useState<"connecting" | "live">("connecting");
   const [hostname, setHostname] = useState(session.hostname);
@@ -209,6 +323,11 @@ export function ViewerPage({
   const [videoCodec, setVideoCodec] = useState("");
   const [displays, setDisplays] = useState<RemoteDisplay[]>([]);
   const [selectedDisplay, setSelectedDisplay] = useState<number | null>(null);
+  const [stickyModifiers, setStickyModifiers] =
+    useState<Record<StickyModifier, boolean>>(EMPTY_STICKY_MODS);
+  const [mobileKeyboardOpen, setMobileKeyboardOpen] = useState(false);
+  const [mobileSymbols, setMobileSymbols] = useState(false);
+  const [zoomPercent, setZoomPercent] = useState(100);
   const [filesOpen, setFilesOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [filesPath, setFilesPath] = useState("");
@@ -271,9 +390,20 @@ export function ViewerPage({
     start: { x: number; y: number };
     point: { x: number; y: number };
     moved: boolean;
+    pressed: boolean;
     timer: number | null;
     button: string;
   } | null>(null);
+  const twoTouchRef = useRef<{
+    startDistance: number;
+    startMid: { x: number; y: number };
+    lastMid: { x: number; y: number };
+    startZoom: number;
+    mode: "undecided" | "zoom" | "pan" | "scroll";
+  } | null>(null);
+  const stickyModifiersRef = useRef<Record<StickyModifier, boolean>>(EMPTY_STICKY_MODS);
+  const baseCanvasRef = useRef({ width: 0, height: 0 });
+  const viewportRef = useRef({ zoom: 1, panX: 0, panY: 0 });
   const inputAllowedRef = useRef(false);
   const viewOnlyRef = useRef(viewOnly);
   const autoPresetRef = useRef<PresetId>(presetId(session.preset));
@@ -524,7 +654,50 @@ export function ViewerPage({
     [sendJson, session.hostId],
   );
 
+  const releaseStickyModifiers = useCallback(() => {
+    const current = stickyModifiersRef.current;
+    if (!current.ctrl && !current.alt && !current.shift && !current.meta) return;
+    const mods = { ...current };
+    for (const modifier of STICKY_MODIFIERS) {
+      if (!current[modifier.id]) continue;
+      sendJson({
+        t: "key",
+        code: modifier.code,
+        key: modifier.key,
+        down: false,
+        mods,
+        repeat: false,
+      });
+    }
+    stickyModifiersRef.current = EMPTY_STICKY_MODS;
+    setStickyModifiers(EMPTY_STICKY_MODS);
+  }, [sendJson]);
+
+  const toggleStickyModifier = useCallback(
+    (id: StickyModifier) => {
+      if (!inputAllowedRef.current) return;
+      const modifier = STICKY_MODIFIERS.find((item) => item.id === id);
+      if (!modifier) return;
+      const current = stickyModifiersRef.current;
+      const active = !current[id];
+      const next = { ...current, [id]: active };
+      const mods = { ...current, [id]: active };
+      stickyModifiersRef.current = next;
+      setStickyModifiers(next);
+      sendJson({
+        t: "key",
+        code: modifier.code,
+        key: modifier.key,
+        down: active,
+        mods,
+        repeat: false,
+      });
+    },
+    [sendJson],
+  );
+
   const releaseRemoteInput = useCallback(() => {
+    releaseStickyModifiers();
     for (const [code, info] of pressedKeysRef.current) {
       sendJson({
         t: "key",
@@ -541,7 +714,40 @@ export function ViewerPage({
       sendJson({ t: "button", button, down: false, ...pointer });
     }
     pressedButtonsRef.current.clear();
-  }, [sendJson]);
+  }, [releaseStickyModifiers, sendJson]);
+
+  /** Applies the local pinch-zoom/pan transform and clamps the pan to the stage. */
+  const applyViewportTransform = useCallback(() => {
+    const stage = stageRef.current;
+    const canvas = canvasRef.current;
+    if (!stage || !canvas) return;
+    const view = viewportRef.current;
+    const base = baseCanvasRef.current;
+    if (view.zoom <= 1.001) {
+      view.zoom = 1;
+      view.panX = 0;
+      view.panY = 0;
+      canvas.style.transform = "";
+      return;
+    }
+    const maxPanX = Math.max(
+      0,
+      (base.width * view.zoom - stage.clientWidth) / 2,
+    );
+    const maxPanY = Math.max(
+      0,
+      (base.height * view.zoom - stage.clientHeight) / 2,
+    );
+    view.panX = Math.max(-maxPanX, Math.min(maxPanX, view.panX));
+    view.panY = Math.max(-maxPanY, Math.min(maxPanY, view.panY));
+    canvas.style.transform = `translate(${view.panX}px, ${view.panY}px) scale(${view.zoom})`;
+  }, []);
+
+  const resetViewport = useCallback(() => {
+    viewportRef.current = { zoom: 1, panX: 0, panY: 0 };
+    setZoomPercent(100);
+    applyViewportTransform();
+  }, [applyViewportTransform]);
 
   // Size the canvas to the largest rectangle with the stream's aspect ratio
   // that fits the stage. A stream narrower than the window (the Speed preset
@@ -566,14 +772,19 @@ export function ViewerPage({
       last.width === width &&
       last.height === height
     ) {
+      applyViewportTransform();
       return;
     }
     canvasLayoutRef.current = { stageWidth, stageHeight, width, height };
 
     const scale = Math.min(stageWidth / width, stageHeight / height);
-    canvas.style.width = `${Math.max(1, Math.round(width * scale))}px`;
-    canvas.style.height = `${Math.max(1, Math.round(height * scale))}px`;
-  }, []);
+    const fittedWidth = Math.max(1, Math.round(width * scale));
+    const fittedHeight = Math.max(1, Math.round(height * scale));
+    baseCanvasRef.current = { width: fittedWidth, height: fittedHeight };
+    canvas.style.width = `${fittedWidth}px`;
+    canvas.style.height = `${fittedHeight}px`;
+    applyViewportTransform();
+  }, [applyViewportTransform]);
 
   const stopVideoDecoder = useCallback(() => {
     const decoder = videoDecoderRef.current;
@@ -1469,6 +1680,7 @@ export function ViewerPage({
       releaseRemoteInput();
       if (touchRef.current?.timer != null) window.clearTimeout(touchRef.current.timer);
       touchRef.current = null;
+      twoTouchRef.current = null;
       if (pointerRafRef.current !== null) cancelAnimationFrame(pointerRafRef.current);
     };
   }, [releaseRemoteInput]);
@@ -1544,29 +1756,65 @@ export function ViewerPage({
     releaseButton(button, point);
   }
 
+  function cancelSingleTouch() {
+    const held = touchRef.current;
+    if (!held) return;
+    if (held.timer !== null) window.clearTimeout(held.timer);
+    touchRef.current = null;
+    if (held.pressed) releaseButton(held.button, held.point);
+  }
+
+  function beginTwoTouch(touches: React.TouchList) {
+    const pair = Array.from(touches).slice(0, 2);
+    if (pair.length < 2) return;
+    const mid = {
+      x: (pair[0].clientX + pair[1].clientX) / 2,
+      y: (pair[0].clientY + pair[1].clientY) / 2,
+    };
+    const distance = Math.max(
+      1,
+      Math.hypot(
+        pair[0].clientX - pair[1].clientX,
+        pair[0].clientY - pair[1].clientY,
+      ),
+    );
+    twoTouchRef.current = {
+      startDistance: distance,
+      startMid: mid,
+      lastMid: mid,
+      startZoom: viewportRef.current.zoom,
+      mode: "undecided",
+    };
+  }
+
   /**
    * Touch maps onto the left mouse button: a tap clicks, a drag moves the remote
    * cursor, and holding still turns the press into a right click (the usual
-   * remote-desktop gesture for a phone). Scroll and keyboard still come from the
-   * mouse wheel and an on-screen keyboard.
+   * remote-desktop gesture for a phone). Two fingers pinch to zoom the local
+   * view, pan while zoomed, or scroll the remote desktop when at fit size.
    */
   function onTouchStart(event: React.TouchEvent<HTMLCanvasElement>) {
     stageRef.current?.focus();
-    if (!inputAllowed || touchRef.current) return;
+    if (!inputAllowed) return;
+    if (event.touches.length >= 2) {
+      event.preventDefault();
+      cancelSingleTouch();
+      if (!twoTouchRef.current) beginTwoTouch(event.touches);
+      return;
+    }
+    if (touchRef.current || twoTouchRef.current) return;
     const touch = event.changedTouches[0];
     if (!touch) return;
     const point = mapPoint(touch.clientX, touch.clientY);
     if (!point) return;
     event.preventDefault();
     movePointer(point);
-    pressButton("left", point);
     const timer = window.setTimeout(() => {
       const held = touchRef.current;
-      if (!held || held.moved) return;
-      // Long press with no movement: release the left click and send a right
-      // click at the same spot.
+      if (!held || held.moved || held.pressed) return;
+      // Long press with no movement: send a right click at the same spot.
       held.button = "right";
-      releaseButton("left", held.point);
+      held.pressed = true;
       pressButton("right", held.point);
     }, LONG_PRESS_MS);
     touchRef.current = {
@@ -1574,12 +1822,72 @@ export function ViewerPage({
       start: point,
       point,
       moved: false,
+      pressed: false,
       timer,
       button: "left",
     };
   }
 
   function onTouchMove(event: React.TouchEvent<HTMLCanvasElement>) {
+    if (!inputAllowedRef.current) return;
+    const two = twoTouchRef.current;
+    if (two) {
+      if (event.touches.length < 2) return;
+      event.preventDefault();
+      const pair = Array.from(event.touches).slice(0, 2);
+      const mid = {
+        x: (pair[0].clientX + pair[1].clientX) / 2,
+        y: (pair[0].clientY + pair[1].clientY) / 2,
+      };
+      const distance = Math.max(
+        1,
+        Math.hypot(
+          pair[0].clientX - pair[1].clientX,
+          pair[0].clientY - pair[1].clientY,
+        ),
+      );
+      const viewport = viewportRef.current;
+      if (two.mode === "undecided") {
+        const ratio = distance / two.startDistance;
+        const moved = Math.hypot(
+          mid.x - two.startMid.x,
+          mid.y - two.startMid.y,
+        );
+        if (moved < 6 && Math.abs(ratio - 1) < 0.05) return;
+        if (Math.abs(ratio - 1) >= 0.07) {
+          two.mode = "zoom";
+        } else {
+          two.mode = two.startZoom > 1.01 ? "pan" : "scroll";
+          two.lastMid = mid;
+          return;
+        }
+      }
+      if (two.mode === "zoom") {
+        viewport.zoom = Math.min(
+          5,
+          Math.max(1, two.startZoom * (distance / two.startDistance)),
+        );
+        if (viewport.zoom <= 1.001) {
+          viewport.zoom = 1;
+          viewport.panX = 0;
+          viewport.panY = 0;
+        }
+        applyViewportTransform();
+        return;
+      }
+      const dx = mid.x - two.lastMid.x;
+      const dy = mid.y - two.lastMid.y;
+      two.lastMid = mid;
+      if (two.mode === "pan") {
+        viewport.panX += dx;
+        viewport.panY += dy;
+        applyViewportTransform();
+      } else if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) {
+        sendJson({ t: "wheel", dx: -dx, dy: -dy });
+      }
+      return;
+    }
+
     const held = touchRef.current;
     if (!held) return;
     const touch = Array.from(event.changedTouches).find(
@@ -1599,12 +1907,27 @@ export function ViewerPage({
       held.moved = true;
       if (held.timer !== null) window.clearTimeout(held.timer);
       held.timer = null;
+      if (!held.pressed) {
+        held.pressed = true;
+        held.button = "left";
+        pressButton("left", held.point);
+      }
     }
     held.point = point;
     movePointer(point);
   }
 
   function onTouchEnd(event: React.TouchEvent<HTMLCanvasElement>) {
+    if (twoTouchRef.current) {
+      event.preventDefault();
+      if (event.touches.length >= 2) {
+        beginTwoTouch(event.touches);
+      } else {
+        twoTouchRef.current = null;
+        setZoomPercent(Math.round(viewportRef.current.zoom * 100));
+      }
+      return;
+    }
     const held = touchRef.current;
     if (!held) return;
     // Release when this contact is the one that ended. A cancel can be delivered
@@ -1619,10 +1942,49 @@ export function ViewerPage({
     event.preventDefault();
     if (held.timer !== null) window.clearTimeout(held.timer);
     touchRef.current = null;
-    releaseButton(
-      held.button,
-      held.point ?? lastPointerRef.current ?? { x: 0.5, y: 0.5 },
-    );
+    const point = held.point ?? lastPointerRef.current ?? { x: 0.5, y: 0.5 };
+    if (held.pressed) {
+      releaseButton(held.button, point);
+    } else if (!held.moved && event.type !== "touchcancel") {
+      pressButton("left", point);
+      releaseButton("left", point);
+    }
+  }
+
+  function tapRemoteKey(code: string, key: string) {
+    if (!inputAllowedRef.current) return;
+    const mods = { ...stickyModifiersRef.current };
+    sendJson({ t: "key", code, key, down: true, mods, repeat: false });
+    sendJson({ t: "key", code, key, down: false, mods, repeat: false });
+    if (mods.ctrl || mods.shift || mods.alt || mods.meta) {
+      releaseStickyModifiers();
+    }
+  }
+
+  function typeRemoteChar(ch: string) {
+    if (!inputAllowedRef.current) return;
+    const mods = { ...stickyModifiersRef.current };
+    const key = mods.shift ? SHIFTED_CHARS[ch] ?? ch.toUpperCase() : ch;
+    const info = keyInfoForChar(key);
+    sendJson({
+      t: "key",
+      code: info.code,
+      key: info.key,
+      down: true,
+      mods,
+      repeat: false,
+    });
+    sendJson({
+      t: "key",
+      code: info.code,
+      key: info.key,
+      down: false,
+      mods,
+      repeat: false,
+    });
+    if (mods.ctrl || mods.shift || mods.alt || mods.meta) {
+      releaseStickyModifiers();
+    }
   }
 
   function fromViewerControls(target: EventTarget) {
@@ -1632,27 +1994,32 @@ export function ViewerPage({
     );
   }
 
+  function combinedMods(event: React.KeyboardEvent<HTMLDivElement>) {
+    const sticky = stickyModifiersRef.current;
+    return {
+      ctrl: event.ctrlKey || sticky.ctrl,
+      alt: event.altKey || sticky.alt,
+      shift: event.shiftKey || sticky.shift,
+      meta: event.metaKey || sticky.meta,
+    };
+  }
+
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (fromViewerControls(event.target)) return;
     if (!inputAllowed) return;
     if (event.code === "F11") return;
     if (event.code === "F12") return;
     if (event.code === "Escape" && fullscreen) return;
+    const mods = combinedMods(event);
     // Push the local clipboard before the remote sees Ctrl+V, so a paste right
     // after switching to rDesk can never use the previous clipboard.
     if (
       clipboardEnabledRef.current &&
-      (event.ctrlKey || event.metaKey) &&
+      (mods.ctrl || mods.meta) &&
       event.code === "KeyV"
     ) {
       event.preventDefault();
       event.stopPropagation();
-      const mods = {
-        ctrl: event.ctrlKey,
-        alt: event.altKey,
-        shift: event.shiftKey,
-        meta: event.metaKey,
-      };
       const key = event.key;
       void syncLocalClipboardNow().finally(() => {
         sendJson({ t: "key", code: "KeyV", key, down: true, mods });
@@ -1668,12 +2035,7 @@ export function ViewerPage({
       code: event.code,
       key: event.key,
       down: true,
-      mods: {
-        ctrl: event.ctrlKey,
-        alt: event.altKey,
-        shift: event.shiftKey,
-        meta: event.metaKey,
-      },
+      mods,
       repeat: event.repeat,
     });
   }
@@ -1686,19 +2048,21 @@ export function ViewerPage({
     event.preventDefault();
     event.stopPropagation();
     pressedKeysRef.current.delete(event.code);
+    const mods = combinedMods(event);
     sendJson({
       t: "key",
       code: event.code,
       key: pressed.key,
       down: false,
-      mods: {
-        ctrl: event.ctrlKey,
-        alt: event.altKey,
-        shift: event.shiftKey,
-        meta: event.metaKey,
-      },
+      mods,
       repeat: false,
     });
+    if (mods.ctrl || mods.alt || mods.shift || mods.meta) {
+      const sticky = stickyModifiersRef.current;
+      if (sticky.ctrl || sticky.alt || sticky.shift || sticky.meta) {
+        releaseStickyModifiers();
+      }
+    }
   }
 
   function chooseQuality(next: QualityChoice) {
@@ -2256,7 +2620,147 @@ export function ViewerPage({
               : "The host has disabled remote input. You are in view-only mode."}
           </div>
         )}
+
+        {mobile && zoomPercent !== 100 && (
+          <button
+            type="button"
+            className="viewer-zoom-reset"
+            onClick={resetViewport}
+            onTouchStart={(event) => event.stopPropagation()}
+          >
+            {zoomPercent}% · Reset zoom
+          </button>
+        )}
       </div>
+
+      {mobile && inputAllowed && (
+        <div className="viewer-mobile-toolbar">
+          {STICKY_MODIFIERS.map((modifier) => (
+            <button
+              key={modifier.id}
+              type="button"
+              className={`mobile-mod ${
+                stickyModifiers[modifier.id] ? "active" : ""
+              }`}
+              onClick={() => toggleStickyModifier(modifier.id)}
+            >
+              {modifier.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`mobile-mod ${mobileKeyboardOpen ? "active" : ""}`}
+            onClick={() => setMobileKeyboardOpen((open) => !open)}
+          >
+            {mobileKeyboardOpen ? "Hide keys" : "Keys"}
+          </button>
+        </div>
+      )}
+
+      {mobile && inputAllowed && mobileKeyboardOpen && (
+        <div className="viewer-mobile-keyboard">
+          <div className="mobile-key-row">
+            <button
+              type="button"
+              className="mobile-key"
+              onClick={() => tapRemoteKey("Escape", "Escape")}
+            >
+              Esc
+            </button>
+            <button
+              type="button"
+              className="mobile-key"
+              onClick={() => tapRemoteKey("Tab", "Tab")}
+            >
+              Tab
+            </button>
+            <button
+              type="button"
+              className="mobile-key"
+              onClick={() => tapRemoteKey("Backspace", "Backspace")}
+            >
+              ⌫
+            </button>
+            <button
+              type="button"
+              className="mobile-key"
+              onClick={() => tapRemoteKey("Delete", "Delete")}
+            >
+              Del
+            </button>
+            <button
+              type="button"
+              className="mobile-key"
+              onClick={() => tapRemoteKey("Enter", "Enter")}
+            >
+              ⏎
+            </button>
+          </div>
+          {(mobileSymbols ? KEYBOARD_SYMBOLS : KEYBOARD_LETTERS).map(
+            (row, rowIndex) => (
+              <div
+                className="mobile-key-row"
+                key={`${mobileSymbols ? "symbols" : "letters"}-${rowIndex}`}
+              >
+                {row.map((ch) => (
+                  <button
+                    key={ch}
+                    type="button"
+                    className="mobile-key"
+                    onClick={() => typeRemoteChar(ch)}
+                  >
+                    {ch}
+                  </button>
+                ))}
+              </div>
+            ),
+          )}
+          <div className="mobile-key-row">
+            <button
+              type="button"
+              className="mobile-key wide"
+              onClick={() => setMobileSymbols((symbols) => !symbols)}
+            >
+              {mobileSymbols ? "ABC" : "?123"}
+            </button>
+            <button
+              type="button"
+              className="mobile-key wide"
+              onClick={() => typeRemoteChar(" ")}
+            >
+              Space
+            </button>
+            <button
+              type="button"
+              className="mobile-key"
+              onClick={() => tapRemoteKey("ArrowLeft", "ArrowLeft")}
+            >
+              ←
+            </button>
+            <button
+              type="button"
+              className="mobile-key"
+              onClick={() => tapRemoteKey("ArrowUp", "ArrowUp")}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              className="mobile-key"
+              onClick={() => tapRemoteKey("ArrowDown", "ArrowDown")}
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              className="mobile-key"
+              onClick={() => tapRemoteKey("ArrowRight", "ArrowRight")}
+            >
+              →
+            </button>
+          </div>
+        </div>
+      )}
 
       <footer className="viewer-statusbar">
         <div>

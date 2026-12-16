@@ -98,9 +98,9 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   and firewall rule moved) and back; an allow-input change saved with
   `restart required: false` and no prompt. The device ID button remains
   service-managed for now.
-- M4b remaining: Authenticode signing for app/service/agent/installer and
+- M4b remaining: Authenticode signing for the app/service/agent binaries, and
   signature verification before running a downloaded update; UAC secure-desktop
-  and `SendSAS` validation.
+  and `SendSAS` validation. The installer itself is signed now.
 
 
 ## Service development
@@ -437,9 +437,9 @@ Implemented:
 
 Still required before shipping:
 
-- Authenticode-sign the app, service, agent, and installer. A SYSTEM service
-  that can capture the screen is a high-value target; unsigned binaries will
-  be flagged and are a supply-chain risk.
+- Authenticode-sign the app, service, and agent binaries inside the installer
+  (the installer itself is signed); a SYSTEM service that can capture the screen
+  is a high-value target, and unsigned binaries can still be flagged.
 - Verify the installer's Authenticode signature before running it. The current
   SHA-256 check is not sufficient for SYSTEM execution, and the update host is
   still plain HTTP. Prefer having the service run update checks/installs in a

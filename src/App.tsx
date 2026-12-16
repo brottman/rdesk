@@ -46,6 +46,8 @@ interface ReconnectTarget {
   mode: AuthMode;
   password: string;
   preset: PresetId;
+  /** Latest host-issued resume token, refreshed after every reconnect. */
+  resumeToken: string;
 }
 
 interface SessionTab {
@@ -233,16 +235,21 @@ export default function App() {
             reconnect.mode,
             reconnect.password,
             reconnect.preset,
+            reconnect.resumeToken || session.info.resumeToken || undefined,
           );
           if (token.cancelled) {
             void api.disconnectPeer(next.viewerId).catch(() => undefined);
             return;
           }
+          const nextReconnect: ReconnectTarget = {
+            ...reconnect,
+            resumeToken: next.resumeToken || reconnect.resumeToken,
+          };
           reconnectTokens.current.delete(oldViewerId);
           setSessions((current) =>
             current.map((item) =>
               item.info.viewerId === oldViewerId
-                ? { ...item, info: next, reconnect, reconnecting: false }
+                ? { ...item, info: next, reconnect: nextReconnect, reconnecting: false }
                 : item,
             ),
           );
@@ -442,6 +449,30 @@ export default function App() {
     [notify],
   );
 
+  const toggleAllowMultipleViewers = useCallback(
+    async (enabled: boolean) => {
+      if (!config) return false;
+      try {
+        const result = await api.saveConfig({
+          ...config,
+          allowMultipleViewers: enabled,
+        });
+        setConfig(result.config);
+        notify(
+          enabled
+            ? "Multiple viewers enabled — extra viewers join view-only"
+            : "Multiple viewers disabled",
+          "info",
+        );
+        return true;
+      } catch (error) {
+        notify(errorText(error), "error");
+        return false;
+      }
+    },
+    [config, notify],
+  );
+
   const changeMonitor = useCallback(
     async (index: number) => {
       if (!config) return false;
@@ -580,6 +611,7 @@ export default function App() {
           mode: latest.mode,
           password: finalPassword,
           preset: pending.preset,
+          resumeToken: info.resumeToken,
         };
         setApprovalWaiting(null);
         setSessions((current) => [
@@ -998,6 +1030,7 @@ export default function App() {
                 onStartHost={startHost}
                 onStopHost={stopHost}
                 onToggleAllowInput={toggleAllowInput}
+                onToggleAllowMultipleViewers={toggleAllowMultipleViewers}
                 onMonitorChange={changeMonitor}
                 onOpenConnection={openConnection}
                 savedDevices={savedDevices}
@@ -1049,6 +1082,7 @@ export default function App() {
                   active={isActive}
                   reconnecting={session.reconnecting}
                   viewOnly={session.viewOnly ?? false}
+                  mobile={isMobilePlatform(local?.platform)}
                   onViewOnlyChange={(viewOnly) =>
                     setSessionViewOnly(session.info.viewerId, viewOnly)
                   }

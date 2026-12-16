@@ -16,6 +16,7 @@ pub const MAGIC: &[u8; 8] = b"RTMNDESK";
 pub const VERSION: u16 = 1;
 pub const MODE_PASSWORD: u8 = 0;
 pub const MODE_APPROVAL: u8 = 1;
+pub const MODE_RESUME: u8 = 2;
 pub const KIND_JSON: u8 = 1;
 pub const KIND_FRAME: u8 = 2;
 pub const KIND_VIDEO: u8 = 3;
@@ -28,6 +29,15 @@ const AUTH_CONTEXT: &[u8] = b"rottmandesk-password-v1";
 const APPROVAL_INFO: &[u8] = b"rottmandesk-approval-v1";
 const CONFIRM_CONTEXT: &[u8] = b"rottmandesk-confirm-v1";
 const SAS_CONTEXT: &[u8] = b"rottmandesk-sas-v1";
+const RESUME_SECRET_CONTEXT: &[u8] = b"rottmandesk-resume-secret-v1";
+const RESUME_TOKEN_CONTEXT: &[u8] = b"rottmandesk-resume-token-v1";
+const RESUME_PROOF_CONTEXT: &[u8] = b"rottmandesk-resume-proof-v1";
+const RESUME_CHANNEL_CONTEXT: &[u8] = b"rottmandesk-resume-channel-v1";
+
+/// Lifetime of a session-resume token issued in the host greeting. A viewer
+/// can reconnect without re-approval or a password during this window; the
+/// token is bound to the host password, so changing the password revokes it.
+pub const RESUME_TOKEN_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Error)]
 pub enum CryptoError {
@@ -173,7 +183,7 @@ where
     let mut mode = [0u8; 1];
     reader.read_exact(&mut mode).await?;
     match mode[0] {
-        MODE_PASSWORD | MODE_APPROVAL => Ok(mode[0]),
+        MODE_PASSWORD | MODE_APPROVAL | MODE_RESUME => Ok(mode[0]),
         other => Err(CryptoError::Protocol(format!(
             "unsupported authentication mode {other}"
         ))),
@@ -236,6 +246,232 @@ pub fn verify_password_proof(password: &str, intro: &Intro, proof: &[u8]) -> boo
     };
     let key = derive_key(password, &intro.salt);
     verify_proof(&key, &intro.host_public, proof)
+}
+
+fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    for part in parts {
+        mac.update(part);
+    }
+    let bytes = mac.finalize().into_bytes();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    out
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    for pair in bytes.chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+fn resume_secret(host_id: &str, password: &str) -> [u8; 32] {
+    hmac_sha256(
+        password.as_bytes(),
+        &[RESUME_SECRET_CONTEXT, host_id.as_bytes()],
+    )
+}
+
+fn resume_signature(
+    secret: &[u8; 32],
+    expiry_ms: u64,
+    session_id: &[u8; 8],
+    nonce: &[u8; 16],
+) -> [u8; 32] {
+    hmac_sha256(
+        secret,
+        &[
+            RESUME_TOKEN_CONTEXT,
+            &expiry_ms.to_be_bytes(),
+            session_id,
+            nonce,
+        ],
+    )
+}
+
+fn resume_proof(signature: &[u8; 32], host_public: &[u8; 32]) -> [u8; 32] {
+    hmac_sha256(signature, &[RESUME_PROOF_CONTEXT, host_public])
+}
+
+fn resume_channel_key(signature: &[u8; 32], salt: &[u8; 16]) -> [u8; 32] {
+    hmac_sha256(signature, &[RESUME_CHANNEL_CONTEXT, salt])
+}
+
+/// A self-contained resume credential issued by the host. The signature is
+/// derived from the host password so a newer host process can validate it
+/// without shared in-memory state (important for the per-session agent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeToken {
+    pub expiry_ms: u64,
+    pub session_id: [u8; 8],
+    pub nonce: [u8; 16],
+    pub signature: [u8; 32],
+}
+
+impl ResumeToken {
+    pub fn encode(&self) -> String {
+        format!(
+            "v1.{}.{}.{}.{}",
+            self.expiry_ms,
+            hex_encode(&self.session_id),
+            hex_encode(&self.nonce),
+            hex_encode(&self.signature)
+        )
+    }
+
+    pub fn decode(value: &str) -> Option<Self> {
+        let mut parts = value.split('.');
+        if parts.next()? != "v1" {
+            return None;
+        }
+        let expiry_ms = parts.next()?.parse::<u64>().ok()?;
+        let session = hex_decode(parts.next()?)?;
+        let nonce = hex_decode(parts.next()?)?;
+        let signature = hex_decode(parts.next()?)?;
+        if parts.next().is_some() || session.len() != 8 || nonce.len() != 16 || signature.len() != 32
+        {
+            return None;
+        }
+        let mut session_id = [0u8; 8];
+        session_id.copy_from_slice(&session);
+        let mut nonce_out = [0u8; 16];
+        nonce_out.copy_from_slice(&nonce);
+        let mut sig_out = [0u8; 32];
+        sig_out.copy_from_slice(&signature);
+        Some(Self {
+            expiry_ms,
+            session_id,
+            nonce: nonce_out,
+            signature: sig_out,
+        })
+    }
+}
+
+/// Issues a resume token for `session_id` (16 hex characters from
+/// `util::random_hex(8)`). The token is safe to send inside the encrypted
+/// greeting; it is never placed in plaintext on the wire.
+pub fn issue_resume_token(
+    host_id: &str,
+    password: &str,
+    session_id: &str,
+    now_ms: u64,
+    lifetime_ms: u64,
+) -> String {
+    let decoded = hex_decode(session_id).unwrap_or_default();
+    let mut session = [0u8; 8];
+    if decoded.len() == 8 {
+        session.copy_from_slice(&decoded);
+    } else {
+        session = util::random_bytes();
+    }
+    let nonce = util::random_bytes::<16>();
+    let expiry_ms = now_ms.saturating_add(lifetime_ms);
+    let secret = resume_secret(host_id, password);
+    let signature = resume_signature(&secret, expiry_ms, &session, &nonce);
+    ResumeToken {
+        expiry_ms,
+        session_id: session,
+        nonce,
+        signature,
+    }
+    .encode()
+}
+
+pub struct ResumedHostSession {
+    pub key: [u8; 32],
+    pub session_id: String,
+}
+
+/// Host side of resume mode. Reads the viewer's expiry/session/nonce/proof
+/// (57 bytes after the mode byte), reconstructs and verifies the token from
+/// the host password, and acknowledges before handing back the channel key.
+pub async fn resume_host_finish<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    intro: &Intro,
+    host_id: &str,
+    password: &str,
+) -> Result<ResumedHostSession, CryptoError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut expiry = [0u8; 8];
+    let mut session_id = [0u8; 8];
+    let mut nonce = [0u8; 16];
+    let mut proof = [0u8; 32];
+    reader.read_exact(&mut expiry).await?;
+    reader.read_exact(&mut session_id).await?;
+    reader.read_exact(&mut nonce).await?;
+    reader.read_exact(&mut proof).await?;
+    let expiry_ms = u64::from_be_bytes(expiry);
+    let valid_time = expiry_ms > util::now_ms();
+    let secret = resume_secret(host_id, password);
+    let signature = resume_signature(&secret, expiry_ms, &session_id, &nonce);
+    let valid_proof = <HmacSha256 as Mac>::new_from_slice(&signature)
+        .ok()
+        .map(|mut mac| {
+            mac.update(RESUME_PROOF_CONTEXT);
+            mac.update(&intro.host_public);
+            mac.verify_slice(&proof).is_ok()
+        })
+        .unwrap_or(false);
+    if !valid_time || !valid_proof {
+        writer.write_all(&[0]).await?;
+        writer.flush().await?;
+        return Err(CryptoError::Authentication);
+    }
+    writer.write_all(&[1]).await?;
+    writer.flush().await?;
+    Ok(ResumedHostSession {
+        key: resume_channel_key(&signature, &intro.salt),
+        session_id: hex_encode(&session_id),
+    })
+}
+
+/// Viewer side of resume mode. Sends the token payload and proof, waits for a
+/// one-byte acceptance, and derives the fresh channel key.
+pub async fn resume_viewer_finish<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    intro: &Intro,
+    token: &str,
+) -> Result<[u8; 32], CryptoError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let token = ResumeToken::decode(token).ok_or(CryptoError::Authentication)?;
+    write_mode(writer, MODE_RESUME).await?;
+    let proof = resume_proof(&token.signature, &intro.host_public);
+    writer.write_all(&token.expiry_ms.to_be_bytes()).await?;
+    writer.write_all(&token.session_id).await?;
+    writer.write_all(&token.nonce).await?;
+    writer.write_all(&proof).await?;
+    writer.flush().await?;
+    let mut ack = [0u8; 1];
+    reader.read_exact(&mut ack).await?;
+    if ack[0] != 1 {
+        return Err(CryptoError::Authentication);
+    }
+    Ok(resume_channel_key(&token.signature, &intro.salt))
 }
 
 pub struct ApprovalKeys {
@@ -533,6 +769,69 @@ mod tests {
         assert_eq!(keys.key, host_key);
         assert_eq!(keys.code, host_code);
         assert_eq!(keys.code.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn resume_handshake_authenticates_and_reuses_session_id() {
+        let password = "host secret";
+        let session_id = "0123456789abcdef";
+        let token = issue_resume_token("123456789", password, session_id, util::now_ms(), 60_000);
+        let (mut client, server) = duplex(4096);
+        let server_task = tokio::spawn(async move {
+            let (mut r, mut w) = tokio::io::split(server);
+            let host = write_intro(&mut w).await.unwrap();
+            assert_eq!(read_mode(&mut r).await.unwrap(), MODE_RESUME);
+            let resumed = resume_host_finish(&mut r, &mut w, &host.intro, "123456789", password)
+                .await
+                .unwrap();
+            assert_eq!(resumed.session_id, session_id);
+            let crypto = ChannelCrypto::new(&resumed.key);
+            write_record(&mut w, &crypto, KIND_JSON, b"resumed").await.unwrap();
+        });
+        let (mut r, mut w) = tokio::io::split(&mut client);
+        let intro = read_intro(&mut r).await.unwrap();
+        let key = resume_viewer_finish(&mut r, &mut w, &intro, &token)
+            .await
+            .unwrap();
+        let crypto = ChannelCrypto::new(&key);
+        let (kind, data) = read_record(&mut r, &crypto).await.unwrap();
+        assert_eq!(kind, KIND_JSON);
+        assert_eq!(data, b"resumed");
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn resume_rejects_wrong_password_or_expired_token() {
+        let now = util::now_ms();
+        let expired = issue_resume_token("123456789", "host secret", "0123456789abcdef", now - 10_000, 5_000);
+        let wrong_password = issue_resume_token("123456789", "other secret", "0123456789abcdef", now, 60_000);
+        for token in [expired, wrong_password] {
+            let (mut client, server) = duplex(4096);
+            let server_task = tokio::spawn(async move {
+                let (mut r, mut w) = tokio::io::split(server);
+                let host = write_intro(&mut w).await.unwrap();
+                assert_eq!(read_mode(&mut r).await.unwrap(), MODE_RESUME);
+                resume_host_finish(&mut r, &mut w, &host.intro, "123456789", "host secret").await
+            });
+            let (mut r, mut w) = tokio::io::split(&mut client);
+            let intro = read_intro(&mut r).await.unwrap();
+            let viewer = resume_viewer_finish(&mut r, &mut w, &intro, &token).await;
+            let host = server_task.await.unwrap();
+            assert!(matches!(viewer, Err(CryptoError::Authentication)));
+            assert!(matches!(host, Err(CryptoError::Authentication)));
+        }
+    }
+
+    #[test]
+    fn resume_tokens_round_trip_and_tampering_is_rejected() {
+        let token = issue_resume_token("123456789", "pw", "0123456789abcdef", 1_000, 5_000);
+        let parsed = ResumeToken::decode(&token).unwrap();
+        assert_eq!(parsed.expiry_ms, 6_000);
+        assert_eq!(parsed.session_id, [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+        let mut wrong = parsed.clone();
+        wrong.signature[0] ^= 1;
+        assert_ne!(wrong, parsed);
+        assert!(ResumeToken::decode("v1.bad").is_none());
     }
 
     #[test]

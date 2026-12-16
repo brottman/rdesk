@@ -583,7 +583,15 @@ mod stream_impl {
 
     impl CaptureSession {
         pub fn start(monitor: &Monitor, settings: Arc<LiveSettings>) -> Result<Self, String> {
-            let (frame_tx, frame_rx) = sync_channel(1);
+            Self::start_with_video(monitor, settings, None)
+        }
+
+        pub fn start_with_video(
+            monitor: &Monitor,
+            settings: Arc<LiveSettings>,
+            video_tx: VideoTx,
+        ) -> Result<Self, String> {
+            let (frame_tx, frame_rx) = sync_channel(if settings.video() { 8 } else { 1 });
             let error = Arc::new(Mutex::new(None));
 
             // Composite "all displays" is a virtual-desktop BitBlt; WGC only
@@ -596,6 +604,7 @@ mod stream_impl {
                     frame_tx,
                     error.clone(),
                     stop.clone(),
+                    video_tx,
                 )?;
                 return Ok(Self {
                     backend: Backend::Gdi(GdiCapture {
@@ -604,7 +613,10 @@ mod stream_impl {
                     }),
                     frames: Some(frame_rx),
                     error,
-                    startup_note: Some("GDI capture of all displays".to_string()),
+                    startup_note: Some(
+                        "GDI capture of all displays (hardware H.264 when available)"
+                            .to_string(),
+                    ),
                 });
             }
 
@@ -623,6 +635,7 @@ mod stream_impl {
                         frame_tx,
                         error.clone(),
                         stop.clone(),
+                        video_tx,
                     )?;
                     Ok(Self {
                         backend: Backend::Gdi(GdiCapture {
@@ -653,15 +666,13 @@ mod stream_impl {
             let error = Arc::new(Mutex::new(None));
             let stop = Arc::new(AtomicBool::new(false));
             if monitor.index == super::ALL_MONITORS_INDEX {
-                if settings.video() {
-                    send_video_mode(&video_tx, false, "", 0, 0, 0);
-                }
                 let thread = start_desktop_gdi(
                     monitor,
                     settings,
                     frame_tx,
                     error.clone(),
                     stop.clone(),
+                    video_tx,
                 )?;
                 return Ok(Self {
                     backend: Backend::Desktop(GdiCapture {
@@ -670,7 +681,10 @@ mod stream_impl {
                     }),
                     frames: Some(frame_rx),
                     error,
-                    startup_note: Some("GDI capture of all displays".to_string()),
+                    startup_note: Some(
+                        "GDI capture of all displays (hardware H.264 when available)"
+                            .to_string(),
+                    ),
                 });
             }
             let thread = start_desktop_hybrid(
@@ -1022,6 +1036,371 @@ mod stream_impl {
         Ok(Some(frame))
     }
 
+    /// Bounding box of pixels that differ from the previous GDI frame. Rows
+    /// are compared with a fast slice equality first so an idle monitor costs
+    /// far less than re-encoding the whole virtual desktop.
+    fn changed_bbox(
+        previous: &[u8],
+        current: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        if width == 0 || height == 0 || previous.len() != current.len() {
+            return None;
+        }
+        let stride = width as usize * 4;
+        let mut min_x = width;
+        let mut min_y = height;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        for y in 0..height as usize {
+            let start = y * stride;
+            let before = &previous[start..start + stride];
+            let after = &current[start..start + stride];
+            if before == after {
+                continue;
+            }
+            let mut first = 0usize;
+            while first < stride && before[first] == after[first] {
+                first += 1;
+            }
+            let mut last = stride;
+            while last > first && before[last - 1] == after[last - 1] {
+                last -= 1;
+            }
+            let left = (first / 4) as u32;
+            let right = ((last + 3) / 4) as u32;
+            min_x = min_x.min(left);
+            max_x = max_x.max(right);
+            min_y = min_y.min(y as u32);
+            max_y = max_y.max(y as u32 + 1);
+        }
+        if max_x <= min_x || max_y <= min_y {
+            None
+        } else {
+            Some((min_x, min_y, max_x - min_x, max_y - min_y))
+        }
+    }
+
+    /// Encodes GDI-captured frames, using hardware H.264 when the viewer asks
+    /// for it, otherwise JPEG with dirty-region crops. Unchanged frames are
+    /// skipped so an idle multi-monitor host does not re-encode and resend the
+    /// whole virtual desktop.
+    struct GdiEncoder {
+        video_tx: VideoTx,
+        video_encoder: Option<H264Encoder>,
+        video_width: u32,
+        video_height: u32,
+        video_image: Option<FirImage>,
+        video_announced: bool,
+        last_video_setting: bool,
+        video_generation: u16,
+        discard_until_keyframe: bool,
+        send_drop: bool,
+        jpeg_last: Vec<u8>,
+        jpeg_scratch: Vec<u8>,
+        jpeg_full: Option<(u32, u32, u32)>,
+        jpeg_frames_since_full: u32,
+        jpeg_full_at: Instant,
+        source_width: u32,
+        source_height: u32,
+    }
+
+    impl GdiEncoder {
+        fn new(video_tx: VideoTx, settings: &LiveSettings) -> Self {
+            Self {
+                video_tx,
+                video_encoder: None,
+                video_width: 0,
+                video_height: 0,
+                video_image: None,
+                video_announced: false,
+                last_video_setting: settings.video(),
+                video_generation: 0,
+                discard_until_keyframe: false,
+                send_drop: false,
+                jpeg_last: Vec::new(),
+                jpeg_scratch: Vec::new(),
+                jpeg_full: None,
+                jpeg_frames_since_full: 0,
+                jpeg_full_at: Instant::now() - Duration::from_secs(10),
+                source_width: 0,
+                source_height: 0,
+            }
+        }
+
+        fn encode(
+            &mut self,
+            pixels: &mut [u8],
+            width: u32,
+            height: u32,
+            settings: &Arc<LiveSettings>,
+            frame_tx: &SyncSender<crate::protocol::Frame>,
+            capture_ms: f32,
+        ) -> Result<(), String> {
+            let current = settings.get();
+            if width != self.source_width || height != self.source_height {
+                self.source_width = width;
+                self.source_height = height;
+                if self.video_encoder.is_some() {
+                    self.video_encoder = None;
+                    self.video_image = None;
+                    self.discard_until_keyframe = false;
+                    self.send_drop = false;
+                    send_video_mode(&self.video_tx, false, "", 0, 0, self.video_generation);
+                }
+                self.video_announced = false;
+                self.jpeg_last.clear();
+                self.jpeg_full = None;
+            }
+            // GDI draws the pointer into the surface when it is not overlaid
+            // locally, so the encoded frame can carry it in either mode.
+            let want_video = settings.video();
+            if want_video != self.last_video_setting {
+                self.last_video_setting = want_video;
+                self.video_announced = false;
+            }
+            if !want_video && self.video_encoder.is_some() {
+                self.video_encoder = None;
+                self.video_image = None;
+                self.discard_until_keyframe = false;
+                self.jpeg_last.clear();
+                self.jpeg_full = None;
+                send_video_mode(&self.video_tx, false, "", 0, 0, self.video_generation);
+            }
+
+            if want_video && self.video_encoder.is_none() && !self.video_announced {
+                self.video_announced = true;
+                // The composite virtual desktop can be much wider than one
+                // display. Cap it at the same preset width used by JPEG so
+                // multi-monitor H.264 stays within encoder limits and keeps
+                // frame time low.
+                let target_width = width.min(current.max_width as u32).max(2) & !1;
+                let target_height = (((height as u64 * target_width as u64)
+                    / width.max(1) as u64) as u32)
+                    .max(2)
+                    & !1;
+                if width > 0 && height > 0 && target_width % 2 == 0 && target_height % 2 == 0 {
+                    let config = H264Config::for_preset(
+                        target_width,
+                        target_height,
+                        current.fps as u32,
+                        current.quality,
+                    );
+                    match H264Encoder::new(config) {
+                        Ok(encoder) => {
+                            self.video_width = target_width;
+                            self.video_height = target_height;
+                            self.video_image =
+                                if target_width != width || target_height != height {
+                                    Some(FirImage::new(
+                                        target_width,
+                                        target_height,
+                                        PixelType::U8x4,
+                                    ))
+                                } else {
+                                    None
+                                };
+                            let codec = if target_height > 720 {
+                                "avc1.42E028"
+                            } else {
+                                "avc1.42E01F"
+                            };
+                            self.video_generation = self.video_generation.wrapping_add(1);
+                            send_video_mode(
+                                &self.video_tx,
+                                true,
+                                codec,
+                                self.video_width,
+                                self.video_height,
+                                self.video_generation,
+                            );
+                            settings.note(format!("video encoder: {}", encoder.backend_name()));
+                            self.video_encoder = Some(encoder);
+                            self.jpeg_last.clear();
+                            self.jpeg_full = None;
+                        }
+                        Err(err) => {
+                            self.video_image = None;
+                            settings.note(format!("video encoder unavailable: {err}"));
+                            send_video_mode(
+                                &self.video_tx,
+                                false,
+                                "",
+                                0,
+                                0,
+                                self.video_generation,
+                            );
+                        }
+                    }
+                } else {
+                    settings.note("video encoder disabled: odd display size");
+                    send_video_mode(&self.video_tx, false, "", 0, 0, self.video_generation);
+                }
+            }
+
+            if self.video_encoder.is_some() {
+                let force = self.send_drop || settings.take_keyframe();
+                if self.send_drop {
+                    self.discard_until_keyframe = true;
+                }
+                self.send_drop = false;
+                let encode_started = Instant::now();
+                let mut encoder_failed = false;
+                let encoded_result = if self.video_width == width && self.video_height == height {
+                    self.video_encoder
+                        .as_mut()
+                        .map(|encoder| encoder.encode(&*pixels, force))
+                } else if let Some(image) = self.video_image.as_mut() {
+                    let prepared = FirImage::from_slice_u8(
+                        width,
+                        height,
+                        &mut *pixels,
+                        PixelType::U8x4,
+                    )
+                    .map_err(|err| format!("Could not prepare the video frame: {err}"))
+                    .and_then(|source| {
+                        let options = ResizeOptions {
+                            algorithm: ResizeAlg::Convolution(FilterType::Bilinear),
+                            mul_div_alpha: false,
+                            ..ResizeOptions::default()
+                        };
+                        Resizer::new()
+                            .resize(&source, image, Some(&options))
+                            .map_err(|err| format!("Could not resize the video frame: {err}"))
+                    });
+                    match prepared {
+                        Ok(()) => self
+                            .video_encoder
+                            .as_mut()
+                            .map(|encoder| encoder.encode(image.buffer(), force)),
+                        Err(err) => Some(Err(err)),
+                    }
+                } else {
+                    Some(Err("The video resize buffer is missing".to_string()))
+                };
+                if let Some(result) = encoded_result {
+                    match result {
+                        Ok(encoded) => {
+                            for item in encoded {
+                                if self.discard_until_keyframe {
+                                    if item.keyframe {
+                                        self.discard_until_keyframe = false;
+                                    } else {
+                                        settings.note_video_discard();
+                                        continue;
+                                    }
+                                }
+                                if !push_video_frame(
+                                    frame_tx,
+                                    settings,
+                                    item,
+                                    self.video_width,
+                                    self.video_height,
+                                    width,
+                                    height,
+                                    self.video_generation,
+                                ) {
+                                    settings.note_video_drop();
+                                    self.send_drop = true;
+                                    self.discard_until_keyframe = true;
+                                }
+                            }
+                            settings.set_timings(
+                                capture_ms,
+                                encode_started.elapsed().as_secs_f32() * 1000.0,
+                            );
+                        }
+                        Err(err) => {
+                            settings.note(format!("video encoder stopped: {err}"));
+                            encoder_failed = true;
+                        }
+                    }
+                }
+                if encoder_failed {
+                    self.video_encoder = None;
+                    self.video_image = None;
+                    self.discard_until_keyframe = false;
+                    self.jpeg_last.clear();
+                    self.jpeg_full = None;
+                    self.send_drop = true;
+                    send_video_mode(&self.video_tx, false, "", 0, 0, self.video_generation);
+                } else {
+                    if let Some(encoder) = self.video_encoder.as_ref() {
+                        settings.set_video_pts_regressions(encoder.pts_regressions());
+                        let (inputs, refused) = encoder.input_stats();
+                        settings.set_video_input_stats(inputs, refused);
+                    }
+                    return Ok(());
+                }
+            }
+
+            let target_width = width.min(current.max_width as u32).max(1);
+            let full_needed = !settings.partial()
+                || self.jpeg_last.len() != pixels.len()
+                || self.jpeg_full != Some((width, height, target_width))
+                || self.jpeg_frames_since_full >= 150
+                || self.jpeg_full_at.elapsed() >= Duration::from_secs(5);
+            if !full_needed {
+                let Some((x, y, w, h)) =
+                    changed_bbox(&self.jpeg_last, &*pixels, width, height)
+                else {
+                    return Ok(());
+                };
+                let screen_area = width as u64 * height as u64;
+                if (w as u64 * h as u64) * 100 <= screen_area * 60 {
+                    let encode_started = Instant::now();
+                    if let Some(region) = encode_region(
+                        &*pixels,
+                        width,
+                        height,
+                        (x, y, w, h),
+                        current,
+                        &mut self.jpeg_scratch,
+                    )? {
+                        let frame = crate::protocol::Frame {
+                            jpeg: region.jpeg,
+                            regions: Vec::new(),
+                            width: region.width,
+                            height: region.height,
+                            x: region.x,
+                            y: region.y,
+                            screen_width: width,
+                            screen_height: height,
+                            partial: true,
+                            video: false,
+                            keyframe: false,
+                            pts_ms: 0,
+                            video_generation: 0,
+                        };
+                        let _ = frame_tx.try_send(frame);
+                        self.jpeg_last.clear();
+                        self.jpeg_last.extend_from_slice(&*pixels);
+                        self.jpeg_frames_since_full += 1;
+                        settings.set_timings(
+                            capture_ms,
+                            encode_started.elapsed().as_secs_f32() * 1000.0,
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+
+            let encode_started = Instant::now();
+            encode_bgra(pixels, width, height, current, frame_tx)?;
+            self.jpeg_last.clear();
+            self.jpeg_last.extend_from_slice(&*pixels);
+            self.jpeg_full = Some((width, height, target_width));
+            self.jpeg_frames_since_full = 0;
+            self.jpeg_full_at = Instant::now();
+            settings.set_timings(
+                capture_ms,
+                encode_started.elapsed().as_secs_f32() * 1000.0,
+            );
+            Ok(())
+        }
+    }
+
     /// BitBlt fallback for desktops where Windows Graphics Capture cannot start
     /// (older builds, some VMs, and some remote sessions).
     fn start_gdi(
@@ -1030,6 +1409,7 @@ mod stream_impl {
         frame_tx: SyncSender<crate::protocol::Frame>,
         error: Arc<Mutex<Option<String>>>,
         stop: Arc<AtomicBool>,
+        video_tx: VideoTx,
     ) -> Result<JoinHandle<()>, String> {
         // Capture one frame up front so an unsupported desktop is reported now,
         // not after the session claims to have started.
@@ -1054,6 +1434,7 @@ mod stream_impl {
                 let mut last = Instant::now() - Duration::from_secs(1);
                 let mut cached_monitor = monitor.clone();
                 let mut geometry_at = Instant::now() - Duration::from_secs(2);
+                let mut encoder = GdiEncoder::new(video_tx, &settings);
                 loop {
                     if stop.load(Ordering::Relaxed) {
                         break;
@@ -1093,21 +1474,21 @@ mod stream_impl {
                     };
                     settings.set_cursor_shape(shape);
                     let capture_ms = capture_started.elapsed().as_secs_f32() * 1000.0;
-                    let encode_started = Instant::now();
                     let width = surface.width as u32;
                     let height = surface.height as u32;
-                    if let Err(err) =
-                        encode_bgra(surface.pixels_mut(), width, height, current, &frame_tx)
-                    {
+                    if let Err(err) = encoder.encode(
+                        surface.pixels_mut(),
+                        width,
+                        height,
+                        &settings,
+                        &frame_tx,
+                        capture_ms,
+                    ) {
                         if let Ok(mut slot) = error.lock() {
                             *slot = Some(err);
                         }
                         break;
                     }
-                    settings.set_timings(
-                        capture_ms,
-                        encode_started.elapsed().as_secs_f32() * 1000.0,
-                    );
                 }
                 allow_display_sleep();
             })
@@ -2282,9 +2663,6 @@ mod stream_impl {
                             dxgi_stop.store(true, Ordering::Relaxed);
                             let _ = handle.join();
                         }
-                        if settings.video() {
-                            send_video_mode(&video_tx, false, "", 0, 0, 0);
-                        }
                         let gdi_stop = Arc::new(AtomicBool::new(false));
                         match start_desktop_gdi(
                             &monitor,
@@ -2292,6 +2670,7 @@ mod stream_impl {
                             frame_tx.clone(),
                             error.clone(),
                             gdi_stop.clone(),
+                            video_tx.clone(),
                         ) {
                             Ok(handle) => {
                                 gdi = Some((gdi_stop, handle));
@@ -2343,6 +2722,7 @@ mod stream_impl {
         frame_tx: SyncSender<crate::protocol::Frame>,
         error: Arc<Mutex<Option<String>>>,
         stop: Arc<AtomicBool>,
+        video_tx: VideoTx,
     ) -> Result<JoinHandle<()>, String> {
         let configured = monitor.clone();
         std::thread::Builder::new()
@@ -2366,6 +2746,7 @@ mod stream_impl {
                         return;
                     }
                 };
+                let mut encoder = GdiEncoder::new(video_tx, &settings);
 
                 loop {
                     if stop.load(Ordering::Relaxed) {
@@ -2429,21 +2810,21 @@ mod stream_impl {
                     };
                     settings.set_cursor_shape(shape);
                     let capture_ms = capture_started.elapsed().as_secs_f32() * 1000.0;
-                    let encode_started = Instant::now();
                     let width = surface.width as u32;
                     let height = surface.height as u32;
-                    if let Err(err) =
-                        encode_bgra(surface.pixels_mut(), width, height, current, &frame_tx)
-                    {
+                    if let Err(err) = encoder.encode(
+                        surface.pixels_mut(),
+                        width,
+                        height,
+                        &settings,
+                        &frame_tx,
+                        capture_ms,
+                    ) {
                         if let Ok(mut slot) = error.lock() {
                             *slot = Some(err);
                         }
                         break;
                     }
-                    settings.set_timings(
-                        capture_ms,
-                        encode_started.elapsed().as_secs_f32() * 1000.0,
-                    );
                 }
 
                 desktop::close_desktop(desktop_handle);
@@ -2527,6 +2908,8 @@ mod stream_impl {
         bits: *mut std::ffi::c_void,
         width: i32,
         height: i32,
+        /// Last all-displays geometry painted over the black gap background.
+        last_all_monitor: Option<Monitor>,
     }
 
     // The surface is created and used only by one capture thread.
@@ -2586,6 +2969,7 @@ mod stream_impl {
                     bits,
                     width,
                     height,
+                    last_all_monitor: None,
                 })
             }
         }
@@ -2618,10 +3002,14 @@ mod stream_impl {
                 if screen.is_null() {
                     return Err("Could not get the screen device context".to_string());
                 }
-                if monitor.index == crate::capture::ALL_MONITORS_INDEX {
+                if monitor.index == crate::capture::ALL_MONITORS_INDEX
+                    && self.last_all_monitor.as_ref() != Some(monitor)
+                {
                     // Gaps between non-aligned monitors are part of the
-                    // bounding box; make them deterministically black.
+                    // bounding box; make them deterministically black only
+                    // when the composite geometry changes, not every frame.
                     let _ = PatBlt(self.memory, 0, 0, width, height, BLACKNESS);
+                    self.last_all_monitor = Some(monitor.clone());
                 }
                 let copied = BitBlt(
                     self.memory,
@@ -2760,8 +3148,15 @@ mod stream_impl {
             let (tx, rx) = sync_channel(1);
             let error = Arc::new(Mutex::new(None));
             let stop = Arc::new(AtomicBool::new(false));
-            let handle =
-                start_gdi(&monitors[0], live, tx, error.clone(), stop.clone()).expect("gdi start");
+            let handle = start_gdi(
+                &monitors[0],
+                live,
+                tx,
+                error.clone(),
+                stop.clone(),
+                None,
+            )
+            .expect("gdi start");
             let frame = rx.recv_timeout(Duration::from_secs(5)).expect("a frame");
             assert!(frame.width > 0 && frame.height > 0);
             assert!(frame.jpeg.len() > 1000);
@@ -2787,6 +3182,14 @@ pub struct CaptureSession;
 #[cfg(not(any(windows, target_os = "linux")))]
 impl CaptureSession {
     pub fn start(_monitor: &Monitor, _settings: Arc<LiveSettings>) -> Result<Self, String> {
+        Err("Screen capture is not available on this platform".to_string())
+    }
+
+    pub fn start_with_video(
+        _monitor: &Monitor,
+        _settings: Arc<LiveSettings>,
+        _video_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerMsg>>,
+    ) -> Result<Self, String> {
         Err("Screen capture is not available on this platform".to_string())
     }
 
