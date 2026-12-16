@@ -71,18 +71,25 @@ function hostIdFor(hostId: string | undefined, target: string | undefined): stri
   return /^[1-9]\d{8}$/.test(clean) ? clean : "";
 }
 
-/** A saved/recent host is online when it matches a live relay or LAN peer. */
-function hostIsOnline(
+interface HostPresence {
+  relay?: RelayDevice;
+  peer?: Peer;
+  online: boolean;
+}
+
+/** Match a saved/recent host against live relay devices and LAN peers. */
+function findHostPresence(
   hostId: string | undefined,
   target: string | undefined,
-  relayIds: Set<string>,
-  peerIds: Set<string>,
-  peerAddrs: Set<string>,
-): boolean {
+  relayById: Map<string, RelayDevice>,
+  peerById: Map<string, Peer>,
+  peerByAddr: Map<string, Peer>,
+): HostPresence {
   const id = hostIdFor(hostId, target);
-  if (id && (relayIds.has(id) || peerIds.has(id))) return true;
   const clean = (target || "").trim().replace(/^relay:/i, "");
-  return peerAddrs.has(clean);
+  const relay = id ? relayById.get(id) : undefined;
+  const peer = (id ? peerById.get(id) : undefined) ?? peerByAddr.get(clean);
+  return { relay, peer, online: !!relay || !!peer };
 }
 
 interface HomePageProps {
@@ -231,16 +238,18 @@ export function HomePage({
     [relayDevices, config.id],
   );
 
-  const relayOnlineIds = useMemo(
-    () => new Set(otherRelayDevices.map((device) => device.id)),
+  const relayById = useMemo(
+    () => new Map(otherRelayDevices.map((device) => [device.id, device])),
     [otherRelayDevices],
   );
 
-  const peerPresence = useMemo(
-    () => ({
-      ids: new Set(peers.map((peer) => peer.id)),
-      addrs: new Set(peers.map((peer) => `${peer.ip}:${peer.port}`)),
-    }),
+  const peerById = useMemo(
+    () => new Map(peers.map((peer) => [peer.id, peer])),
+    [peers],
+  );
+
+  const peerByAddr = useMemo(
+    () => new Map(peers.map((peer) => [`${peer.ip}:${peer.port}`, peer])),
     [peers],
   );
 
@@ -259,6 +268,13 @@ export function HomePage({
             (entry.hostId !== config.id && entry.target !== config.id),
         )
         .map((entry) => {
+          const presence = findHostPresence(
+            entry.hostId,
+            entry.target,
+            relayById,
+            peerById,
+            peerByAddr,
+          );
           const idText = entry.hostId ? formatId(entry.hostId) : "";
           const cleanTarget = entry.target.replace(/^relay:/i, "");
           const detail = [
@@ -276,41 +292,42 @@ export function HomePage({
               entry.label ||
               (entry.hostId ? formatId(entry.hostId) : entry.target),
             detail,
-            online: hostIsOnline(
-              entry.hostId,
-              entry.target,
-              relayOnlineIds,
-              peerPresence.ids,
-              peerPresence.addrs,
-            ),
-            busy: false,
+            online: presence.online,
+            busy: !!presence.relay?.busy,
             saved: !!entry.hostId && savedByHost.has(entry.hostId),
+            relay: presence.relay,
+            peer: presence.peer,
             book: entry,
           };
         }),
-    [addressBook, config.id, savedByHost, relayOnlineIds, peerPresence],
+    [addressBook, config.id, savedByHost, relayById, peerById, peerByAddr],
   );
 
   const recentHostEntries = useMemo<HostEntry[]>(
     () =>
-      ownRecent.map((item) => ({
-        key: item.hostId
-          ? `id:${item.hostId}`
-          : `recent:${item.target}-${item.at}`,
-        name: item.label,
-        detail: `${item.hostId ? formatId(item.hostId) : item.target} \u00b7 ${relativeTime(item.at)}`,
-        online: hostIsOnline(
+      ownRecent.map((item) => {
+        const presence = findHostPresence(
           item.hostId,
           item.target,
-          relayOnlineIds,
-          peerPresence.ids,
-          peerPresence.addrs,
-        ),
-        busy: false,
-        saved: !!item.hostId && savedByHost.has(item.hostId),
-        recent: item,
-      })),
-    [ownRecent, savedByHost, relayOnlineIds, peerPresence],
+          relayById,
+          peerById,
+          peerByAddr,
+        );
+        return {
+          key: item.hostId
+            ? `id:${item.hostId}`
+            : `recent:${item.target}-${item.at}`,
+          name: item.label,
+          detail: `${item.hostId ? formatId(item.hostId) : item.target} \u00b7 ${relativeTime(item.at)}`,
+          online: presence.online,
+          busy: !!presence.relay?.busy,
+          saved: !!item.hostId && savedByHost.has(item.hostId),
+          relay: presence.relay,
+          peer: presence.peer,
+          recent: item,
+        };
+      }),
+    [ownRecent, savedByHost, relayById, peerById, peerByAddr],
   );
 
   const nearbyHostEntries = useMemo<HostEntry[]>(() => {
@@ -319,23 +336,27 @@ export function HomePage({
     );
     return peers
       .filter((peer) => !recentIds.has(peer.id))
-      .map((peer) => ({
-        key: `peer:${peer.id}`,
-        name: peer.hostname,
-        detail: [
-          formatId(peer.id),
-          peer.version ? formatAppVersion(peer.version) : null,
-          `${peer.ip}:${peer.port}`,
-          "LAN",
-        ]
-          .filter(Boolean)
-          .join(" \u00b7 "),
-        online: true,
-        busy: false,
-        saved: savedByHost.has(peer.id),
-        peer,
-      }));
-  }, [ownRecent, peers, savedByHost]);
+      .map((peer) => {
+        const relay = relayById.get(peer.id);
+        return {
+          key: `peer:${peer.id}`,
+          name: peer.hostname,
+          detail: [
+            formatId(peer.id),
+            peer.version ? formatAppVersion(peer.version) : null,
+            `${peer.ip}:${peer.port}`,
+            "LAN",
+          ]
+            .filter(Boolean)
+            .join(" \u00b7 "),
+          online: true,
+          busy: !!relay?.busy,
+          saved: savedByHost.has(peer.id),
+          relay,
+          peer,
+        };
+      });
+  }, [ownRecent, peers, savedByHost, relayById]);
 
   const relayHostEntries = useMemo<HostEntry[]>(
     () =>
@@ -353,8 +374,9 @@ export function HomePage({
         busy: device.busy,
         saved: savedByHost.has(device.id),
         relay: device,
+        peer: peerById.get(device.id),
       })),
-    [otherRelayDevices, savedByHost],
+    [otherRelayDevices, savedByHost, peerById],
   );
 
   const displayName = useMemo(() => {
