@@ -191,6 +191,72 @@ pub async fn connect(
     }
 }
 
+/// Ask a host to update immediately without opening a screen session. The
+/// normal connection handshake authenticates the request, then `RemoteUpdate`
+/// is sent instead of `Start`; the host answers with `UpdateResult` and closes.
+pub async fn remote_update(
+    target: &str,
+    password: &str,
+    discovery_port: u16,
+    local_id: &str,
+    app: &AppHandle,
+    local_hostname: &str,
+    relay: Option<&RelayConfig>,
+) -> Result<String, String> {
+    let mode = if password.is_empty() {
+        AuthMode::Approval
+    } else {
+        AuthMode::Password
+    };
+    let prepared = connect(
+        target,
+        password,
+        mode,
+        None,
+        discovery_port,
+        local_id,
+        app,
+        local_hostname,
+        relay,
+    )
+    .await?;
+    let Prepared {
+        mut read,
+        mut write,
+        channel,
+        ..
+    } = prepared;
+    send_client_message(&mut write, &channel, &ClientMsg::RemoteUpdate).await?;
+    let reply = timeout(
+        Duration::from_secs(20),
+        read_server_message(&mut read, &channel),
+    )
+    .await
+    .map_err(|_| "The host did not answer the update request in time".to_string())?
+    .map_err(|err| format!("Could not read the update answer: {err}"))?;
+    match reply {
+        ServerMsg::UpdateResult { ok, message } => {
+            if ok {
+                Ok(if message.is_empty() {
+                    "Host update started".to_string()
+                } else {
+                    message
+                })
+            } else {
+                Err(if message.is_empty() {
+                    "The host refused the update request".to_string()
+                } else {
+                    message
+                })
+            }
+        }
+        other => Err(format!(
+            "The host sent an unexpected reply: {}",
+            server_message_label(&other)
+        )),
+    }
+}
+
 async fn connect_once(
     resolved: &ResolvedTarget,
     relay: Option<&RelayConfig>,

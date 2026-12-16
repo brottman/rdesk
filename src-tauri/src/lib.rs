@@ -132,6 +132,7 @@ pub fn run() {
             commands::wake_on_lan,
             commands::lookup_mac,
             commands::connect_peer,
+            commands::request_remote_update,
             commands::send_password_proof,
             commands::disconnect_peer,
             commands::respond_connection_request,

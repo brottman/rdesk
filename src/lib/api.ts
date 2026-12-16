@@ -68,6 +68,8 @@ export const api = {
       preset,
       resumeToken: resumeToken || null,
     }),
+  requestRemoteUpdate: (target: string, password: string) =>
+    invoke<string>("request_remote_update", { target, password }),
   sendPasswordProof: (password: string) =>
     invoke<void>("send_password_proof", { password }),
   disconnectPeer: (viewerId: number) =>

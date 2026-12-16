@@ -25,6 +25,7 @@ import {
   formatAppVersion,
   formatId,
   isMobilePlatform,
+  isOlderVersion,
   monitorOptionLabel,
   type AppConfig,
   type HostStatus,
@@ -47,6 +48,8 @@ interface HomePageProps {
   local: LocalInfo | null;
   monitors: MonitorInfo[];
   serviceMode: boolean;
+  viewerVersion: string;
+  remoteUpdateEnabled: boolean;
   onStartHost: () => Promise<boolean>;
   onStopHost: () => Promise<boolean>;
   onToggleAllowInput: (enabled: boolean) => Promise<boolean>;
@@ -72,6 +75,8 @@ export function HomePage({
   local,
   monitors,
   serviceMode,
+  viewerVersion,
+  remoteUpdateEnabled,
   onStartHost,
   onStopHost,
   onToggleAllowInput,
@@ -102,6 +107,7 @@ export function HomePage({
   const [relayDevices, setRelayDevices] = useState<RelayDevice[]>([]);
   const [relayDevicesLoading, setRelayDevicesLoading] = useState(false);
   const [relayDevicesError, setRelayDevicesError] = useState<string | null>(null);
+  const [updatingRelayHost, setUpdatingRelayHost] = useState<string | null>(null);
   const [testingRelay, setTestingRelay] = useState(false);
   const [relayCheck, setRelayCheck] = useState<{ ok: boolean; text: string } | null>(
     null,
@@ -334,6 +340,29 @@ export function HomePage({
       hostId: device.id,
       version: device.version || undefined,
     });
+  }
+
+  async function updateRelayHost(device: RelayDevice) {
+    if (updatingRelayHost) return;
+    const label = device.name || formatId(device.id);
+    setUpdatingRelayHost(device.id);
+    notify(`Requesting immediate update for ${label}…`, "info");
+    try {
+      let password = "";
+      if (savedByHost.has(device.id)) {
+        password =
+          (await api.getSavedPassword(device.id).catch(() => null)) || "";
+      }
+      const message = await api.requestRemoteUpdate(
+        `relay:${device.id}`,
+        password,
+      );
+      notify(message || `Update started on ${label}`, "success");
+    } catch (error) {
+      notify(`Remote update failed for ${label}: ${errorText(error)}`, "error");
+    } finally {
+      setUpdatingRelayHost(null);
+    }
   }
 
   function submitFlow(event: React.FormEvent) {
@@ -769,49 +798,92 @@ export function HomePage({
                       <span className="device-group-count">{group.entries.length}</span>
                     </h4>
                     <div className="device-grid">
-                      {group.entries.map((entry) => (
-                        <button
-                          key={entry.key}
-                          className="device-card"
-                          disabled={entry.busy}
-                          title={
-                            entry.relay && !entry.busy
-                              ? "Uses a direct LAN/Tailscale route when reachable. Ctrl-click to force the relay."
-                              : undefined
-                          }
-                          onClick={(event) => {
-                            if (entry.relay) {
-                              chooseRelayDevice(entry.relay, event.ctrlKey || event.metaKey);
-                            } else if (entry.peer) {
-                              chooseNearby(entry.peer);
-                            } else if (entry.recent) {
-                              chooseRecent(entry.recent);
-                            }
-                          }}
-                        >
-                          <span className="device-card-head">
-                            <span className={`peer-avatar${entry.online ? " online" : ""}`}>
-                              <Monitor size={16} />
-                            </span>
-                            <strong>{entry.name}</strong>
-                          </span>
-                          <span className="device-detail">{entry.detail}</span>
-                          <span className="device-card-foot">
-                            {entry.busy ? (
-                              <span className="saved-pill">In session</span>
-                            ) : entry.saved ? (
-                              <span className="saved-pill">
-                                <KeyRound size={11} /> Saved
+                      {group.entries.map((entry) => {
+                        const showUpdate =
+                          remoteUpdateEnabled &&
+                          !!entry.relay &&
+                          !!viewerVersion &&
+                          isOlderVersion(entry.relay.version, viewerVersion);
+                        const busy =
+                          !!entry.relay && updatingRelayHost === entry.relay.id;
+                        return (
+                          <div
+                            key={entry.key}
+                            className={`device-card-wrap ${
+                              showUpdate ? "has-update" : ""
+                            }`}
+                          >
+                            <button
+                              className="device-card"
+                              disabled={entry.busy}
+                              title={
+                                entry.relay && !entry.busy
+                                  ? "Uses a direct LAN/Tailscale route when reachable. Ctrl-click to force the relay."
+                                  : undefined
+                              }
+                              onClick={(event) => {
+                                if (entry.relay) {
+                                  chooseRelayDevice(
+                                    entry.relay,
+                                    event.ctrlKey || event.metaKey,
+                                  );
+                                } else if (entry.peer) {
+                                  chooseNearby(entry.peer);
+                                } else if (entry.recent) {
+                                  chooseRecent(entry.recent);
+                                }
+                              }}
+                            >
+                              <span className="device-card-head">
+                                <span
+                                  className={`peer-avatar${
+                                    entry.online ? " online" : ""
+                                  }`}
+                                >
+                                  <Monitor size={16} />
+                                </span>
+                                <strong>{entry.name}</strong>
                               </span>
-                            ) : (
-                              <span />
+                              <span className="device-detail">{entry.detail}</span>
+                              <span className="device-card-foot">
+                                {entry.busy ? (
+                                  <span className="saved-pill">In session</span>
+                                ) : entry.saved ? (
+                                  <span className="saved-pill">
+                                    <KeyRound size={11} /> Saved
+                                  </span>
+                                ) : (
+                                  <span />
+                                )}
+                                <span className="peer-action">
+                                  {entry.busy ? "Busy" : "Use"}
+                                </span>
+                              </span>
+                            </button>
+                            {showUpdate && entry.relay && (
+                              <button
+                                type="button"
+                                className="device-card-update"
+                                disabled={!!updatingRelayHost}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  void updateRelayHost(entry.relay!);
+                                }}
+                                title={`Install rDesk ${formatAppVersion(
+                                  viewerVersion,
+                                )} on ${entry.name} now without opening a session`}
+                              >
+                                <RefreshCw
+                                  size={11}
+                                  className={busy ? "spin" : undefined}
+                                />
+                                <span>{busy ? "Updating…" : "Update"}</span>
+                              </button>
                             )}
-                            <span className="peer-action">
-                              {entry.busy ? "Busy" : "Use"}
-                            </span>
-                          </span>
-                        </button>
-                      ))}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 ))}

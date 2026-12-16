@@ -296,7 +296,7 @@ export default function App() {
       setRemoteUpdateEnabled(next);
       notify(
         next
-          ? "Remote update mode enabled — Update host buttons are shown for older hosts"
+          ? "Remote update mode enabled — Update buttons are shown on relay hosts with older versions"
           : "Remote update mode disabled",
         next ? "info" : "success",
       );
@@ -1220,6 +1220,8 @@ export default function App() {
                 local={local}
                 monitors={monitors}
                 serviceMode={local?.serviceMode ?? false}
+                viewerVersion={local?.version || ""}
+                remoteUpdateEnabled={remoteUpdateEnabled}
                 onStartHost={startHost}
                 onStopHost={stopHost}
                 onToggleAllowInput={toggleAllowInput}
@@ -1275,9 +1277,6 @@ export default function App() {
                   active={isActive}
                   reconnecting={session.reconnecting}
                   viewOnly={viewOnly}
-                  viewerVersion={local?.version || ""}
-                  remoteUpdateEnabled={remoteUpdateEnabled}
-                  onNotify={notify}
                   mobile={isMobilePlatform(local?.platform)}
                   onViewOnlyChange={setViewOnly}
                   onClose={() => closeSession(session.info.viewerId)}

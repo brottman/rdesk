@@ -666,6 +666,33 @@ pub async fn session(
     .map_err(|e| format!("Could not send the host hello: {e}"))?;
 
     let start = match timeout(Duration::from_secs(12), input_rx.recv()).await {
+        Ok(Some(ViewerInput::Message(ClientMsg::RemoteUpdate))) => {
+            // A viewer can ask the host service to update without opening a
+            // screen session: authentication has already completed, and this
+            // request never starts capture or input.
+            let (ok, message) = match events.request_update() {
+                Ok(()) => (
+                    true,
+                    "Host update started — the host will restart shortly".to_string(),
+                ),
+                Err(err) => (false, err),
+            };
+            events.log(if ok {
+                "viewer requested an immediate host update without a session".to_string()
+            } else {
+                format!("viewer remote update rejected: {message}")
+            });
+            let reply = serde_json::to_vec(&ServerMsg::UpdateResult { ok, message })
+                .map_err(|err| format!("Could not encode the update result: {err}"))?;
+            let _ = timeout(
+                Duration::from_secs(5),
+                crypto::write_record(&mut writer, &channel, KIND_JSON, &reply),
+            )
+            .await;
+            reader_task.abort();
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            return Ok(());
+        }
         Ok(Some(ViewerInput::Message(ClientMsg::Start {
             fps,
             quality,

@@ -91,9 +91,10 @@ testing is recommended for latency/input evaluation.
    - full control shows the floating **Full control** box in the lower-right corner of the
      remote desktop; view-only draws nothing over the remote desktop,
    - moving the mouse or typing while view-only sends nothing to the host,
-   - with a host on an older version, **Ctrl+Alt+U** arms remote update mode and shows
-     **Update host** on that session; clicking it sends the immediate update request (the
-     host reports success or why it cannot self-update),
+   - with a relay host on an older version visible on Home, **Ctrl+Alt+U** reveals an
+     **Update** button over that host's card; clicking it talks directly to the host
+     service without opening a session and sends the immediate update request (the host
+     reports success or why it cannot self-update),
    - Speed/Balanced/Quality changes update the stream,
    - disconnecting returns to home and the host returns to listening.
 7. Check latency by moving a window on the host and observing the viewer.
