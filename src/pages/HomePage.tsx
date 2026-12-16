@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
+  BookUser,
   Eye,
   EyeOff,
+  Globe,
   Hash,
+  History,
   KeyRound,
   Loader2,
   LockKeyhole,
@@ -27,6 +30,7 @@ import {
   isMobilePlatform,
   isOlderVersion,
   monitorOptionLabel,
+  type AddressBookEntry,
   type AppConfig,
   type HostStatus,
   type LocalInfo,
@@ -42,6 +46,21 @@ function hostingSupported(local: LocalInfo | null): boolean {
   return !isMobilePlatform(local?.platform);
 }
 
+type HostTab = "saved" | "recent" | "relay";
+
+interface HostEntry {
+  key: string;
+  name: string;
+  detail: string;
+  online: boolean;
+  busy: boolean;
+  saved: boolean;
+  relay?: RelayDevice;
+  peer?: Peer;
+  recent?: RecentSession;
+  book?: AddressBookEntry;
+}
+
 interface HomePageProps {
   config: AppConfig;
   status: HostStatus | null;
@@ -50,6 +69,8 @@ interface HomePageProps {
   serviceMode: boolean;
   viewerVersion: string;
   remoteUpdateEnabled: boolean;
+  relayTabEnabled: boolean;
+  addressBook: AddressBookEntry[];
   onStartHost: () => Promise<boolean>;
   onStopHost: () => Promise<boolean>;
   onToggleAllowInput: (enabled: boolean) => Promise<boolean>;
@@ -77,6 +98,8 @@ export function HomePage({
   serviceMode,
   viewerVersion,
   remoteUpdateEnabled,
+  relayTabEnabled,
+  addressBook,
   onStartHost,
   onStopHost,
   onToggleAllowInput,
@@ -94,6 +117,7 @@ export function HomePage({
   const connected = !!status?.connected;
   const [showPassword, setShowPassword] = useState(false);
   const [target, setTarget] = useState("");
+  const [tab, setTab] = useState<HostTab>("saved");
   const [showRegen, setShowRegen] = useState(false);
   const [editingPassword, setEditingPassword] = useState(false);
   const [passwordDraft, setPasswordDraft] = useState("");
@@ -121,13 +145,25 @@ export function HomePage({
     void scan();
   }, []);
 
-  // The relay list is a live snapshot, so refresh it while Home is open.
+  // The Relay tab is hidden until its special hotkey reveals it.
   useEffect(() => {
-    if (!config.relayUrl.trim()) return;
+    if (!relayTabEnabled && tab === "relay") setTab("saved");
+  }, [relayTabEnabled, tab]);
+
+  // Arming remote-update mode reveals the Relay tab and focuses it so the
+  // Update buttons over relay hosts are immediately visible.
+  useEffect(() => {
+    if (remoteUpdateEnabled && relayTabEnabled) setTab("relay");
+  }, [remoteUpdateEnabled, relayTabEnabled]);
+
+  // The relay list is a live snapshot; only poll it while the hidden tab is
+  // actually enabled.
+  useEffect(() => {
+    if (!relayTabEnabled || !config.relayUrl.trim()) return;
     void loadRelayDevices();
     const timer = window.setInterval(() => void loadRelayDevices(), 10000);
     return () => window.clearInterval(timer);
-  }, [config.relayUrl, config.relaySecret]);
+  }, [config.relayUrl, config.relaySecret, relayTabEnabled]);
 
   useEffect(() => {
     const url = config.relayUrl.trim();
@@ -174,25 +210,84 @@ export function HomePage({
     [recent, config.id],
   );
 
-  // One Devices list instead of Recent/Nearby/Relay tabs: relay-registered
-  // machines first (live status), then LAN-only peers, then recent entries
-  // that are not currently reachable by either route. Deduped by host ID;
-  // clicking prefers the relay entry (direct-first resolution), then LAN.
-  const deviceEntries = useMemo(() => {
-    type Entry = {
-      key: string;
-      name: string;
-      detail: string;
-      online: boolean;
-      busy: boolean;
-      saved: boolean;
-      relay?: RelayDevice;
-      peer?: Peer;
-      recent?: RecentSession;
-    };
-    const byId = new Map<string, Entry>();
-    for (const device of otherRelayDevices) {
-      byId.set(device.id, {
+  const savedHostEntries = useMemo<HostEntry[]>(
+    () =>
+      addressBook
+        .filter(
+          (entry) =>
+            !config.id ||
+            (entry.hostId !== config.id && entry.target !== config.id),
+        )
+        .map((entry) => {
+          const idText = entry.hostId ? formatId(entry.hostId) : "";
+          const cleanTarget = entry.target.replace(/^relay:/i, "");
+          const detail = [
+            idText || entry.target,
+            entry.hostId && cleanTarget !== entry.hostId ? entry.target : null,
+            entry.lastConnected
+              ? `connected ${relativeTime(entry.lastConnected)}`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" \u00b7 ");
+          return {
+            key: `book:${entry.id}`,
+            name:
+              entry.label ||
+              (entry.hostId ? formatId(entry.hostId) : entry.target),
+            detail,
+            online: false,
+            busy: false,
+            saved: !!entry.hostId && savedByHost.has(entry.hostId),
+            book: entry,
+          };
+        }),
+    [addressBook, config.id, savedByHost],
+  );
+
+  const recentHostEntries = useMemo<HostEntry[]>(
+    () =>
+      ownRecent.map((item) => ({
+        key: item.hostId
+          ? `id:${item.hostId}`
+          : `recent:${item.target}-${item.at}`,
+        name: item.label,
+        detail: `${item.hostId ? formatId(item.hostId) : item.target} \u00b7 ${relativeTime(item.at)}`,
+        online: false,
+        busy: false,
+        saved: !!item.hostId && savedByHost.has(item.hostId),
+        recent: item,
+      })),
+    [ownRecent, savedByHost],
+  );
+
+  const nearbyHostEntries = useMemo<HostEntry[]>(() => {
+    const recentIds = new Set(
+      ownRecent.map((item) => item.hostId).filter(Boolean),
+    );
+    return peers
+      .filter((peer) => !recentIds.has(peer.id))
+      .map((peer) => ({
+        key: `peer:${peer.id}`,
+        name: peer.hostname,
+        detail: [
+          formatId(peer.id),
+          peer.version ? formatAppVersion(peer.version) : null,
+          `${peer.ip}:${peer.port}`,
+          "LAN",
+        ]
+          .filter(Boolean)
+          .join(" \u00b7 "),
+        online: true,
+        busy: false,
+        saved: savedByHost.has(peer.id),
+        peer,
+      }));
+  }, [ownRecent, peers, savedByHost]);
+
+  const relayHostEntries = useMemo<HostEntry[]>(
+    () =>
+      otherRelayDevices.map((device) => ({
         key: `id:${device.id}`,
         name: device.name || "Unnamed device",
         detail: [
@@ -206,63 +301,9 @@ export function HomePage({
         busy: device.busy,
         saved: savedByHost.has(device.id),
         relay: device,
-      });
-    }
-    for (const peer of peers) {
-      const existing = byId.get(peer.id);
-      if (existing) {
-        existing.peer = peer;
-        continue;
-      }
-      byId.set(peer.id, {
-        key: `id:${peer.id}`,
-        name: peer.hostname,
-        detail: `${formatId(peer.id)} \u00b7 ${peer.ip}:${peer.port} \u00b7 LAN`,
-        online: true,
-        busy: false,
-        saved: savedByHost.has(peer.id),
-        peer,
-      });
-    }
-    const anonymous: Entry[] = [];
-    for (const item of ownRecent) {
-      if (item.hostId) {
-        if (byId.has(item.hostId)) continue;
-        byId.set(item.hostId, {
-          key: `id:${item.hostId}`,
-          name: item.label,
-          detail: `${formatId(item.hostId)} \u00b7 ${relativeTime(item.at)}`,
-          online: false,
-          busy: false,
-          saved: savedByHost.has(item.hostId),
-          recent: item,
-        });
-      } else {
-        anonymous.push({
-          key: `recent:${item.target}-${item.at}`,
-          name: item.label,
-          detail: `${item.target} \u00b7 ${relativeTime(item.at)}`,
-          online: false,
-          busy: false,
-          saved: false,
-          recent: item,
-        });
-      }
-    }
-    return [...byId.values(), ...anonymous];
-  }, [otherRelayDevices, peers, ownRecent, savedByHost]);
-
-  const deviceGroups = [
-    { title: "On relay", entries: deviceEntries.filter((entry) => entry.relay) },
-    {
-      title: "On your network",
-      entries: deviceEntries.filter((entry) => !entry.relay && entry.peer),
-    },
-    {
-      title: "Recent",
-      entries: deviceEntries.filter((entry) => !entry.relay && !entry.peer),
-    },
-  ].filter((group) => group.entries.length > 0);
+      })),
+    [otherRelayDevices, savedByHost],
+  );
 
   const displayName = useMemo(() => {
     const monitor = monitors.find((item) => item.index === config.monitorIndex);
@@ -371,6 +412,103 @@ export function HomePage({
     if (!cleanTarget) return;
     onOpenConnection({ target: cleanTarget });
     setTarget("");
+  }
+
+  function openHostEntry(entry: HostEntry, forceRelay = false) {
+    if (entry.relay) {
+      chooseRelayDevice(entry.relay, forceRelay);
+    } else if (entry.peer) {
+      chooseNearby(entry.peer);
+    } else if (entry.recent) {
+      chooseRecent(entry.recent);
+    } else if (entry.book) {
+      onOpenConnection({
+        target: entry.book.target,
+        hostname:
+          entry.book.label || entry.book.hostId || entry.book.target,
+        hostId: entry.book.hostId || undefined,
+      });
+    }
+  }
+
+  function renderHostEntries(entries: HostEntry[]) {
+    return (
+      <div className="device-grid">
+        {entries.map((entry) => {
+          const showUpdate =
+            remoteUpdateEnabled &&
+            !!entry.relay &&
+            !!viewerVersion &&
+            isOlderVersion(entry.relay.version, viewerVersion);
+          const busy =
+            !!entry.relay && updatingRelayHost === entry.relay.id;
+          return (
+            <div
+              key={entry.key}
+              className={`device-card-wrap ${showUpdate ? "has-update" : ""}`}
+            >
+              <button
+                className="device-card"
+                disabled={entry.busy}
+                title={
+                  entry.relay && !entry.busy
+                    ? "Uses a direct LAN/Tailscale route when reachable. Ctrl-click to force the relay."
+                    : undefined
+                }
+                onClick={(event) =>
+                  openHostEntry(entry, event.ctrlKey || event.metaKey)
+                }
+              >
+                <span className="device-card-head">
+                  <span
+                    className={`peer-avatar${entry.online ? " online" : ""}`}
+                  >
+                    <Monitor size={16} />
+                  </span>
+                  <strong>{entry.name}</strong>
+                </span>
+                <span className="device-detail">{entry.detail}</span>
+                <span className="device-card-foot">
+                  {entry.busy ? (
+                    <span className="saved-pill">In session</span>
+                  ) : entry.saved ? (
+                    <span className="saved-pill">
+                      <KeyRound size={11} /> Saved
+                    </span>
+                  ) : (
+                    <span />
+                  )}
+                  <span className="peer-action">
+                    {entry.busy ? "Busy" : "Use"}
+                  </span>
+                </span>
+              </button>
+              {showUpdate && entry.relay && (
+                <button
+                  type="button"
+                  className="device-card-update"
+                  disabled={!!updatingRelayHost}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void updateRelayHost(entry.relay!);
+                  }}
+                  title={`Install rDesk ${formatAppVersion(
+                    viewerVersion,
+                  )} on ${entry.name} now without opening a session`}
+                >
+                  <RefreshCw
+                    size={11}
+                    className={busy ? "spin" : undefined}
+                  />
+                  <span>{busy ? "Updating…" : "Update"}</span>
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
   }
 
   async function savePassword(event: React.FormEvent) {
@@ -754,144 +892,149 @@ export function HomePage({
           </form>
 
           <div className="peer-tabs">
-            <div className="tab-buttons">
-              <strong>Devices</strong>
-            </div>
-            <button
-              className="text-button"
-              onClick={() => {
-                if (config.relayUrl.trim()) void loadRelayDevices();
-                void scan();
-              }}
-              disabled={relayDevicesLoading || scanning}
-            >
-              {relayDevicesLoading || scanning ? (
-                <Loader2 size={14} className="spin" />
-              ) : (
-                <RefreshCw size={14} />
+            <div className="tab-buttons" role="tablist" aria-label="Host lists">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "saved"}
+                className={tab === "saved" ? "active" : ""}
+                onClick={() => setTab("saved")}
+              >
+                <BookUser size={15} /> Saved
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "recent"}
+                className={tab === "recent" ? "active" : ""}
+                onClick={() => setTab("recent")}
+              >
+                <History size={15} /> Recent
+              </button>
+              {relayTabEnabled && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "relay"}
+                  className={tab === "relay" ? "active" : ""}
+                  onClick={() => setTab("relay")}
+                >
+                  <Globe size={15} /> Relay
+                </button>
               )}
-              {relayDevicesLoading || scanning ? "Refreshing" : "Refresh"}
-            </button>
+            </div>
+            {tab === "recent" ? (
+              <button
+                className="text-button"
+                onClick={() => void scan()}
+                disabled={scanning}
+              >
+                {scanning ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+                {scanning ? "Scanning" : "Scan LAN"}
+              </button>
+            ) : tab === "relay" ? (
+              <button
+                className="text-button"
+                onClick={() => void loadRelayDevices()}
+                disabled={relayDevicesLoading}
+              >
+                {relayDevicesLoading ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+                {relayDevicesLoading ? "Refreshing" : "Refresh"}
+              </button>
+            ) : null}
           </div>
 
           <div className="peer-list" role="tabpanel">
-            {deviceEntries.length === 0 ? (
-              <div className="empty-state">
-                <Monitor size={24} />
-                <strong>
-                  {relayDevicesLoading || scanning
-                    ? "Looking for devices\u2026"
-                    : "No devices found yet"}
-                </strong>
-                <span>
-                  {config.relayUrl.trim()
-                    ? "Start remote control on another device that uses this relay, scan the LAN, or enter an ID/IP above."
-                    : "Set up a relay, scan the LAN (Refresh), or connect with an IP address above."}
-                </span>
-              </div>
-            ) : (
-              <>
-                {deviceGroups.map((group) => (
-                  <div key={group.title}>
-                    <h4 className="device-group-title">
-                      {group.title}
-                      <span className="device-group-count">{group.entries.length}</span>
-                    </h4>
-                    <div className="device-grid">
-                      {group.entries.map((entry) => {
-                        const showUpdate =
-                          remoteUpdateEnabled &&
-                          !!entry.relay &&
-                          !!viewerVersion &&
-                          isOlderVersion(entry.relay.version, viewerVersion);
-                        const busy =
-                          !!entry.relay && updatingRelayHost === entry.relay.id;
-                        return (
-                          <div
-                            key={entry.key}
-                            className={`device-card-wrap ${
-                              showUpdate ? "has-update" : ""
-                            }`}
-                          >
-                            <button
-                              className="device-card"
-                              disabled={entry.busy}
-                              title={
-                                entry.relay && !entry.busy
-                                  ? "Uses a direct LAN/Tailscale route when reachable. Ctrl-click to force the relay."
-                                  : undefined
-                              }
-                              onClick={(event) => {
-                                if (entry.relay) {
-                                  chooseRelayDevice(
-                                    entry.relay,
-                                    event.ctrlKey || event.metaKey,
-                                  );
-                                } else if (entry.peer) {
-                                  chooseNearby(entry.peer);
-                                } else if (entry.recent) {
-                                  chooseRecent(entry.recent);
-                                }
-                              }}
-                            >
-                              <span className="device-card-head">
-                                <span
-                                  className={`peer-avatar${
-                                    entry.online ? " online" : ""
-                                  }`}
-                                >
-                                  <Monitor size={16} />
-                                </span>
-                                <strong>{entry.name}</strong>
-                              </span>
-                              <span className="device-detail">{entry.detail}</span>
-                              <span className="device-card-foot">
-                                {entry.busy ? (
-                                  <span className="saved-pill">In session</span>
-                                ) : entry.saved ? (
-                                  <span className="saved-pill">
-                                    <KeyRound size={11} /> Saved
-                                  </span>
-                                ) : (
-                                  <span />
-                                )}
-                                <span className="peer-action">
-                                  {entry.busy ? "Busy" : "Use"}
-                                </span>
-                              </span>
-                            </button>
-                            {showUpdate && entry.relay && (
-                              <button
-                                type="button"
-                                className="device-card-update"
-                                disabled={!!updatingRelayHost}
-                                onClick={(event) => {
-                                  event.preventDefault();
-                                  event.stopPropagation();
-                                  void updateRelayHost(entry.relay!);
-                                }}
-                                title={`Install rDesk ${formatAppVersion(
-                                  viewerVersion,
-                                )} on ${entry.name} now without opening a session`}
-                              >
-                                <RefreshCw
-                                  size={11}
-                                  className={busy ? "spin" : undefined}
-                                />
-                                <span>{busy ? "Updating…" : "Update"}</span>
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
+            {tab === "saved" ? (
+              savedHostEntries.length === 0 ? (
+                <div className="empty-state">
+                  <BookUser size={24} />
+                  <strong>No saved hosts</strong>
+                  <span>
+                    Save hosts in the Address Book, or save a password when
+                    connecting, and they appear here.
+                  </span>
+                </div>
+              ) : (
+                renderHostEntries(savedHostEntries)
+              )
+            ) : tab === "recent" ? (
+              recentHostEntries.length === 0 && nearbyHostEntries.length === 0 ? (
+                <div className="empty-state">
+                  <History size={24} />
+                  <strong>
+                    {scanning ? "Looking for devices…" : "No recent hosts"}
+                  </strong>
+                  <span>
+                    Hosts you connect to and devices on your LAN appear here.
+                  </span>
+                </div>
+              ) : (
+                <>
+                  {recentHostEntries.length > 0 && (
+                    <div>
+                      <h4 className="device-group-title">
+                        Recent
+                        <span className="device-group-count">
+                          {recentHostEntries.length}
+                        </span>
+                      </h4>
+                      {renderHostEntries(recentHostEntries)}
                     </div>
-                  </div>
-                ))}
-                {relayDevicesError && config.relayUrl.trim() && (
-                  <p className="peer-hint">Relay list unavailable: {relayDevicesError}</p>
-                )}
-              </>
-            )}
+                  )}
+                  {nearbyHostEntries.length > 0 && (
+                    <div>
+                      <h4 className="device-group-title">
+                        On your network
+                        <span className="device-group-count">
+                          {nearbyHostEntries.length}
+                        </span>
+                      </h4>
+                      {renderHostEntries(nearbyHostEntries)}
+                    </div>
+                  )}
+                </>
+              )
+            ) : relayTabEnabled ? (
+              relayDevicesError && relayHostEntries.length === 0 ? (
+                <div className="empty-state">
+                  <Globe size={24} />
+                  <strong>Relay list unavailable</strong>
+                  <span>{relayDevicesError}</span>
+                </div>
+              ) : relayHostEntries.length === 0 ? (
+                <div className="empty-state">
+                  <Globe size={24} />
+                  <strong>
+                    {relayDevicesLoading
+                      ? "Checking the relay…"
+                      : "No other devices online"}
+                  </strong>
+                  <span>
+                    {config.relayUrl.trim()
+                      ? "Start remote control on another device that uses this relay."
+                      : "No relay server configured. Add one in Settings › Network."}
+                  </span>
+                </div>
+              ) : (
+                <>
+                  {renderHostEntries(relayHostEntries)}
+                  {relayDevicesError && (
+                    <p className="peer-hint">
+                      Relay list unavailable: {relayDevicesError}
+                    </p>
+                  )}
+                </>
+              )
+            ) : null}
           </div>
 
           <div className="connect-footer">

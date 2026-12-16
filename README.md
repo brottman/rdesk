@@ -71,12 +71,13 @@ display-manager greeter before login.
   indicator sits in the lower-right corner of the remote desktop; in view-only nothing is
   drawn over the remote desktop. The host can also disable remote input for everyone
   without ending the session.
-- **Remote host updates** — `Ctrl+Alt+U` (`Cmd+Alt+U` on macOS) enables one-click remote
-  updating. Hosts connected to the relay that report a lower rDesk version than the viewer
-  then show an **Update** button over their device card on Home. Clicking it talks directly
-  to the host service without opening a screen session and asks it to install the newest
-  release immediately; Windows hosts use the service updater or the direct installer flow
-  and restart, while unsupported hosts report why they cannot self-update.
+- **Remote host updates** — `Ctrl+Alt+R` (`Cmd+Alt+R` on macOS) reveals or hides the
+  otherwise hidden **Relay** host tab on Home. `Ctrl+Alt+U` (`Cmd+Alt+U` on macOS) enables
+  one-click remote updating, reveals the Relay tab, and shows an **Update** button over relay
+  hosts on a lower rDesk version than the viewer. Clicking it talks directly to the host
+  service without opening a screen session and asks it to install the newest release
+  immediately; Windows hosts use the service updater or the direct installer flow and
+  restart, while unsupported hosts report why they cannot self-update.
 - **Hardware H.264** — on machines with an NVENC/AMF/Quick Sync Media Foundation encoder,
   the host streams H.264 at the preset width (1600 px for Speed/Balanced, 1920 for Quality)
   and the viewer decodes it in WebView2. This includes the Windows **All displays** GDI

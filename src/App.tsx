@@ -99,6 +99,10 @@ export default function App() {
   const [remoteUpdateEnabled, setRemoteUpdateEnabled] = useState(false);
   const remoteUpdateEnabledRef = useRef(remoteUpdateEnabled);
   remoteUpdateEnabledRef.current = remoteUpdateEnabled;
+  /** Relay host tab is hidden until the special hotkey reveals it. */
+  const [relayTabEnabled, setRelayTabEnabled] = useState(false);
+  const relayTabEnabledRef = useRef(relayTabEnabled);
+  relayTabEnabledRef.current = relayTabEnabled;
   const [approvalWaiting, setApprovalWaiting] = useState<ApprovalWaiting | null>(
     null,
   );
@@ -294,10 +298,38 @@ export default function App() {
       const next = !remoteUpdateEnabledRef.current;
       remoteUpdateEnabledRef.current = next;
       setRemoteUpdateEnabled(next);
+      if (next && !relayTabEnabledRef.current) {
+        relayTabEnabledRef.current = true;
+        setRelayTabEnabled(true);
+      }
       notify(
         next
-          ? "Remote update mode enabled — Update buttons are shown on relay hosts with older versions"
+          ? "Remote update mode enabled — Relay tab visible with Update buttons for older hosts"
           : "Remote update mode disabled",
+        next ? "info" : "success",
+      );
+    };
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [notify]);
+
+  // Hidden shortcut: Ctrl+Alt+R (Cmd+Alt+R on macOS) reveals or hides the
+  // Relay host tab on Home.
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.repeat) return;
+      if (!(event.ctrlKey || event.metaKey) || !event.altKey || event.shiftKey) {
+        return;
+      }
+      if (event.code !== "KeyR" && event.key.toLowerCase() !== "r") return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      const next = !relayTabEnabledRef.current;
+      relayTabEnabledRef.current = next;
+      setRelayTabEnabled(next);
+      notify(
+        next ? "Relay host tab enabled" : "Relay host tab hidden",
         next ? "info" : "success",
       );
     };
@@ -1222,6 +1254,8 @@ export default function App() {
                 serviceMode={local?.serviceMode ?? false}
                 viewerVersion={local?.version || ""}
                 remoteUpdateEnabled={remoteUpdateEnabled}
+                relayTabEnabled={relayTabEnabled}
+                addressBook={addressBook}
                 onStartHost={startHost}
                 onStopHost={stopHost}
                 onToggleAllowInput={toggleAllowInput}
