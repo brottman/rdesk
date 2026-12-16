@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Copy,
-  Download,
   Eye,
   EyeOff,
   Info,
@@ -38,19 +37,9 @@ import {
   type SavedDevice,
   type SavedLogin,
   type SaveConfigResult,
-  type UpdateCheck,
 } from "../lib/types";
 import type { ToastKind } from "../components/Toast";
 import { RelaySetupDialog } from "../components/RelaySetupDialog";
-
-/** One manual update check, as shown in the About area. */
-type UpdateState =
-  | { status: "idle" }
-  | { status: "checking" }
-  | { status: "current"; message: string }
-  | { status: "available"; message: string; release: UpdateCheck }
-  | { status: "installing"; message: string }
-  | { status: "error"; message: string };
 
 interface SettingsPageProps {
   config: AppConfig;
@@ -99,7 +88,6 @@ export function SettingsPage({
     null,
   );
   const dirty = JSON.stringify(draft) !== JSON.stringify(config);
-  const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
   const [restartRequired, setRestartRequired] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [savedLogins, setSavedLogins] = useState<SavedLogin[]>([]);
@@ -124,39 +112,6 @@ export function SettingsPage({
       notify("Saved Windows sign-in removed", "info");
     } catch (reason) {
       notify(errorText(reason), "error");
-    }
-  }
-
-  async function runUpdateCheck() {
-    setUpdateState({ status: "checking" });
-    try {
-      const result = await api.checkForUpdate();
-      if (result.available) {
-        setUpdateState({
-          status: "available",
-          message: `You are running ${result.currentVersion}. Version ${result.latestVersion} is ready.`,
-          release: result,
-        });
-        return;
-      }
-      setUpdateState({
-        status: "current",
-        message: `${result.currentVersion} is the newest published release.`,
-      });
-    } catch (reason) {
-      setUpdateState({
-        status: "error",
-        message: `Could not reach GitHub: ${errorText(reason)}`,
-      });
-    }
-  }
-
-  async function startUpdateInstall(release: UpdateCheck) {
-    setUpdateState({ status: "installing", message: "Downloading the installer…" });
-    try {
-      await api.installUpdate(release);
-    } catch (reason) {
-      setUpdateState({ status: "error", message: errorText(reason) });
     }
   }
 
@@ -778,80 +733,6 @@ export function SettingsPage({
             the viewer. The account and password are encrypted together with DPAPI.
           </p>
         </section>
-
-        {/* Mobile builds are updated through the platform, not by downloading an
-            installer, so `check_for_update` reports nothing there. */}
-        {!isMobilePlatform(local?.platform) && (
-        <section className="card settings-card about-card">
-          <div className="settings-card-head">
-            <div className="settings-icon">
-              <RefreshCw size={19} />
-            </div>
-            <div>
-              <h2>Updates</h2>
-              <p>Every copy checks GitHub for a newer release when it starts.</p>
-            </div>
-          </div>
-
-          <div className="settings-row">
-            <div className="settings-label">
-              <strong>Apply updates automatically</strong>
-              <span>
-                The Windows service downloads and installs updates silently when no
-                session is active. No elevation prompt.
-              </span>
-            </div>
-            <Switch
-              checked={draft.autoUpdate}
-              label="Apply updates automatically"
-              onChange={(value) => update("autoUpdate", value)}
-            />
-          </div>
-
-          <p className="settings-hint" style={{ marginTop: 0 }}>
-            <Info size={14} />
-            A newer release on github.com/brottman/rdesk is offered on the next launch.
-            With automatic updates on, the service applies it in the background when
-            idle; otherwise nothing is downloaded until you accept. An unreachable
-            GitHub is ignored.
-          </p>
-
-          <div className="about-links">
-            <button
-              className="button secondary small"
-              onClick={() => void runUpdateCheck()}
-              disabled={
-                updateState.status === "checking" || updateState.status === "installing"
-              }
-            >
-              <RefreshCw size={14} />
-              {updateState.status === "checking" ? "Checking…" : "Check for updates"}
-            </button>
-            {updateState.status === "available" ? (
-              <button
-                className="button primary small"
-                onClick={() => void startUpdateInstall(updateState.release)}
-              >
-                <Download size={14} />
-                Install {updateState.release.latestVersion} now
-              </button>
-            ) : null}
-          </div>
-
-          {updateState.status !== "idle" && "message" in updateState ? (
-            <p className="settings-hint" style={{ marginTop: 10 }}>
-              <Info size={14} />
-              {updateState.message}
-            </p>
-          ) : null}
-          {updateState.status === "installing" ? (
-            <p className="settings-hint" style={{ marginTop: 4 }}>
-              <Info size={14} />
-              The update installs silently and the app reopens when it is done.
-            </p>
-          ) : null}
-        </section>
-        )}
 
         <section className="card settings-card about-card">
           <div className="settings-card-head">

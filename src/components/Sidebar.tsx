@@ -3,6 +3,7 @@ import {
   CircleHelp,
   Folder,
   Monitor,
+  RefreshCw,
   Settings,
   Wifi,
 } from "lucide-react";
@@ -34,6 +35,8 @@ export function Sidebar({
   relay,
   relayConfigured,
   version,
+  updateStatus,
+  onUpdate,
   onNavigate,
   onFiles,
   onSoon,
@@ -45,6 +48,8 @@ export function Sidebar({
   relay: boolean;
   relayConfigured: boolean;
   version: string;
+  updateStatus: "idle" | "checking" | "installing";
+  onUpdate: () => void;
   onNavigate: (page: NavPage) => void;
   onFiles: () => void;
   onSoon: (feature: string) => void;
@@ -93,6 +98,26 @@ export function Sidebar({
       </nav>
 
       <div className="sidebar-spacer" />
+
+      <button
+        type="button"
+        className="help-link sidebar-update"
+        onClick={onUpdate}
+        disabled={updateStatus !== "idle"}
+        title="Check GitHub and install the newest rDesk release in one click"
+      >
+        <RefreshCw
+          size={17}
+          className={updateStatus !== "idle" ? "spin" : undefined}
+        />
+        <span>
+          {updateStatus === "checking"
+            ? "Checking for updates…"
+            : updateStatus === "installing"
+              ? "Installing update…"
+              : "Check & install update"}
+        </span>
+      </button>
 
       <button className="help-link" onClick={() => onSoon("Help")}>
         <CircleHelp size={17} />

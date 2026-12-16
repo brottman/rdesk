@@ -580,12 +580,13 @@ and hash without uploading, `-Repo` and `-Tag` to publish somewhere else, and `-
 not carry the version in `tauri.conf.json`, because publishing an old build under a new number
 would make every copy offer the same update forever.
 
-A copy running anything older checks GitHub on launch and can also be checked by hand from
-Settings → **Updates** → **Check for updates**. On a service-managed Windows install with
-automatic updates enabled (the default), the service downloads, verifies, and applies updates
-silently as SYSTEM once no remote session is active; the launch-time update prompt is skipped
-because no user action is needed. Manual checks and installs from Settings or the tray, and
-disabling automatic updates, still show the update prompt. **Install now** downloads the
+A copy running anything older checks GitHub on launch and can also check and install an
+update in one click from the sidebar's **Check & install update** button. On a
+service-managed Windows install with automatic updates enabled (the default), the service
+downloads, verifies, and applies updates silently as SYSTEM once no remote session is
+active; the launch-time update prompt is skipped because no user action is needed. Manual
+checks from the sidebar or tray still show the update prompt, and **Install now** downloads
+the
 installer, verifies the SHA-256 GitHub reports for the asset (or the published sidecar), and
 starts it in silent update mode (`/S /UPDATE /R`): the app quits, the NSIS installer replaces the
 old build without any dialog, and the new build reopens when it is done. The installer is

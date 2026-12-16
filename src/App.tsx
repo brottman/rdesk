@@ -103,6 +103,11 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastData[]>([]);
   const [bootError, setBootError] = useState<string | null>(null);
   const [booted, setBooted] = useState(false);
+  const [updateAction, setUpdateAction] = useState<
+    "idle" | "checking" | "installing"
+  >("idle");
+  const updateActionRef = useRef(updateAction);
+  updateActionRef.current = updateAction;
   const toastSeq = useRef(0);
   const autoStartTried = useRef(false);
   const activeViewerIdRef = useRef<number | null>(null);
@@ -198,6 +203,49 @@ export default function App() {
       setToasts((current) => current.filter((toast) => toast.id !== id));
     }, 4800);
   }, []);
+
+  // Sidebar update button: one click checks GitHub, then downloads and installs
+  // the newest release immediately. Service-managed installs use the SYSTEM
+  // service path first; direct installs use the normal signed installer flow.
+  const runSidebarUpdate = useCallback(async () => {
+    if (updateActionRef.current !== "idle") return;
+    updateActionRef.current = "checking";
+    setUpdateAction("checking");
+    try {
+      const result = await api.checkForUpdate();
+      if (!result.available) {
+        updateActionRef.current = "idle";
+        setUpdateAction("idle");
+        notify("rDesk is up to date", "success");
+        return;
+      }
+      updateActionRef.current = "installing";
+      setUpdateAction("installing");
+      notify(`Downloading rDesk ${result.latestVersion}…`, "info");
+      if (local?.serviceMode) {
+        try {
+          await api.installUpdateNow();
+          notify(
+            "Update install started — rDesk will reopen automatically",
+            "success",
+          );
+          return;
+        } catch {
+          // Fall through to the direct installer flow if the service cannot
+          // start the update right now.
+        }
+      }
+      await api.installUpdate(result);
+      // Normally the app quits while the installer runs; recover the button if
+      // this build returns instead.
+      updateActionRef.current = "idle";
+      setUpdateAction("idle");
+    } catch (error) {
+      updateActionRef.current = "idle";
+      setUpdateAction("idle");
+      notify(`Update failed: ${errorText(error)}`, "error");
+    }
+  }, [local?.serviceMode, notify]);
 
   // Global shortcut: Ctrl+Alt+V (Cmd+Alt+V on macOS) toggles full control
   // versus view-only for the entire app, including before any session exists.
@@ -1080,6 +1128,8 @@ export default function App() {
         relay={status.relay}
         relayConfigured={!!config.relayUrl}
         version={local?.version || "0.3.1"}
+        updateStatus={updateAction}
+        onUpdate={() => void runSidebarUpdate()}
         onNavigate={(next) => {
           setActiveViewerId(null);
           setPage(next);
