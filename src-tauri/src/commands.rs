@@ -29,7 +29,6 @@ pub struct LocalInfo {
     pub local_ip: String,
     pub hostname: String,
     pub version: String,
-    pub protocol_version: u16,
     pub service_mode: bool,
     /// `"windows"`, `"linux"`, `"macos"`, `"android"`, or `"ios"`. The viewer
     /// runs everywhere, but capture, input, the service, and the update prompt
@@ -159,7 +158,6 @@ pub async fn get_local_info(service: State<'_, Arc<ServiceClient>>) -> Result<Lo
         local_ip: util::local_ip(),
         hostname: util::hostname(),
         version: APP_VERSION.to_string(),
-        protocol_version: rdesk_core::crypto::VERSION,
         service_mode: service.connected(),
         platform: PLATFORM.to_string(),
     })

@@ -751,10 +751,6 @@ export function SettingsPage({
               <strong>{formatAppVersion(local?.version || "0.1.0")}</strong>
             </div>
             <div>
-              <span>Protocol</span>
-              <strong>rDesk v{local?.protocolVersion ?? 1}</strong>
-            </div>
-            <div>
               <span>Platform</span>
               <strong>Windows host MVP</strong>
             </div>
