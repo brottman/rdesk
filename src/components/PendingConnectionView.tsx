@@ -16,6 +16,7 @@ import {
   PRESETS,
   formatAppVersion,
   formatId,
+  versionHealth,
   type ApprovalWaiting,
   type AuthMode,
   type PresetId,
@@ -53,6 +54,7 @@ export function PendingConnectionView({
   onSendProof,
   onRetryContact,
   onClose,
+  viewerVersion = "",
 }: {
   pending: PendingSession;
   approvalWaiting: ApprovalWaiting | null;
@@ -64,6 +66,8 @@ export function PendingConnectionView({
   onSendProof: (password: string) => void;
   onRetryContact: () => void;
   onClose: () => void;
+  /** Local app version, used to flag an out-of-date host. */
+  viewerVersion?: string;
 }) {
   const [showPassword, setShowPassword] = useState(false);
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -137,9 +141,26 @@ export function PendingConnectionView({
           <div>
             <dt>Version</dt>
             <dd>
-              {pending.version
-                ? formatAppVersion(pending.version)
-                : "Shown once connected"}
+              {pending.version ? (
+                <span
+                  className={
+                    versionHealth(pending.version, viewerVersion) === "current"
+                      ? undefined
+                      : `version-${versionHealth(pending.version, viewerVersion)}`
+                  }
+                  title={
+                    versionHealth(pending.version, viewerVersion) === "danger"
+                      ? "Host is on a significantly older release"
+                      : versionHealth(pending.version, viewerVersion) === "warning"
+                        ? "Host is on an older release"
+                        : undefined
+                  }
+                >
+                  {formatAppVersion(pending.version)}
+                </span>
+              ) : (
+                "Shown once connected"
+              )}
             </dd>
           </div>
           <div>

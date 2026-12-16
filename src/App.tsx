@@ -1312,6 +1312,7 @@ export default function App() {
                   reconnecting={session.reconnecting}
                   viewOnly={viewOnly}
                   mobile={isMobilePlatform(local?.platform)}
+                  viewerVersion={local?.version || ""}
                   onViewOnlyChange={setViewOnly}
                   onClose={() => closeSession(session.info.viewerId)}
                 />
@@ -1326,6 +1327,7 @@ export default function App() {
               <PendingConnectionView
                 pending={pending}
                 approvalWaiting={approvalWaiting}
+                viewerVersion={local?.version || ""}
                 onChangePassword={(password) =>
                   patchPending(pending.id, { password, error: null })
                 }

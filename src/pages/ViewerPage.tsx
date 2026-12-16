@@ -45,6 +45,7 @@ import {
   formatRate,
   formatResolution,
   presetId,
+  versionHealth,
   remoteDisplayLabel,
   type ConnectInfo,
   type LocalFileInfo,
@@ -387,6 +388,7 @@ export function ViewerPage({
   viewOnly = false,
   onViewOnlyChange,
   mobile = false,
+  viewerVersion = "",
 }: {
   session: ConnectInfo;
   onClose: () => void;
@@ -397,6 +399,8 @@ export function ViewerPage({
   onViewOnlyChange?: (viewOnly: boolean) => void;
   /** Touch controls for the Android viewer. */
   mobile?: boolean;
+  /** Local app version, used to flag an out-of-date host. */
+  viewerVersion?: string;
 }) {
   const [phase, setPhase] = useState<"connecting" | "live">("connecting");
   const [hostname, setHostname] = useState(session.hostname);
@@ -3612,7 +3616,20 @@ export function ViewerPage({
             )}
             {session.hostVersion && (
               <>
-                <span title="Host rDesk version">
+                <span
+                  className={
+                    versionHealth(session.hostVersion, viewerVersion) === "current"
+                      ? undefined
+                      : `version-${versionHealth(session.hostVersion, viewerVersion)}`
+                  }
+                  title={
+                    versionHealth(session.hostVersion, viewerVersion) === "danger"
+                      ? "Host is on a significantly older release"
+                      : versionHealth(session.hostVersion, viewerVersion) === "warning"
+                        ? "Host is on an older release"
+                        : "Host rDesk version"
+                  }
+                >
                   {formatAppVersion(session.hostVersion)}
                 </span>
                 <span className="dot-sep">·</span>

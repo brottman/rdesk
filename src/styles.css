@@ -2020,6 +2020,28 @@ code,
   white-space: nowrap;
 }
 
+.device-version {
+  color: inherit;
+}
+
+.version-warning {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.version-danger {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.viewer-statusbar .version-warning {
+  color: #f0b85a;
+}
+
+.viewer-statusbar .version-danger {
+  color: #ff8f9a;
+}
+
 .device-card-foot {
   margin-top: auto;
   display: flex;

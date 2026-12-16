@@ -134,17 +134,19 @@ export function formatAppVersion(version: string): string {
  * numerically component by component; missing components count as zero. Used
  * to decide whether a remote host is on an older build than this viewer.
  */
+function parseVersion(value: string): number[] {
+  return value
+    .trim()
+    .replace(/^v/i, "")
+    .split(/[^0-9]+/)
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((part) => Number.parseInt(part, 10));
+}
+
 export function isOlderVersion(version: string, other: string): boolean {
-  const parse = (value: string) =>
-    value
-      .trim()
-      .replace(/^v/i, "")
-      .split(/[^0-9]+/)
-      .filter(Boolean)
-      .slice(0, 3)
-      .map((part) => Number.parseInt(part, 10));
-  const left = parse(version);
-  const right = parse(other);
+  const left = parseVersion(version);
+  const right = parseVersion(other);
   if (!left.length || !right.length) return false;
   for (let index = 0; index < 3; index += 1) {
     const a = left[index] ?? 0;
@@ -152,6 +154,26 @@ export function isOlderVersion(version: string, other: string): boolean {
     if (a !== b) return a < b;
   }
   return false;
+}
+
+/**
+ * How far behind the current viewer build a remote version is:
+ * - "warning" (amber): same major/minor, older patch/build
+ * - "danger" (red): older minor or major release
+ */
+export type VersionHealth = "current" | "warning" | "danger";
+
+export function versionHealth(version: string, current: string): VersionHealth {
+  if (!version || !current || !isOlderVersion(version, current)) {
+    return "current";
+  }
+  const remote = parseVersion(version);
+  const local = parseVersion(current);
+  if (!remote.length || !local.length) return "current";
+  if ((remote[0] ?? 0) < (local[0] ?? 0) || (remote[1] ?? 0) < (local[1] ?? 0)) {
+    return "danger";
+  }
+  return "warning";
 }
 
 /** True on Android and iOS, where rDesk is a viewer only. */

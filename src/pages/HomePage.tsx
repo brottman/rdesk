@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   BookUser,
@@ -30,6 +30,7 @@ import {
   isMobilePlatform,
   isOlderVersion,
   monitorOptionLabel,
+  versionHealth,
   type AddressBookEntry,
   type AppConfig,
   type HostStatus,
@@ -48,10 +49,21 @@ function hostingSupported(local: LocalInfo | null): boolean {
 
 type HostTab = "saved" | "recent" | "relay";
 
+type HostDetailPart = string | { version: string };
+
+function cleanDetailParts(
+  parts: Array<HostDetailPart | null | undefined | false>,
+): HostDetailPart[] {
+  return parts.filter((part): part is HostDetailPart => {
+    if (!part) return false;
+    return typeof part !== "string" || part.length > 0;
+  });
+}
+
 interface HostEntry {
   key: string;
   name: string;
-  detail: string;
+  detail: HostDetailPart[];
   online: boolean;
   busy: boolean;
   saved: boolean;
@@ -277,15 +289,15 @@ export function HomePage({
           );
           const idText = entry.hostId ? formatId(entry.hostId) : "";
           const cleanTarget = entry.target.replace(/^relay:/i, "");
-          const detail = [
+          const version = presence.peer?.version || presence.relay?.version || "";
+          const detail = cleanDetailParts([
             idText || entry.target,
+            version ? { version } : null,
             entry.hostId && cleanTarget !== entry.hostId ? entry.target : null,
             entry.lastConnected
               ? `connected ${relativeTime(entry.lastConnected)}`
               : null,
-          ]
-            .filter(Boolean)
-            .join(" \u00b7 ");
+          ]);
           return {
             key: `book:${entry.id}`,
             name:
@@ -313,12 +325,17 @@ export function HomePage({
           peerById,
           peerByAddr,
         );
+        const version = presence.peer?.version || presence.relay?.version || "";
         return {
           key: item.hostId
             ? `id:${item.hostId}`
             : `recent:${item.target}-${item.at}`,
           name: item.label,
-          detail: `${item.hostId ? formatId(item.hostId) : item.target} \u00b7 ${relativeTime(item.at)}`,
+          detail: cleanDetailParts([
+            item.hostId ? formatId(item.hostId) : item.target,
+            version ? { version } : null,
+            relativeTime(item.at),
+          ]),
           online: presence.online,
           busy: !!presence.relay?.busy,
           saved: !!item.hostId && savedByHost.has(item.hostId),
@@ -341,14 +358,14 @@ export function HomePage({
         return {
           key: `peer:${peer.id}`,
           name: peer.hostname,
-          detail: [
+          detail: cleanDetailParts([
             formatId(peer.id),
-            peer.version ? formatAppVersion(peer.version) : null,
+            peer.version || relay?.version
+              ? { version: peer.version || relay?.version || "" }
+              : null,
             `${peer.ip}:${peer.port}`,
             "LAN",
-          ]
-            .filter(Boolean)
-            .join(" \u00b7 "),
+          ]),
           online: true,
           busy: !!relay?.busy,
           saved: savedByHost.has(peer.id),
@@ -360,22 +377,24 @@ export function HomePage({
 
   const relayHostEntries = useMemo<HostEntry[]>(
     () =>
-      otherRelayDevices.map((device) => ({
-        key: `id:${device.id}`,
-        name: device.name || "Unnamed device",
-        detail: [
-          formatId(device.id),
-          device.version ? formatAppVersion(device.version) : null,
-          "via relay",
-        ]
-          .filter(Boolean)
-          .join(" \u00b7 "),
-        online: true,
-        busy: device.busy,
-        saved: savedByHost.has(device.id),
-        relay: device,
-        peer: peerById.get(device.id),
-      })),
+      otherRelayDevices.map((device) => {
+        const peer = peerById.get(device.id);
+        const version = peer?.version || device.version;
+        return {
+          key: `id:${device.id}`,
+          name: device.name || "Unnamed device",
+          detail: cleanDetailParts([
+            formatId(device.id),
+            version ? { version } : null,
+            "via relay",
+          ]),
+          online: true,
+          busy: device.busy,
+          saved: savedByHost.has(device.id),
+          relay: device,
+          peer,
+        };
+      }),
     [otherRelayDevices, savedByHost, peerById],
   );
 
@@ -541,7 +560,40 @@ export function HomePage({
                   </span>
                   <strong>{entry.name}</strong>
                 </span>
-                <span className="device-detail">{entry.detail}</span>
+                <span className="device-detail">
+                  {entry.detail.map((part, index) => {
+                    if (typeof part === "string") {
+                      return (
+                        <Fragment key={index}>
+                          {index > 0 ? " \u00b7 " : ""}
+                          {part}
+                        </Fragment>
+                      );
+                    }
+                    const health = versionHealth(part.version, viewerVersion);
+                    return (
+                      <Fragment key={index}>
+                        {index > 0 ? " \u00b7 " : ""}
+                        <span
+                          className={
+                            health === "current"
+                              ? "device-version"
+                              : `device-version version-${health}`
+                          }
+                          title={
+                            health === "danger"
+                              ? "This device is on a significantly older release"
+                              : health === "warning"
+                                ? "This device is on an older release"
+                                : undefined
+                          }
+                        >
+                          {formatAppVersion(part.version)}
+                        </span>
+                      </Fragment>
+                    );
+                  })}
+                </span>
                 <span className="device-card-foot">
                   <span className="device-card-status">
                     <span
