@@ -47,7 +47,7 @@ pub struct UiConfig {
     pub allow_multiple_viewers: bool,
     pub relay_url: String,
     pub relay_secret: String,
-    /// Service-side automatic updates: check, download, and apply when idle.
+    /// Retained for config compatibility; updates are manual only for now.
     pub auto_update: bool,
 }
 

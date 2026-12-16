@@ -377,7 +377,8 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
             }
         });
     }
-    // Automatic updates: poll, download, and apply as SYSTEM when idle.
+    // Updates: manual only. The loop below waits for an explicit request
+    // from the UI, tray, or an authenticated viewer.
     tokio::spawn(autoupdate::run(
         cancel.clone(),
         hub.clone(),

@@ -81,9 +81,9 @@ impl Default for StoredConfig {
             relay_secret_dpapi: String::new(),
             relay_seeded: false,
             auto_start: true,
-            // Automatic silent updates are the default for service installs;
-            // the Settings toggle can turn them off.
-            auto_update: true,
+            // Updates are manual only; the service applies one when the UI,
+            // tray, or a viewer explicitly requests it.
+            auto_update: false,
             master_password_seed: String::new(),
         }
     }
@@ -173,6 +173,9 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
     if stored.monitor_index > 32 {
         stored.monitor_index = 0;
     }
+    // Updates are manual only for now, even for configs written by older
+    // service versions that had automatic updates enabled.
+    stored.auto_update = false;
 
     write_stored(data_dir, &stored)?;
 
@@ -269,7 +272,7 @@ fn from_legacy(legacy: LegacyConfig) -> Result<StoredConfig, String> {
         relay_secret_dpapi: protect(&legacy.relay_secret)?,
         relay_seeded: false,
         auto_start: true,
-        auto_update: true,
+        auto_update: false,
         master_password_seed: String::new(),
     })
 }

@@ -14,12 +14,10 @@ use rdesk_core::relay::RelayConfig;
 
 use crate::{config, log, pipe};
 
-/// Wake signals for the auto-update loop in `main`.
+/// Wake signals for the update loop in `main`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateWake {
-    /// Check on the regular schedule (respecting the auto-update setting).
-    Cycle,
-    /// The UI asked to install an update now, regardless of the setting.
+    /// An explicit request from the UI, tray, or an authenticated viewer.
     Manual,
 }
 
@@ -126,6 +124,9 @@ impl UiHub {
         if config.monitor_index > 32 {
             return Err("The selected display is not valid.".to_string());
         }
+        // Updates are manual only for now; ignore any stale automatic flag
+        // sent by an older UI or config.
+        config.auto_update = false;
         config.relay_url = if config.relay_url.trim().is_empty() {
             String::new()
         } else {
@@ -137,7 +138,6 @@ impl UiHub {
 
         config::save(&self.data_dir, &config)?;
 
-        let was_auto_update = self.config.read().expect("ui config lock poisoned").auto_update;
         let next_relay =
             RelayConfig::from_settings(&config.relay_url, &config.relay_secret);
         let relay_changed = {
@@ -163,11 +163,6 @@ impl UiHub {
             // means the service is shutting down.
             let _ = self.relay_changes.send(next_relay);
         }
-        if config.auto_update && !was_auto_update {
-            // Turning automatic updates on wakes the loop now instead of
-            // waiting for its next scheduled cycle.
-            let _ = self.update_requests.send(UpdateWake::Cycle);
-        }
         self.update(|status| {
             status.monitor = config.monitor_index;
             status.allow_input = config.allow_input;
@@ -184,8 +179,7 @@ impl UiHub {
         Ok((config, restart_required))
     }
 
-    /// Ask the auto-update loop to download and apply the newest release
-    /// now (the user clicked Install in the update prompt).
+    /// Ask the update loop to download and apply the newest release immediately.
     pub fn request_update_install(&self) {
         let _ = self.update_requests.send(UpdateWake::Manual);
     }

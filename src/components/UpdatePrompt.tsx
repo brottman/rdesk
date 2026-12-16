@@ -3,13 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "../lib/api";
 import { formatAppVersion, type UpdateCheck } from "../lib/types";
 
-/** Wait a moment after startup so the window paints first. */
-const CHECK_DELAY_MS = 2500;
-
 /**
- * Asks GitHub whether a newer release exists and offers to download and run the
- * installer. Stays silent when GitHub cannot be reached - an offline machine
- * must never see an error dialog on startup.
+ * Manual update prompt. Nothing checks for updates on launch; the tray's
+ * "Check for updates" action asks GitHub on demand and offers the installer.
  */
 export function UpdatePrompt() {
   const [update, setUpdate] = useState<UpdateCheck | null>(null);
@@ -19,38 +15,25 @@ export function UpdatePrompt() {
   // Service-managed installs apply updates as SYSTEM (no UAC). Fetched here
   // because this component mounts outside the app's config state.
   const [serviceManaged, setServiceManaged] = useState(false);
-  const [autoUpdate, setAutoUpdate] = useState(false);
-  const [prefsReady, setPrefsReady] = useState(false);
-  const silentAutoRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.allSettled([api.getLocalInfo(), api.getConfig()]).then(
-      ([localResult, configResult]) => {
-        if (cancelled) return;
-        const service =
-          localResult.status === "fulfilled" && localResult.value.serviceMode;
-        const auto =
-          configResult.status === "fulfilled" && configResult.value.autoUpdate;
-        setServiceManaged(service);
-        setAutoUpdate(auto);
-        // The service updates silently in the background; do not raise a
-        // launch-time dialog for it. Manual checks still show results.
-        silentAutoRef.current = service && auto;
-        setPrefsReady(true);
-      },
-    );
+    void api
+      .getLocalInfo()
+      .then((local) => {
+        if (!cancelled) setServiceManaged(local.serviceMode);
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
   }, []);
 
-  const runCheck = useCallback((manual = false) => {
+  const runCheck = useCallback(() => {
     return api
       .checkForUpdate()
       .then((result) => {
         if (!result.available) return;
-        if (!manual && silentAutoRef.current) return;
         setUpdate(result);
         setHidden(false);
       })
@@ -62,27 +45,10 @@ export function UpdatePrompt() {
   runCheckRef.current = runCheck;
 
   useEffect(() => {
-    // Wait until we know whether the service handles updates silently, so the
-    // startup check can stay quiet on service-managed automatic installs.
-    if (!prefsReady) return;
-    // On Android and iOS the backend reports no update (those builds come from
-    // the platform's store), so this stays silent there by itself.
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      if (!cancelled) void runCheckRef.current(false);
-    }, CHECK_DELAY_MS);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [prefsReady]);
-
-  useEffect(() => {
-    // The tray menu's "Check for updates" re-runs the check on demand and
-    // always shows the result, even when automatic updates are silent.
+    // Only the tray menu's explicit "Check for updates" triggers this prompt.
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    listen("tray-check-updates", () => void runCheckRef.current(true))
+    listen("tray-check-updates", () => void runCheckRef.current())
       .then((fn) => {
         if (cancelled) fn();
         else unlisten = fn;
@@ -126,9 +92,6 @@ export function UpdatePrompt() {
         <p style={styles.body}>
           You are running {formatAppVersion(update.currentVersion)}.{" "}
           {formatAppVersion(update.latestVersion)} is ready.
-          {serviceManaged && autoUpdate
-            ? " It will be applied automatically when no session is active — or install now."
-            : ""}
         </p>
         {update.notes ? <p style={styles.notes}>{update.notes}</p> : null}
         {error ? <p style={styles.error}>{error}</p> : null}

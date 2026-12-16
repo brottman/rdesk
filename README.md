@@ -586,16 +586,13 @@ and hash without uploading, `-Repo` and `-Tag` to publish somewhere else, and `-
 not carry the version in `tauri.conf.json`, because publishing an old build under a new number
 would make every copy offer the same update forever.
 
-A copy running anything older checks GitHub on launch and can also check and install an
-update in one click from the sidebar's **Check & install update** button. On Home,
-**Ctrl+Alt+U** (`Cmd+Alt+U` on macOS) enables an **Update** button over relay hosts on an
-older build; clicking it talks directly to that host's service without opening a session,
-asks it to install the newest release immediately, and restarts it. On a service-managed
-Windows install with automatic updates enabled (the default), the service downloads,
-verifies, and applies updates silently as SYSTEM once no remote session is active; the
-launch-time update prompt is skipped because no user action is needed. Manual checks from
-the sidebar or tray still show the update prompt, and **Install now** downloads the
-installer, verifies the SHA-256 GitHub reports for the asset (or the published sidecar), and
+A copy running anything older no longer checks or installs updates automatically. Use the
+sidebar's **Check & install update** button, the tray's **Check for updates**, or
+**Ctrl+Alt+U** (`Cmd+Alt+U` on macOS) on Home to reveal an **Update** button over relay
+hosts on an older build. Clicking a host's Update button talks directly to its service
+without opening a session, asks it to install the newest release immediately, and restarts
+it. **Install now** downloads the installer, verifies the SHA-256 GitHub reports for the
+asset (or the published sidecar), and
 starts it in silent update mode (`/S /UPDATE /R`): the app quits, the NSIS installer replaces the
 old build without any dialog, and the new build reopens when it is done. The installer is
 Authenticode-signed with the rDesk code-signing certificate; the public certificate is

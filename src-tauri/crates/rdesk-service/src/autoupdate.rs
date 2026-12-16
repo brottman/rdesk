@@ -1,12 +1,11 @@
-//! Automatic updates, run by the service as SYSTEM.
+//! Manual update runner for the Windows service.
 //!
-//! The service polls GitHub releases, downloads the newest installer,
-//! verifies its SHA-256, and launches it silently (`/S /UPDATE /R`) — no
-//! elevation prompt, because a LocalSystem process already has the rights
-//! the per-machine setup requires. Automatic cycles wait until no remote
-//! session is active; a manual request from the UI applies immediately.
-//! The installer's hooks stop this service process and start the new one,
-//! so after a successful apply this loop simply ends with the process.
+//! The service no longer polls GitHub on its own. When the UI, tray, or an
+//! authenticated viewer explicitly requests an update, this task fetches the
+//! newest release, downloads the installer, verifies its SHA-256, and launches
+//! it silently (`/S /UPDATE /R`) as SYSTEM — no elevation prompt. The
+//! installer's hooks stop this service process and start the new one, so after
+//! a successful apply this loop simply ends with the process.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -23,47 +22,28 @@ use crate::log;
 use crate::ui::{UiHub, UpdateWake};
 
 const GITHUB_REPO: &str = "brottman/rdesk";
-const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
-const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
 pub async fn run(
     cancel: CancellationToken,
-    hub: Arc<UiHub>,
+    _hub: Arc<UiHub>,
     data_dir: PathBuf,
     mut wake_rx: UnboundedReceiver<UpdateWake>,
 ) {
-    let mut delay = FIRST_CHECK_DELAY;
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
             wake = wake_rx.recv() => {
-                let Some(wake) = wake else { break };
-                let manual = matches!(wake, UpdateWake::Manual);
-                if let Err(err) = cycle(&cancel, &hub, &data_dir, manual).await {
-                    log::write(format!("auto-update: {err}"));
-                }
-            }
-            _ = tokio::time::sleep(delay) => {
-                if let Err(err) = cycle(&cancel, &hub, &data_dir, false).await {
-                    log::write(format!("auto-update: {err}"));
+                let Some(UpdateWake::Manual) = wake else { break };
+                if let Err(err) = cycle(&cancel, &data_dir).await {
+                    log::write(format!("update: {err}"));
                 }
             }
         }
-        delay = CHECK_INTERVAL;
     }
-    log::write("auto-update loop stopped");
+    log::write("update loop stopped");
 }
 
-async fn cycle(
-    cancel: &CancellationToken,
-    hub: &Arc<UiHub>,
-    data_dir: &Path,
-    manual: bool,
-) -> Result<(), String> {
-    if !manual && !hub.config().auto_update {
-        return Ok(());
-    }
+async fn cycle(cancel: &CancellationToken, data_dir: &Path) -> Result<(), String> {
     let dir = data_dir.to_path_buf();
     let downloaded = tokio::task::spawn_blocking(move || check_and_download(&dir))
         .await
@@ -71,28 +51,11 @@ async fn cycle(
     let Some(installer) = downloaded else {
         return Ok(());
     };
-
-    if !manual {
-        // Never interrupt a live remote session; retry on the next poll.
-        loop {
-            if cancel.is_cancelled() {
-                return Ok(());
-            }
-            if !hub.config().auto_update {
-                log::write("auto-update: disabled before applying; deferring");
-                return Ok(());
-            }
-            if !hub.status().session_active {
-                break;
-            }
-            tokio::time::sleep(IDLE_POLL_INTERVAL).await;
-        }
+    if cancel.is_cancelled() {
+        return Ok(());
     }
 
-    log::write(format!(
-        "auto-update: applying {}",
-        installer.display()
-    ));
+    log::write(format!("update: applying {}", installer.display()));
     std::process::Command::new(&installer)
         .args(["/S", "/UPDATE", "/R"])
         .spawn()
@@ -114,19 +77,19 @@ fn check_and_download(data_dir: &Path) -> Option<PathBuf> {
     let mut response = match client.get(&url).call() {
         Ok(response) => response,
         Err(err) => {
-            log::write(format!("auto-update: could not list releases: {err}"));
+            log::write(format!("update: could not list releases: {err}"));
             return None;
         }
     };
     let mut body = String::new();
     if let Err(err) = response.into_reader().read_to_string(&mut body) {
-        log::write(format!("auto-update: could not read releases: {err}"));
+        log::write(format!("update: could not read releases: {err}"));
         return None;
     }
     let releases: Vec<Release> = match serde_json::from_str(&body) {
         Ok(releases) => releases,
         Err(err) => {
-            log::write(format!("auto-update: unexpected releases response: {err}"));
+            log::write(format!("update: unexpected releases response: {err}"));
             return None;
         }
     };
@@ -135,7 +98,7 @@ fn check_and_download(data_dir: &Path) -> Option<PathBuf> {
         return None;
     }
     log::write(format!(
-        "auto-update: version {} available (running {})",
+        "update: version {} available (running {})",
         candidate.version,
         rdesk_core::APP_VERSION
     ));
@@ -147,13 +110,13 @@ fn check_and_download(data_dir: &Path) -> Option<PathBuf> {
     let Some(expected) = expected else {
         // The publisher always uploads a sidecar and GitHub reports a
         // digest; refuse to run an unverified installer as SYSTEM.
-        log::write("auto-update: no checksum available; refusing to apply");
+        log::write("update: no checksum available; refusing to apply");
         return None;
     };
 
     let updates_dir = data_dir.join("updates");
     if let Err(err) = std::fs::create_dir_all(&updates_dir) {
-        log::write(format!("auto-update: cannot create {}: {err}", updates_dir.display()));
+        log::write(format!("update: cannot create {}: {err}", updates_dir.display()));
         return None;
     }
     let file_name = Path::new(&candidate.file)
@@ -162,14 +125,14 @@ fn check_and_download(data_dir: &Path) -> Option<PathBuf> {
         .unwrap_or_else(|| "update-installer.exe".to_string());
     let dest = updates_dir.join(&file_name);
     if dest.exists() && sha256_file(&dest).as_deref() == Some(expected.as_str()) {
-        log::write("auto-update: installer already downloaded and verified");
+        log::write("update: installer already downloaded and verified");
         return Some(dest);
     }
 
     let mut response = match client.get(&candidate.download_url).call() {
         Ok(response) => response,
         Err(err) => {
-            log::write(format!("auto-update: download failed: {err}"));
+            log::write(format!("update: download failed: {err}"));
             return None;
         }
     };
@@ -178,18 +141,18 @@ fn check_and_download(data_dir: &Path) -> Option<PathBuf> {
         let mut file = match std::fs::File::create(&tmp) {
             Ok(file) => file,
             Err(err) => {
-                log::write(format!("auto-update: cannot create {}: {err}", tmp.display()));
+                log::write(format!("update: cannot create {}: {err}", tmp.display()));
                 return None;
             }
         };
         if let Err(err) = std::io::copy(&mut response.into_reader(), &mut file) {
-            log::write(format!("auto-update: download failed: {err}"));
+            log::write(format!("update: download failed: {err}"));
             let _ = std::fs::remove_file(&tmp);
             return None;
         }
     }
     if sha256_file(&tmp).as_deref() != Some(expected.as_str()) {
-        log::write("auto-update: checksum mismatch; discarding download");
+        log::write("update: checksum mismatch; discarding download");
         let _ = std::fs::remove_file(&tmp);
         return None;
     }
@@ -197,10 +160,10 @@ fn check_and_download(data_dir: &Path) -> Option<PathBuf> {
         let _ = std::fs::remove_file(&dest);
     }
     if let Err(err) = std::fs::rename(&tmp, &dest) {
-        log::write(format!("auto-update: cannot install download as {}: {err}", dest.display()));
+        log::write(format!("update: cannot install download as {}: {err}", dest.display()));
         return None;
     }
-    log::write(format!("auto-update: downloaded {}", dest.display()));
+    log::write(format!("update: downloaded {}", dest.display()));
     Some(dest)
 }
 

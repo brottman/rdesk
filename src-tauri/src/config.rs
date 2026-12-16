@@ -31,8 +31,7 @@ pub struct Config {
     /// (set a deliberate password, or explicitly kept the generated one).
     /// UI-local only, like `minimize_to_tray`; the service never stores it.
     pub master_password_set: bool,
-    /// Service-side automatic updates (check/download/apply when idle).
-    /// Mirrored from the service config when connected.
+    /// Manual updates only; retained for config compatibility.
     pub auto_update: bool,
     pub viewer_preset: String,
     pub relay_url: String,
@@ -70,7 +69,7 @@ impl Default for Config {
             auto_start: false,
             minimize_to_tray: true,
             master_password_set: baked_master.is_some(),
-            auto_update: true,
+            auto_update: false,
             viewer_preset: "balanced".to_string(),
             relay_defaults_applied: !relay_url.is_empty(),
             relay_url,
@@ -118,6 +117,9 @@ impl Config {
         if self.monitor_index > 32 {
             self.monitor_index = 0;
         }
+        // Updates are manual only for now, even for configs saved when the
+        // automatic-update preference could still be toggled.
+        self.auto_update = false;
         self.relay_url = if self.relay_url.trim().is_empty() {
             String::new()
         } else {
