@@ -68,6 +68,8 @@ pub struct RemoteHello {
     pub clipboard: bool,
     pub host_version: String,
     pub resume_token: String,
+    /// The host supports file transfer acks and pause/resume.
+    pub file_transfer_v2: bool,
 }
 
 pub struct Prepared {
@@ -85,6 +87,8 @@ pub struct ContactInfo {
     pub hostname: String,
     pub address: String,
     pub port: u16,
+    /// Local ARP MAC of the resolved direct address, for Wake-on-LAN.
+    pub mac: Option<String>,
 }
 
 #[derive(Debug)]
@@ -147,6 +151,7 @@ pub async fn contact(
             .unwrap_or_else(|| target.clone()),
         address,
         port,
+        mac: None,
     })
 }
 
@@ -355,6 +360,7 @@ async fn connect_once(
             clipboard,
             host_version,
             resume_token,
+            file_transfer_v2,
         })) => RemoteHello {
             host_id: if host_id.is_empty() {
                 target.to_string()
@@ -373,6 +379,7 @@ async fn connect_once(
             clipboard,
             host_version,
             resume_token,
+            file_transfer_v2,
         },
         Ok(Ok(other)) => {
             return Err(format!(
@@ -703,6 +710,9 @@ pub async fn run(
             "secureLogin": hello.secure_login,
             "sas": hello.sas,
             "clipboard": hello.clipboard,
+            "hostVersion": hello.host_version,
+            "resumeToken": hello.resume_token,
+            "fileTransferV2": hello.file_transfer_v2,
         })
         .to_string(),
     ));
@@ -715,6 +725,7 @@ pub async fn run(
         cursor: true,
         partial: true,
         video: true,
+        file_v2: true,
     };
     send_client_message(&mut write, &channel, &start).await?;
 

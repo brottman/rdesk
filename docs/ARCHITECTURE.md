@@ -346,22 +346,40 @@ behavior.
 ### File transfer
 
 The viewer's **Files** button (and the sidebar's File Transfer entry) opens a panel that
-lists a remote directory and supports upload, download, new folder, and delete. Messages
-travel over the already authenticated and encrypted session:
+lists a remote directory and supports upload, download, recursive folder upload, new
+folder, delete, pause/resume, and large-transfer progress. Messages travel over the
+already authenticated and encrypted session:
 
 - `FileList` returns a path, the default home (`C:\Users` on Windows), and entries with
   name, path, directory flag, size, and modified time.
-- `FileStart`/`FileChunk`/`FileDone` stream a download as 48 KiB base64 JSON chunks; the
-  webview writes each chunk through a native Save As path chosen with `rfd`.
-- `FileUploadStart`/`FileChunk`/`FileUploadDone` stream an upload the same way. The host
-  opens the destination once, appends each decoded chunk, and flushes on completion.
-  Existing files are replaced.
+- `FileStart`/`FileChunk`/`FileDone` stream a download in 256 KiB base64 JSON chunks; the
+  webview chooses a native Save As path with `rfd` and writes through a persistent local
+  `BufWriter` (`begin_file_download`, `append_file_download`, `finish_file_download`,
+  `abort_file_download`) so large files are not reopened per chunk.
+- A viewer that sets `file_v2` in `Start` gets a bounded window of download chunks (16 in
+  flight) and acknowledges each written chunk with `FileAck`. `FileTransferPause` pauses
+  or resumes the host-side download task, and `FileTransferCancel` stops it and removes
+  partial files. Old viewers omit `file_v2` and receive the legacy unthrottled stream; old
+  hosts ignore the new commands.
+- `FileUploadStart`/`FileChunk`/`FileUploadDone` stream an upload in 256 KiB chunks. The
+  host creates missing parent directories, appends each decoded chunk, flushes on
+  completion, and deletes partial files on cancel or write failure. Existing files are
+  replaced. Upload pause is handled in the viewer while the transfer task waits, and the
+  viewer applies WebSocket `bufferedAmount` backpressure so large uploads do not build an
+  unbounded send queue.
+- **Drag-and-drop:** files and folders dropped from the OS onto the active viewer are
+  uploaded to the current remote folder (the panel opens and resolves the remote home if
+  needed). Native paths are read in chunks with `read_local_file_chunk` and local folders
+  are walked with `local_file_info` / `list_local_directory`. Remote file rows can be
+  dragged to the panel's download strip to start a download.
 - `FileMkdir`, `FileDelete`, and `FileRename` return `FileOpDone`; the panel refreshes
-  after a successful operation.
+  after a successful operation. Progress updates are throttled to about 120 ms with
+  smoothed speed and ETA for large transfers.
 
 File operations run in the host session process with that session's filesystem access.
 The panel never sends file paths as local viewer paths: downloads are written by the
-viewer app, uploads are read from the browser's file picker.
+viewer app, uploads are read from the browser's file picker or the paths supplied by
+Tauri's native drag-drop event.
 
 ### Coordinate mapping
 

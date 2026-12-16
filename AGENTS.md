@@ -82,5 +82,5 @@ that can update an installed APK; losing it means those copies can never be upda
 
 ## Git workflow
 
-Do not commit or push unless the user explicitly asks. When asked to "commit everything" or
-"save it", stage all tracked and untracked changes, commit with a descriptive message, and push.
+After every change, stage all tracked and untracked changes, commit with a descriptive
+message, and push to GitHub. Do not leave changes uncommitted or unpushed.

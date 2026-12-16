@@ -1,6 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Eye, EyeOff, KeyRound, Loader2, LockKeyhole, Monitor, X } from "lucide-react";
+import {
+  ArrowRight,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  LockKeyhole,
+  Monitor,
+  Power,
+  X,
+} from "lucide-react";
 import { Switch } from "./Switch";
+import { isValidMac } from "../lib/wol";
 import {
   PRESETS,
   formatAppVersion,
@@ -23,8 +34,10 @@ export interface PendingSession {
   password: string;
   remember: boolean;
   mode: AuthMode;
-  phase: "contacting" | "password" | "connecting" | "error";
+  phase: "contacting" | "password" | "connecting" | "error" | "waking";
   error: string | null;
+  /** Wake-on-LAN MAC for an unreachable local host. */
+  mac: string;
   /** The current password came from the saved-device vault. */
   saved: boolean;
 }
@@ -34,6 +47,8 @@ export function PendingConnectionView({
   approvalWaiting,
   onChangePassword,
   onToggleRemember,
+  onChangeMac,
+  onWake,
   onConnect,
   onSendProof,
   onRetryContact,
@@ -43,6 +58,8 @@ export function PendingConnectionView({
   approvalWaiting: ApprovalWaiting | null;
   onChangePassword: (password: string) => void;
   onToggleRemember: (remember: boolean) => void;
+  onChangeMac: (mac: string) => void;
+  onWake: (mac: string) => void;
   onConnect: (password: string, mode: AuthMode) => void;
   onSendProof: (password: string) => void;
   onRetryContact: () => void;
@@ -58,6 +75,7 @@ export function PendingConnectionView({
   }, [pending.phase]);
 
   const contacting = pending.phase === "contacting";
+  const waking = pending.phase === "waking";
   const connecting = pending.phase === "connecting";
   const waitingApproval = connecting && pending.mode === "approval";
   const canEnterPassword =
@@ -133,13 +151,15 @@ export function PendingConnectionView({
             <dd>
               {contacting
                 ? "Contacting device…"
-                : pending.phase === "password"
-                  ? "Device reached — enter the password"
-                  : connecting
-                    ? waitingApproval
-                      ? "Waiting for the target to accept…"
-                      : "Authenticating…"
-                    : "Connection failed"}
+                : waking
+                  ? "Waiting for the host to wake…"
+                  : pending.phase === "password"
+                    ? "Device reached — enter the password"
+                    : connecting
+                      ? waitingApproval
+                        ? "Waiting for the target to accept…"
+                        : "Authenticating…"
+                      : "Connection failed"}
             </dd>
           </div>
         </dl>
@@ -154,6 +174,18 @@ export function PendingConnectionView({
           <div className="pending-status">
             <Loader2 size={17} className="spin" />
             <span>Contacting {pending.target}…</span>
+          </div>
+        )}
+
+        {waking && (
+          <div className="pending-status">
+            <Loader2 size={17} className="spin" />
+            <div>
+              <strong>Wake packet sent</strong>
+              <span>
+                Waiting for {pending.hostname || pending.target} to wake and answer…
+              </span>
+            </div>
           </div>
         )}
 
@@ -172,6 +204,47 @@ export function PendingConnectionView({
                   immediately.
                 </span>
               )}
+            </div>
+          </div>
+        )}
+
+        {pending.phase === "error" && !pending.address && (
+          <div className="pending-wake">
+            <div className="pending-wake-copy">
+              <Power size={16} />
+              <div>
+                <strong>Wake this host on the local network</strong>
+                <span>
+                  Send a Wake-on-LAN magic packet, then wait up to a minute for the host
+                  to wake. Requires Wake-on-LAN in the host’s BIOS and network adapter.
+                </span>
+              </div>
+            </div>
+            <div className="pending-wake-row">
+              <div className="form-field">
+                <label htmlFor="pending-wake-mac">Host MAC address</label>
+                <input
+                  id="pending-wake-mac"
+                  value={pending.mac}
+                  onChange={(event) => onChangeMac(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && isValidMac(pending.mac)) {
+                      onWake(pending.mac);
+                    }
+                  }}
+                  placeholder="AA:BB:CC:DD:EE:FF"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </div>
+              <button
+                type="button"
+                className="button primary"
+                disabled={!isValidMac(pending.mac)}
+                onClick={() => onWake(pending.mac)}
+              >
+                <Power size={16} /> Wake &amp; retry
+              </button>
             </div>
           </div>
         )}

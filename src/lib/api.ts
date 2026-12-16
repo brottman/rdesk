@@ -8,12 +8,15 @@ import type {
   ContactInfo,
   DeviceLogin,
   HostStatus,
+  LocalFileChunk,
+  LocalFileInfo,
   LocalInfo,
   Monitor,
   Peer,
   PresetId,
   RelayCheck,
   RelayDevice,
+  RemoteFileEntry,
   SavedDevice,
   SavedLogin,
   SaveConfigResult,
@@ -47,6 +50,8 @@ export const api = {
     invoke<Peer[]>("discover_peers", { timeoutMs }),
   contactPeer: (target: string) =>
     invoke<ContactInfo>("contact_peer", { target }),
+  wakeOnLan: (mac: string) => invoke<void>("wake_on_lan", { mac }),
+  lookupMac: (target: string) => invoke<string | null>("lookup_mac", { target }),
   connectPeer: (
     target: string,
     address: string,
@@ -106,6 +111,20 @@ export const api = {
     invoke<string | null>("pick_save_path", { suggested }),
   writeFileChunk: (path: string, data: string, append: boolean) =>
     invoke<void>("write_file_chunk", { path, data, append }),
+  localFileInfo: (path: string) =>
+    invoke<LocalFileInfo>("local_file_info", { path }),
+  listLocalDirectory: (path: string) =>
+    invoke<RemoteFileEntry[]>("list_local_directory", { path }),
+  readLocalFileChunk: (path: string, offset: number, length: number) =>
+    invoke<LocalFileChunk>("read_local_file_chunk", { path, offset, length }),
+  beginFileDownload: (transferId: number, path: string) =>
+    invoke<void>("begin_file_download", { transferId, path }),
+  appendFileDownload: (transferId: number, data: string) =>
+    invoke<void>("append_file_download", { transferId, data }),
+  finishFileDownload: (transferId: number) =>
+    invoke<void>("finish_file_download", { transferId }),
+  abortFileDownload: (transferId: number, removeFile: boolean) =>
+    invoke<void>("abort_file_download", { transferId, removeFile }),
   checkForUpdate: () => invoke<UpdateCheck>("check_for_update"),
   /**
    * Download the newest installer, verifying the checksum GitHub reports for the

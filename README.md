@@ -32,6 +32,10 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
   immediately; a correct password (saved or typed) authorizes the same request without
   waiting for the host.
 - **LAN discovery** over UDP broadcast; connect with an ID, or directly with `IP:port`.
+- **Wake-on-LAN** — if a sleeping or unreachable host on the local network does not
+  answer, the viewer can send a magic packet to its MAC address (prefilled from the ARP
+  table or remembered per host), then polls and continues the normal connection once the
+  host wakes. Requires Wake-on-LAN to be enabled in the host's BIOS and network adapter.
 - **Optional self-hosted relay** so the same 9-digit ID works over the internet behind
   NAT, with no inbound port or port forwarding. The relay only forwards ciphertext.
 - **Direct-path preference** — hosts advertise their LAN and Tailscale addresses through the
@@ -71,6 +75,10 @@ KDE Plasma 6 (Wayland or X11); other Linux desktops and macOS are viewer-only fo
   password fallback) and AES-256-GCM records, with a fresh salt/key per connection.
 - **Session statistics** — FPS, bitrate, latency, remote resolution.
 - **Recent sessions** and a nearby-device scanner.
+- **File transfer** — browse remote folders, drag local files or folders from the desktop onto
+  the viewer to upload, drag a remote file row to the download strip to save it, and pause or
+  resume active transfers. Large transfers stream in flow-controlled 256 KiB chunks with
+  persistent local writers and throttled progress showing speed and ETA.
 - **Address book** — durable contacts with a label, 9-digit ID or IP address, notes, and
   search. Successful connections are added automatically; entries can be edited or removed.
   Passwords can optionally be saved with an entry.
@@ -412,7 +420,7 @@ More detail: [Security notes](docs/SECURITY.md).
 src/                       React + TypeScript UI
   components/              Sidebar, logo, toasts, switches, dialogs
   pages/                   Home, Settings, Viewer
-  lib/                     Tauri API wrappers, types, recent sessions, clipboard
+  lib/                     Tauri API wrappers, types, recent sessions, clipboard, wake-on-LAN
 src-tauri/
   src/commands.rs          Tauri commands and runtime lifecycle
   src/config.rs            Local config, ID/password generation
@@ -422,6 +430,7 @@ src-tauri/
     crypto.rs              X25519/HKDF approval, PBKDF2 fallback, AES-GCM records
     protocol.rs            Versioned control messages and capture settings
     discovery.rs           UDP LAN announcements and scanning
+    wol.rs                 Wake-on-LAN magic packets and local ARP lookup
     capture.rs             Windows monitor enumeration, DXGI/WGC/GDI capture
     capture_linux.rs       KDE ScreenShot2 capture and Linux monitor enumeration
     video.rs               Media Foundation H.264 encoder (Windows)

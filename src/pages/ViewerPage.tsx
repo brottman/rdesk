@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   ArrowUp,
   ChevronUp,
@@ -15,6 +16,8 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
   RefreshCw,
   Settings2,
   ShieldCheck,
@@ -43,8 +46,10 @@ import {
   presetId,
   remoteDisplayLabel,
   type ConnectInfo,
+  type LocalFileInfo,
   type PresetId,
   type RemoteDisplay,
+  type RemoteFileEntry,
 } from "../lib/types";
 
 interface ViewerStats {
@@ -62,30 +67,130 @@ interface ViewerStats {
 /** "Adaptive" adapts between the fixed presets; the rest map straight to PRESETS. */
 type QualityChoice = PresetId | "auto";
 
-interface RemoteFileEntry {
-  name: string;
-  path: string;
-  isDir: boolean;
-  size: number;
-  modifiedMs: number;
-}
-
 interface FileTransfer {
   id: number;
   name: string;
   direction: "up" | "down";
   total: number;
   done: number;
-  state: "active" | "done" | "error";
+  state: "active" | "paused" | "done" | "error" | "cancelled";
   error?: string;
   savePath?: string;
+  /** Smoothed bytes per second while active. */
+  speed: number;
+  /** Downloads can only pause against hosts that advertise transfer v2. */
+  pausable: boolean;
 }
 
-/** 48 KiB upload chunks, matching the host's transfer buffer. */
-const FILE_CHUNK = 48 * 1024;
+interface UploadSource {
+  name: string;
+  size: number;
+  readChunk(
+    offset: number,
+    length: number,
+  ): Promise<{ data: string; bytes: number }>;
+}
+
+interface UploadTask {
+  paused: boolean;
+  cancelled: boolean;
+  waiters: Set<() => void>;
+}
+
+interface UploadItem {
+  source: UploadSource;
+  /** Path segments below the current remote directory. */
+  parts: string[];
+}
+
+interface ProgressMeta {
+  done: number;
+  speed: number;
+  lastAt: number;
+  lastBytes: number;
+  lastUiAt: number;
+  timer: number | null;
+}
+
+/** 256 KiB transfer chunks, matching the host's transfer buffer. */
+const FILE_CHUNK = 256 * 1024;
+/** How often progress is pushed to React while a transfer runs. */
+const FILE_PROGRESS_INTERVAL = 120;
+/** Keep at most this much queued in the local WebSocket send buffer. */
+const FILE_SOCKET_HIGH_WATER = 512 * 1024;
 
 function joinRemote(dir: string, name: string): string {
-  return `${dir.replace(/[\\/]+$/, "")}\\${name}`;
+  if (!dir) return name;
+  const separator = dir.includes("/") && !dir.includes("\\") ? "/" : "\\";
+  return `${dir.replace(/[\\/]+$/, "")}${separator}${name}`;
+}
+
+function joinRemoteParts(dir: string, parts: string[]): string {
+  return parts.reduce((path, part) => joinRemote(path, part), dir);
+}
+
+function base64DecodedBytes(data: string): number {
+  if (!data) return 0;
+  let padding = 0;
+  if (data.endsWith("==")) padding = 2;
+  else if (data.endsWith("=")) padding = 1;
+  return Math.max(0, Math.floor((data.length * 3) / 4) - padding);
+}
+
+function formatTransferSpeed(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
+  return `${formatFileSize(bytesPerSecond)}/s`;
+}
+
+function formatTransferEta(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 1) return "<1s left";
+  if (seconds < 60) return `${Math.round(seconds)}s left`;
+  if (seconds < 3600) {
+    const minutes = Math.floor(seconds / 60);
+    const rest = Math.round(seconds % 60);
+    return `${minutes}m ${rest}s left`;
+  }
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.round((seconds % 3600) / 60);
+  return `${hours}h ${minutes}m left`;
+}
+
+function duplicateUploadTask(): UploadTask {
+  return { paused: false, cancelled: false, waiters: new Set() };
+}
+
+function wakeUploadTask(task: UploadTask): void {
+  const waiters = Array.from(task.waiters);
+  task.waiters.clear();
+  for (const resolve of waiters) resolve();
+}
+
+function waitWhileUploadPaused(task: UploadTask): Promise<void> {
+  if (!task.paused || task.cancelled) return Promise.resolve();
+  return new Promise((resolve) => task.waiters.add(resolve));
+}
+
+function fileUploadSource(file: File): UploadSource {
+  return {
+    name: file.name,
+    size: file.size,
+    async readChunk(offset, length) {
+      const buffer = await file.slice(offset, offset + length).arrayBuffer();
+      return {
+        data: bytesToBase64(new Uint8Array(buffer)),
+        bytes: buffer.byteLength,
+      };
+    },
+  };
+}
+
+function pathUploadSource(path: string, info: LocalFileInfo): UploadSource {
+  return {
+    name: info.name,
+    size: info.size,
+    readChunk: (offset, length) => api.readLocalFileChunk(path, offset, length),
+  };
 }
 
 function parentPath(path: string): string {
@@ -339,6 +444,10 @@ export function ViewerPage({
     readPlaces(session.hostId),
   );
   const [fileTransfers, setFileTransfers] = useState<FileTransfer[]>([]);
+  const [fileDragOver, setFileDragOver] = useState(false);
+  const [draggingRemote, setDraggingRemote] = useState<RemoteFileEntry | null>(
+    null,
+  );
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -350,9 +459,15 @@ export function ViewerPage({
   activeRef.current = active;
   const filesPathRef = useRef("");
   filesPathRef.current = filesPath;
+  const filesEntriesRef = useRef<RemoteFileEntry[]>([]);
+  filesEntriesRef.current = filesEntries;
   const fileTransfersRef = useRef<FileTransfer[]>([]);
   fileTransfersRef.current = fileTransfers;
-  const fileStartedRef = useRef<Set<number>>(new Set());
+  const fileTransferV2Ref = useRef(false);
+  const progressMetaRef = useRef(new Map<number, ProgressMeta>());
+  const uploadTasksRef = useRef(new Map<number, UploadTask>());
+  const pendingUploadsRef = useRef<UploadItem[] | null>(null);
+  const draggingRemoteRef = useRef<RemoteFileEntry | null>(null);
   const fileWriteChainRef = useRef<Promise<void>>(Promise.resolve());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fileTransferSeq = useRef(Date.now());
@@ -462,6 +577,105 @@ export function ViewerPage({
     [],
   );
 
+  const flushFileProgress = useCallback(
+    (id: number) => {
+      const meta = progressMetaRef.current.get(id);
+      const transfer = fileTransfersRef.current.find((item) => item.id === id);
+      if (!meta || !transfer) return;
+      const now = performance.now();
+      const elapsed = Math.max(1, now - meta.lastAt) / 1000;
+      const delta = Math.max(0, meta.done - meta.lastBytes);
+      const instant = delta / elapsed;
+      meta.speed =
+        transfer.state === "active"
+          ? meta.speed > 0
+            ? meta.speed * 0.6 + instant * 0.4
+            : instant
+          : 0;
+      meta.lastAt = now;
+      meta.lastBytes = meta.done;
+      meta.lastUiAt = now;
+      updateFileTransfer(id, {
+        done: meta.done,
+        speed: Math.round(meta.speed),
+      });
+    },
+    [updateFileTransfer],
+  );
+
+  const reportFileProgress = useCallback(
+    (id: number, done: number, immediate = false) => {
+      const transfer = fileTransfersRef.current.find((item) => item.id === id);
+      if (!transfer) return;
+      const now = performance.now();
+      let meta = progressMetaRef.current.get(id);
+      if (!meta) {
+        meta = {
+          done: transfer.done,
+          speed: transfer.speed,
+          lastAt: now,
+          lastBytes: transfer.done,
+          lastUiAt: 0,
+          timer: null,
+        };
+        progressMetaRef.current.set(id, meta);
+      }
+      meta.done = Math.max(meta.done, done);
+      if (immediate || now - meta.lastUiAt >= FILE_PROGRESS_INTERVAL) {
+        if (meta.timer !== null) {
+          window.clearTimeout(meta.timer);
+          meta.timer = null;
+        }
+        flushFileProgress(id);
+      } else if (meta.timer === null) {
+        meta.timer = window.setTimeout(() => {
+          const current = progressMetaRef.current.get(id);
+          if (!current) return;
+          current.timer = null;
+          flushFileProgress(id);
+        }, FILE_PROGRESS_INTERVAL - (now - meta.lastUiAt));
+      }
+    },
+    [flushFileProgress],
+  );
+
+  const advanceFileProgress = useCallback(
+    (id: number, bytes: number) => {
+      const transfer = fileTransfersRef.current.find((item) => item.id === id);
+      if (!transfer) return;
+      const meta = progressMetaRef.current.get(id);
+      const previous = meta ? meta.done : transfer.done;
+      reportFileProgress(id, Math.min(transfer.total || Infinity, previous + bytes));
+    },
+    [reportFileProgress],
+  );
+
+  const completeFileTransfer = useCallback(
+    (
+      id: number,
+      patch: Partial<FileTransfer> & Pick<FileTransfer, "state">,
+    ) => {
+      const meta = progressMetaRef.current.get(id);
+      if (meta?.timer !== null && meta?.timer !== undefined) {
+        window.clearTimeout(meta.timer);
+      }
+      progressMetaRef.current.delete(id);
+      const transfer = fileTransfersRef.current.find((item) => item.id === id);
+      if (!transfer) return;
+      const lastDone = Math.max(transfer.done, meta?.done ?? 0);
+      const done =
+        patch.state === "done"
+          ? Math.max(transfer.total, lastDone)
+          : lastDone;
+      updateFileTransfer(id, {
+        ...patch,
+        done: patch.done ?? done,
+        speed: 0,
+      });
+    },
+    [updateFileTransfer],
+  );
+
   const openFiles = useCallback(() => {
     setFilesOpen(true);
     setFilesError(null);
@@ -473,40 +687,219 @@ export function ViewerPage({
     return fileTransferSeq.current;
   }, []);
 
-  const uploadFiles = useCallback(
-    async (picked: File[]) => {
-      const directory = filesPathRef.current;
-      for (const file of picked) {
-        const id = nextFileTransfer();
-        addFileTransfer({
-          id,
-          name: file.name,
-          direction: "up",
-          total: file.size,
-          done: 0,
-          state: "active",
-        });
-        sendJson({
-          t: "file_upload_start",
-          transferId: id,
-          path: joinRemote(directory, file.name),
-          size: file.size,
-          overwrite: true,
-        });
-        let offset = 0;
-        while (offset < file.size && aliveRef.current) {
-          const buffer = await file.slice(offset, offset + FILE_CHUNK).arrayBuffer();
-          const data = bytesToBase64(new Uint8Array(buffer));
-          sendJson({ t: "file_chunk", transferId: id, data });
-          offset += buffer.byteLength;
-          updateFileTransfer(id, { done: offset });
-          await new Promise((resolve) => window.setTimeout(resolve, 1));
+  const startUploadSource = useCallback(
+    async (source: UploadSource, remotePath: string) => {
+      const id = nextFileTransfer();
+      const task = duplicateUploadTask();
+      uploadTasksRef.current.set(id, task);
+      addFileTransfer({
+        id,
+        name: source.name,
+        direction: "up",
+        total: source.size,
+        done: 0,
+        state: "active",
+        speed: 0,
+        pausable: true,
+      });
+      sendJson({
+        t: "file_upload_start",
+        transferId: id,
+        path: remotePath,
+        size: source.size,
+        overwrite: true,
+      });
+      let offset = 0;
+      let chunksSinceYield = 0;
+      try {
+        while (offset < source.size && aliveRef.current && !task.cancelled) {
+          if (task.paused) {
+            await waitWhileUploadPaused(task);
+            continue;
+          }
+          const { data, bytes } = await source.readChunk(offset, FILE_CHUNK);
+          if (!bytes) break;
+          for (;;) {
+            if (task.cancelled || !aliveRef.current) break;
+            if (task.paused) {
+              await waitWhileUploadPaused(task);
+              continue;
+            }
+            const ws = wsRef.current;
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+              throw new Error("Connection closed");
+            }
+            if (ws.bufferedAmount < FILE_SOCKET_HIGH_WATER) break;
+            await new Promise((resolve) => window.setTimeout(resolve, 15));
+          }
+          if (task.cancelled || !aliveRef.current) break;
+          const ws = wsRef.current;
+          if (!ws || ws.readyState !== WebSocket.OPEN) {
+            throw new Error("Connection closed");
+          }
+          ws.send(JSON.stringify({ t: "file_chunk", transferId: id, data }));
+          offset += bytes;
+          reportFileProgress(id, offset);
+          chunksSinceYield += 1;
+          if (chunksSinceYield >= 4) {
+            chunksSinceYield = 0;
+            await new Promise((resolve) => window.setTimeout(resolve, 0));
+          }
+        }
+        if (task.cancelled || !aliveRef.current) {
+          if (task.cancelled) uploadTasksRef.current.delete(id);
+          return;
         }
         sendJson({ t: "file_upload_done", transferId: id });
+      } catch (error) {
+        uploadTasksRef.current.delete(id);
+        if (!task.cancelled && aliveRef.current) {
+          const message = errorText(error);
+          completeFileTransfer(id, {
+            state: "error",
+            error: message || "Upload failed",
+          });
+          sendJson({ t: "file_transfer_cancel", transferId: id });
+        }
       }
-      requestFileList(filesPathRef.current);
     },
-    [addFileTransfer, nextFileTransfer, requestFileList, sendJson, updateFileTransfer],
+    [
+      addFileTransfer,
+      completeFileTransfer,
+      nextFileTransfer,
+      reportFileProgress,
+      sendJson,
+    ],
+  );
+
+  const startUploadItems = useCallback(
+    (items: UploadItem[], directory: string) => {
+      for (const item of items) {
+        const remotePath = joinRemoteParts(directory, item.parts);
+        void startUploadSource(item.source, remotePath);
+      }
+    },
+    [startUploadSource],
+  );
+
+  const queueUploadItems = useCallback(
+    (items: UploadItem[]) => {
+      if (!items.length) return;
+      const directory = filesPathRef.current;
+      if (!directory) {
+        pendingUploadsRef.current = [...(pendingUploadsRef.current ?? []), ...items];
+        setFilesOpen(true);
+        setFilesError(null);
+        sendJson({ t: "file_list", path: "" });
+        return;
+      }
+      startUploadItems(items, directory);
+    },
+    [sendJson, startUploadItems],
+  );
+
+  const consumePendingUploads = useCallback(
+    (directory: string) => {
+      const pending = pendingUploadsRef.current;
+      if (!pending?.length) return;
+      pendingUploadsRef.current = null;
+      startUploadItems(pending, directory);
+    },
+    [startUploadItems],
+  );
+
+  const uploadFiles = useCallback(
+    (picked: File[]) => {
+      if (!picked.length) return;
+      queueUploadItems(
+        picked.map((file) => ({
+          source: fileUploadSource(file),
+          parts: [file.name],
+        })),
+      );
+    },
+    [queueUploadItems],
+  );
+
+  const uploadDroppedPaths = useCallback(
+    async (paths: string[]) => {
+      if (!paths.length) return;
+      const items: UploadItem[] = [];
+      const errors: string[] = [];
+      const walk = async (localPath: string, prefix: string[], depth: number) => {
+        if (items.length >= 2000) return;
+        try {
+          const info = await api.localFileInfo(localPath);
+          const name =
+            info.name || localPath.split(/[\\/]/).filter(Boolean).pop() || "file";
+          const parts = [...prefix, name];
+          if (info.isDir) {
+            if (depth >= 16 || items.length >= 2000) return;
+            const entries = await api.listLocalDirectory(localPath);
+            for (const entry of entries) {
+              if (items.length >= 2000) break;
+              await walk(entry.path, parts, depth + 1);
+            }
+          } else {
+            items.push({ source: pathUploadSource(localPath, info), parts });
+          }
+        } catch (error) {
+          errors.push(errorText(error));
+        }
+      };
+      setFilesOpen(true);
+      setFilesError(null);
+      for (const path of paths) {
+        await walk(path, [], 0);
+      }
+      if (errors.length) {
+        setFilesError(errors[0]);
+      }
+      if (items.length) queueUploadItems(items);
+    },
+    [queueUploadItems],
+  );
+
+  const toggleFileTransferPause = useCallback(
+    (id: number) => {
+      const transfer = fileTransfersRef.current.find((item) => item.id === id);
+      if (!transfer || (transfer.state !== "active" && transfer.state !== "paused")) {
+        return;
+      }
+      if (transfer.direction === "down" && !transfer.pausable) return;
+      const pausing = transfer.state === "active";
+      const meta = progressMetaRef.current.get(id);
+      if (meta) {
+        meta.lastAt = performance.now();
+        meta.lastBytes = meta.done;
+        if (meta.timer !== null) {
+          window.clearTimeout(meta.timer);
+          meta.timer = null;
+        }
+      }
+      if (pausing) {
+        updateFileTransfer(id, { state: "paused", speed: 0 });
+        if (transfer.direction === "up") {
+          const task = uploadTasksRef.current.get(id);
+          if (task) task.paused = true;
+        } else {
+          sendJson({ t: "file_transfer_pause", transferId: id, paused: true });
+        }
+      } else {
+        if (meta) meta.speed = 0;
+        updateFileTransfer(id, { state: "active" });
+        if (transfer.direction === "up") {
+          const task = uploadTasksRef.current.get(id);
+          if (task) {
+            task.paused = false;
+            wakeUploadTask(task);
+          }
+        } else {
+          sendJson({ t: "file_transfer_pause", transferId: id, paused: false });
+        }
+      }
+    },
+    [sendJson, updateFileTransfer],
   );
 
   const downloadFile = useCallback(
@@ -514,7 +907,6 @@ export function ViewerPage({
       const savePath = await api.pickSavePath(entry.name).catch(() => null);
       if (!savePath) return;
       const id = nextFileTransfer();
-      fileStartedRef.current.delete(id);
       addFileTransfer({
         id,
         name: entry.name,
@@ -523,6 +915,8 @@ export function ViewerPage({
         done: 0,
         state: "active",
         savePath,
+        speed: 0,
+        pausable: fileTransferV2Ref.current,
       });
       sendJson({ t: "file_download", transferId: id, path: entry.path });
     },
@@ -1170,6 +1564,7 @@ export function ViewerPage({
           sas?: boolean;
           secure?: boolean;
           clipboard?: boolean;
+          fileTransferV2?: boolean;
           text?: string;
           fps?: number;
           kbps?: number;
@@ -1197,6 +1592,7 @@ export function ViewerPage({
             setSecureLogin(!!message.secureLogin);
             setSasSupported(!!message.sas);
             clipboardEnabledRef.current = !!message.clipboard;
+            fileTransferV2Ref.current = !!message.fileTransferV2;
             if (message.clipboard) {
               void api
                 .readClipboard()
@@ -1218,27 +1614,63 @@ export function ViewerPage({
               void api.writeClipboard(message.text).catch(() => undefined);
             }
             break;
-          case "file_list":
-            setFilesPath(message.path ?? filesPathRef.current);
+          case "file_list": {
+            const resolvedPath = message.path ?? filesPathRef.current;
+            filesPathRef.current = resolvedPath;
+            setFilesPath(resolvedPath);
             setFilesHome(message.home ?? "");
             setFilesDrives(message.drives ?? []);
             setFilesEntries(message.entries ?? []);
             setFilesError(message.error || null);
+            if (!message.error) consumePendingUploads(resolvedPath);
             break;
+          }
           case "file_start":
             if (typeof message.transferId === "number") {
+              const id = message.transferId;
               const transfer = fileTransfersRef.current.find(
-                (item) => item.id === message.transferId,
+                (item) => item.id === id,
               );
-              updateFileTransfer(message.transferId, {
-                name: message.name ?? "download",
-                total: message.size ?? 0,
+              if (!transfer) break;
+              updateFileTransfer(id, {
+                name: message.name ?? transfer.name,
+                total:
+                  typeof message.size === "number" ? message.size : transfer.total,
               });
-              if (transfer?.savePath) {
+              if (transfer.savePath) {
                 const savePath = transfer.savePath;
                 fileWriteChainRef.current = fileWriteChainRef.current
-                  .then(() => api.writeFileChunk(savePath, "", false))
-                  .catch(() => undefined);
+                  .then(async () => {
+                    const current = fileTransfersRef.current.find(
+                      (item) => item.id === id,
+                    );
+                    if (
+                      !current ||
+                      current.state === "error" ||
+                      current.state === "cancelled"
+                    ) {
+                      return;
+                    }
+                    await api.beginFileDownload(id, savePath);
+                  })
+                  .catch(() => {
+                    const current = fileTransfersRef.current.find(
+                      (item) => item.id === id,
+                    );
+                    if (
+                      !current ||
+                      current.state === "cancelled" ||
+                      current.state === "error"
+                    ) {
+                      return;
+                    }
+                    completeFileTransfer(id, {
+                      state: "error",
+                      error: "Could not create the local file",
+                    });
+                    sendJson({ t: "file_transfer_cancel", transferId: id });
+                    void api.abortFileDownload(id, true).catch(() => undefined);
+                  });
               }
             }
             break;
@@ -1246,37 +1678,118 @@ export function ViewerPage({
             const id = message.transferId ?? 0;
             const data = message.data ?? "";
             const transfer = fileTransfersRef.current.find((item) => item.id === id);
-            if (!transfer || !transfer.savePath) break;
-            const append = fileStartedRef.current.has(id);
-            fileStartedRef.current.add(id);
-            const bytes = Math.floor((data.length * 3) / 4);
+            if (
+              !transfer?.savePath ||
+              transfer.state === "error" ||
+              transfer.state === "cancelled"
+            ) {
+              break;
+            }
+            const bytes = base64DecodedBytes(data);
             fileWriteChainRef.current = fileWriteChainRef.current
-              .then(() => api.writeFileChunk(transfer.savePath!, data, append))
-              .then(() => {
-                const current = fileTransfersRef.current.find((item) => item.id === id);
-                if (!current) return;
-                updateFileTransfer(id, {
-                  done: Math.min(current.total, current.done + bytes),
-                });
+              .then(async () => {
+                const current = fileTransfersRef.current.find(
+                  (item) => item.id === id,
+                );
+                if (
+                  !current ||
+                  !current.savePath ||
+                  current.state === "error" ||
+                  current.state === "cancelled"
+                ) {
+                  return;
+                }
+                await api.appendFileDownload(id, data);
+                if (fileTransferV2Ref.current) {
+                  sendJson({ t: "file_ack", transferId: id });
+                }
+                advanceFileProgress(id, bytes);
               })
               .catch(() => {
-                updateFileTransfer(id, {
+                const current = fileTransfersRef.current.find(
+                  (item) => item.id === id,
+                );
+                if (
+                  !current ||
+                  current.state === "error" ||
+                  current.state === "cancelled" ||
+                  current.state === "done"
+                ) {
+                  return;
+                }
+                completeFileTransfer(id, {
                   state: "error",
                   error: "Could not write the local file",
                 });
+                sendJson({ t: "file_transfer_cancel", transferId: id });
+                void api.abortFileDownload(id, true).catch(() => undefined);
               });
             break;
           }
           case "file_done": {
             const id = message.transferId ?? 0;
             const transfer = fileTransfersRef.current.find((item) => item.id === id);
-            fileStartedRef.current.delete(id);
-            updateFileTransfer(id, {
-              state: message.error ? "error" : "done",
-              error: message.error || undefined,
-            });
-            if (transfer?.direction === "up" && !message.error) {
-              requestFileList(filesPathRef.current);
+            if (!transfer) break;
+            if (transfer.direction === "down") {
+              fileWriteChainRef.current = fileWriteChainRef.current
+                .then(async () => {
+                  const current = fileTransfersRef.current.find(
+                    (item) => item.id === id,
+                  );
+                  if (!current) return;
+                  if (current.state === "cancelled") {
+                    await api.abortFileDownload(id, true).catch(() => undefined);
+                    return;
+                  }
+                  if (current.state === "error") {
+                    await api.abortFileDownload(id, true).catch(() => undefined);
+                    return;
+                  }
+                  if (message.error) {
+                    await api.abortFileDownload(id, true).catch(() => undefined);
+                    completeFileTransfer(id, {
+                      state: "error",
+                      error: message.error,
+                    });
+                    return;
+                  }
+                  try {
+                    await api.finishFileDownload(id);
+                    completeFileTransfer(id, { state: "done" });
+                  } catch (error) {
+                    await api.abortFileDownload(id, true).catch(() => undefined);
+                    completeFileTransfer(id, {
+                      state: "error",
+                      error: errorText(error) || "Could not finish the local file",
+                    });
+                  }
+                })
+                .catch(() => undefined);
+            } else {
+              const task = uploadTasksRef.current.get(id);
+              if (task) {
+                task.cancelled = true;
+                task.paused = false;
+                wakeUploadTask(task);
+              }
+              uploadTasksRef.current.delete(id);
+              const current = fileTransfersRef.current.find(
+                (item) => item.id === id,
+              );
+              if (
+                !current ||
+                current.state === "error" ||
+                current.state === "done" ||
+                current.state === "cancelled"
+              ) {
+                break;
+              }
+              if (message.error) {
+                completeFileTransfer(id, { state: "error", error: message.error });
+              } else {
+                completeFileTransfer(id, { state: "done" });
+                requestFileList(filesPathRef.current);
+              }
             }
             break;
           }
@@ -1411,7 +1924,61 @@ export function ViewerPage({
       ws.close();
       wsRef.current = null;
     };
-  }, [enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, requestFileList, session.wsUrl, startVideoDecoder, stopVideoDecoder, updateFileTransfer]);
+  }, [advanceFileProgress, completeFileTransfer, consumePendingUploads, enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, requestFileList, sendJson, session.wsUrl, startVideoDecoder, stopVideoDecoder, updateFileTransfer]);
+
+  // Native file drops from the OS are delivered by Tauri and contain local
+  // paths; in-page DataTransfer drops are handled by the viewer's drag events.
+  useEffect(() => {
+    if (!active) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (disposed) return;
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setFileDragOver(true);
+        } else if (payload.type === "leave") {
+          setFileDragOver(false);
+        } else if (payload.type === "drop") {
+          setFileDragOver(false);
+          if (payload.paths.length) void uploadDroppedPaths(payload.paths);
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // Native drag-drop is unavailable outside the desktop shell.
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [active, uploadDroppedPaths]);
+
+  useEffect(() => {
+    return () => {
+      for (const meta of progressMetaRef.current.values()) {
+        if (meta.timer !== null) window.clearTimeout(meta.timer);
+      }
+      progressMetaRef.current.clear();
+      for (const task of uploadTasksRef.current.values()) {
+        task.cancelled = true;
+        wakeUploadTask(task);
+      }
+      uploadTasksRef.current.clear();
+      for (const transfer of fileTransfersRef.current) {
+        if (
+          transfer.direction === "down" &&
+          (transfer.state === "active" || transfer.state === "paused")
+        ) {
+          void api.abortFileDownload(transfer.id, true).catch(() => undefined);
+        }
+      }
+    };
+  }, []);
 
   // The sidebar's File Transfer shortcut asks the active viewer pane to open
   // its file browser.
@@ -2214,7 +2781,35 @@ export function ViewerPage({
   const qualityMeta = PRESETS[activePreset];
 
   return (
-    <div className={`viewer ${fullscreen ? "is-fullscreen" : ""}`} ref={rootRef}>
+    <div
+      className={`viewer ${fullscreen ? "is-fullscreen" : ""}`}
+      ref={rootRef}
+      onDragEnter={(event) => {
+        if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+        event.preventDefault();
+        setFileDragOver(true);
+      }}
+      onDragOver={(event) => {
+        if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        if (!fileDragOver) setFileDragOver(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setFileDragOver(false);
+        }
+      }}
+      onDrop={(event) => {
+        draggingRemoteRef.current = null;
+        setDraggingRemote(null);
+        if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+        event.preventDefault();
+        setFileDragOver(false);
+        const files = Array.from(event.dataTransfer.files ?? []);
+        if (files.length) uploadFiles(files);
+      }}
+    >
       <div
         className="viewer-stage"
         ref={stageRef}
@@ -2251,6 +2846,15 @@ export function ViewerPage({
           onContextMenu={(event) => event.preventDefault()}
         />
 
+        {fileDragOver && !ended && (
+          <div className="file-drop-overlay" role="status">
+            <Upload size={26} />
+            <strong>Drop files to upload</strong>
+            <span>
+              {filesPath ? `Into ${filesPath}` : "Into the remote home folder"}
+            </span>
+          </div>
+        )}
 
         {filesOpen && !ended && (
           <div
@@ -2380,6 +2984,24 @@ export function ViewerPage({
                 <div
                   className={`file-row ${entry.isDir ? "is-dir" : ""}`}
                   key={entry.path}
+                  draggable={!entry.isDir}
+                  onDragStart={(event) => {
+                    if (entry.isDir) {
+                      event.preventDefault();
+                      return;
+                    }
+                    draggingRemoteRef.current = entry;
+                    setDraggingRemote(entry);
+                    event.dataTransfer.effectAllowed = "copy";
+                    event.dataTransfer.setData(
+                      "application/x-rdesk-remote-file",
+                      entry.path,
+                    );
+                  }}
+                  onDragEnd={() => {
+                    draggingRemoteRef.current = null;
+                    setDraggingRemote(null);
+                  }}
                   onClick={() => {
                     if (entry.isDir) requestFileList(entry.path);
                   }}
@@ -2461,32 +3083,136 @@ export function ViewerPage({
               />
             </div>
 
+            <div
+              className={`file-drop-strip ${draggingRemote ? "is-dragging" : ""}`}
+              onDragOver={(event) => {
+                if (!draggingRemote) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+              }}
+              onDrop={(event) => {
+                const entry = draggingRemoteRef.current ?? draggingRemote;
+                if (!entry) return;
+                event.preventDefault();
+                event.stopPropagation();
+                draggingRemoteRef.current = null;
+                setDraggingRemote(null);
+                if (!entry.isDir) void downloadFile(entry);
+              }}
+            >
+              <Download size={13} />
+              <span>
+                {draggingRemote
+                  ? `Drop to download ${draggingRemote.name}`
+                  : "Drag a remote file here to download · drop local files to upload"}
+              </span>
+            </div>
+
             {fileTransfers.length > 0 && (
               <div className="file-transfers">
                 {fileTransfers.map((transfer) => {
                   const percent =
-                    transfer.total > 0
-                      ? Math.min(
-                          100,
-                          Math.round((transfer.done / transfer.total) * 100),
+                    transfer.state === "done"
+                      ? 100
+                      : transfer.total > 0
+                        ? Math.min(
+                            100,
+                            Math.floor((transfer.done / transfer.total) * 100),
+                          )
+                        : 0;
+                  const speedText = formatTransferSpeed(transfer.speed);
+                  const etaText =
+                    transfer.state === "active" && transfer.speed > 0
+                      ? formatTransferEta(
+                          Math.max(0, transfer.total - transfer.done) /
+                            transfer.speed,
                         )
-                      : 0;
+                      : "";
+                  const stateLabel =
+                    transfer.state === "done"
+                      ? "Done"
+                      : transfer.state === "error"
+                        ? "Failed"
+                        : transfer.state === "cancelled"
+                          ? "Cancelled"
+                          : transfer.state === "paused"
+                            ? "Paused"
+                            : transfer.total > 0
+                              ? `${percent}%`
+                              : "Active";
+                  const canPause =
+                    (transfer.state === "active" ||
+                      transfer.state === "paused") &&
+                    (transfer.direction === "up" || transfer.pausable);
+                  const progressRate = [
+                    speedText,
+                    etaText,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  const detail =
+                    transfer.state === "error"
+                      ? transfer.error || "Error"
+                      : transfer.state === "done"
+                        ? "Complete"
+                        : transfer.state === "cancelled"
+                          ? "Cancelled"
+                          : transfer.state === "paused"
+                            ? `${percent}% · paused`
+                            : progressRate ||
+                              (transfer.total > 0 &&
+                              transfer.done >= transfer.total
+                                ? "Finishing…"
+                                : "Starting…");
                   return (
                     <div
                       key={transfer.id}
                       className={`file-transfer ${transfer.state}`}
                     >
-                      <span className="file-transfer-name">
-                        {transfer.direction === "up" ? "↑" : "↓"} {transfer.name}
-                      </span>
+                      <div className="file-transfer-head">
+                        <span className="file-transfer-name">
+                          {transfer.direction === "up" ? (
+                            <Upload size={11} />
+                          ) : (
+                            <Download size={11} />
+                          )}
+                          {transfer.name}
+                        </span>
+                        <span className="file-transfer-state">{stateLabel}</span>
+                        {canPause && (
+                          <button
+                            type="button"
+                            className="file-transfer-toggle"
+                            onClick={() => toggleFileTransferPause(transfer.id)}
+                            title={
+                              transfer.state === "paused"
+                                ? "Resume transfer"
+                                : "Pause transfer"
+                            }
+                            aria-label={
+                              transfer.state === "paused"
+                                ? `Resume ${transfer.name}`
+                                : `Pause ${transfer.name}`
+                            }
+                          >
+                            {transfer.state === "paused" ? (
+                              <Play size={12} />
+                            ) : (
+                              <Pause size={12} />
+                            )}
+                          </button>
+                        )}
+                      </div>
                       <progress value={transfer.done} max={transfer.total || 1} />
-                      <span className="file-transfer-state">
-                        {transfer.state === "error"
-                          ? transfer.error || "Error"
-                          : transfer.state === "done"
-                            ? "Done"
-                            : `${percent}%`}
-                      </span>
+                      <div className="file-transfer-detail">
+                        <span>
+                          {formatFileSize(transfer.done)}
+                          {transfer.total > 0
+                            ? ` / ${formatFileSize(transfer.total)}`
+                            : ""}
+                        </span>
+                        <span>{detail}</span>
+                      </div>
                     </div>
                   );
                 })}

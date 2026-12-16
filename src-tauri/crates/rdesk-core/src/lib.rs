@@ -71,5 +71,6 @@ pub mod relay;
 pub mod updates;
 pub mod sas;
 pub mod util;
+pub mod wol;
 #[cfg(windows)]
 pub mod video;

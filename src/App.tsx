@@ -22,6 +22,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { ViewerPage } from "./pages/ViewerPage";
 import { api, errorText } from "./lib/api";
 import { addRecent } from "./lib/recent";
+import { normalizeMac, readMac, rememberMac, wolKey } from "./lib/wol";
 import {
   type AddressBookEntry,
   type AddressEntryDraft,
@@ -30,6 +31,7 @@ import {
   type AuthMode,
   type ConnectInfo,
   type ConnectionRequest,
+  type ContactInfo,
   type HostStatus,
   type LocalInfo,
   type Monitor,
@@ -57,6 +59,10 @@ interface SessionTab {
   /** Viewer-side mode that stops all mouse and keyboard input. */
   viewOnly?: boolean;
 }
+
+/** Wake-on-LAN polling interval and total wait for a sleeping host. */
+const WAKE_POLL_MS = 2000;
+const WAKE_TIMEOUT_MS = 60_000;
 
 type Theme = "light" | "dark";
 
@@ -639,6 +645,43 @@ export default function App() {
     [notify, patchPending, removePending, saveDevicePassword],
   );
 
+  const continueAfterContact = useCallback(
+    async (id: number, found: ContactInfo) => {
+      const pending = pendingSessionsRef.current.find((item) => item.id === id);
+      if (!pending) return;
+      const hostId = found.hostId || pending.hostId;
+      if (found.mac) {
+        rememberMac(wolKey(hostId, pending.target), found.mac);
+      }
+      patchPending(id, {
+        hostname: found.hostname || pending.hostname || pending.target,
+        hostId,
+        address: found.address || "",
+        mac: found.mac || pending.mac,
+      });
+      const savedDevice = savedDevicesRef.current.find(
+        (device) =>
+          (hostId && device.hostId === hostId) || device.target === pending.target,
+      );
+      let initialPassword = "";
+      if (savedDevice) {
+        try {
+          initialPassword = (await api.getSavedPassword(savedDevice.hostId)) || "";
+        } catch {
+          // A read failure just means asking for the password.
+        }
+      }
+      if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
+      if (initialPassword) {
+        notify("Saved password loaded", "success");
+        await startPendingConnect(id, initialPassword, "password", true);
+      } else {
+        patchPending(id, { phase: "password" });
+      }
+    },
+    [notify, patchPending, startPendingConnect],
+  );
+
   const runPendingContact = useCallback(
     async (id: number) => {
       const pending = pendingSessionsRef.current.find((item) => item.id === id);
@@ -647,37 +690,86 @@ export default function App() {
       try {
         const found = await api.contactPeer(pending.target);
         if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
-        patchPending(id, {
-          hostname: found.hostname || pending.hostname || pending.target,
-          hostId: found.hostId || pending.hostId,
-          address: found.address || "",
-        });
-        const hostId = found.hostId || pending.hostId;
-        const savedDevice = savedDevicesRef.current.find(
-          (device) =>
-            (hostId && device.hostId === hostId) || device.target === pending.target,
-        );
-        let initialPassword = "";
-        if (savedDevice) {
-          try {
-            initialPassword = (await api.getSavedPassword(savedDevice.hostId)) || "";
-          } catch {
-            // A read failure just means asking for the password.
-          }
-        }
-        if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
-        if (initialPassword) {
-          notify("Saved password loaded", "success");
-          await startPendingConnect(id, initialPassword, "password", true);
-        } else {
-          patchPending(id, { phase: "password" });
-        }
+        await continueAfterContact(id, found);
       } catch (error) {
         if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
         patchPending(id, { phase: "error", error: errorText(error) });
+        if (
+          !pending.mac &&
+          !pending.target.trim().toLowerCase().startsWith("relay:")
+        ) {
+          void api
+            .lookupMac(pending.target)
+            .then((mac) => {
+              const latest = pendingSessionsRef.current.find(
+                (item) => item.id === id,
+              );
+              if (!latest || latest.phase !== "error" || latest.mac || !mac) {
+                return;
+              }
+              rememberMac(wolKey(latest.hostId, latest.target), mac);
+              patchPending(id, { mac });
+            })
+            .catch(() => undefined);
+        }
       }
     },
-    [notify, patchPending, startPendingConnect],
+    [continueAfterContact, patchPending],
+  );
+
+  const wakeAndRetry = useCallback(
+    async (id: number, macInput: string) => {
+      const pending = pendingSessionsRef.current.find((item) => item.id === id);
+      if (!pending) return;
+      const mac = normalizeMac(macInput);
+      if (!mac) {
+        patchPending(id, {
+          error: "Enter a MAC address like AA:BB:CC:DD:EE:FF.",
+        });
+        return;
+      }
+      patchPending(id, { mac, phase: "waking", error: null });
+      try {
+        await api.wakeOnLan(mac);
+      } catch (error) {
+        if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
+        const message = errorText(error);
+        patchPending(id, { phase: "error", error: message });
+        notify(message, "error");
+        return;
+      }
+      const sent = pendingSessionsRef.current.find((item) => item.id === id);
+      if (!sent) return;
+      rememberMac(wolKey(sent.hostId, sent.target), mac);
+      notify("Wake packet sent — waiting for the host", "info");
+      const deadline = Date.now() + WAKE_TIMEOUT_MS;
+      let lastError = "";
+      while (Date.now() < deadline) {
+        const current = pendingSessionsRef.current.find((item) => item.id === id);
+        if (!current) return;
+        try {
+          const found = await api.contactPeer(current.target);
+          if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
+          await continueAfterContact(id, found);
+          return;
+        } catch (error) {
+          lastError = errorText(error);
+        }
+        if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise((resolve) =>
+          window.setTimeout(resolve, Math.min(WAKE_POLL_MS, remaining)),
+        );
+      }
+      if (!pendingSessionsRef.current.some((item) => item.id === id)) return;
+      const message = lastError
+        ? `The host still did not answer after the wake packet (${lastError}). Check that Wake-on-LAN is enabled in its BIOS and network adapter.`
+        : "The host still did not answer after the wake packet. Check that Wake-on-LAN is enabled in its BIOS and network adapter.";
+      patchPending(id, { phase: "error", error: message });
+      notify("Host did not wake in time", "error");
+    },
+    [continueAfterContact, notify, patchPending],
   );
 
   const openConnection = useCallback(
@@ -702,6 +794,7 @@ export default function App() {
         mode: "password",
         phase: "contacting",
         error: null,
+        mac: readMac(wolKey(request.hostId || "", request.target)),
         saved: false,
       };
       pendingSessionsRef.current = [...pendingSessionsRef.current, pending];
@@ -1105,6 +1198,8 @@ export default function App() {
                 onToggleRemember={(remember) =>
                   patchPending(pending.id, { remember })
                 }
+                onChangeMac={(mac) => patchPending(pending.id, { mac })}
+                onWake={(mac) => void wakeAndRetry(pending.id, mac)}
                 onConnect={(password, mode) =>
                   void startPendingConnect(pending.id, password, mode, false)
                 }

@@ -885,7 +885,7 @@ export function SettingsPage({
               <strong>LAN and self-hosted relay</strong>
               <span>
                 Use your local network or a relay you run yourself. There is no hosted
-                service, NAT traversal/hole punching, file transfer, audio, or clipboard
+                service, NAT traversal/hole punching, audio, or clipboard
                 sync. UAC secure desktop is not captured.
               </span>
             </div>

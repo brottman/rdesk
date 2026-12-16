@@ -611,13 +611,31 @@ pub async fn contact_peer(
     service.wait_ready(Duration::from_millis(8000)).await;
     let config = merged_config(&state, &service);
     let relay_cfg = relay_config(&config)?;
-    client::contact(
+    let mut info = client::contact(
         &target,
         config.discovery_port,
         &config.id,
         relay_cfg.as_ref(),
     )
-    .await
+    .await?;
+    if !info.address.starts_with("relay:") {
+        info.mac = rdesk_core::wol::lookup_mac(&info.address);
+    }
+    Ok(info)
+}
+
+#[tauri::command]
+pub async fn wake_on_lan(mac: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || rdesk_core::wol::send_magic_packet(&mac))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn lookup_mac(target: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || rdesk_core::wol::lookup_mac(&target))
+        .await
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -1018,6 +1036,172 @@ pub fn pick_save_path(suggested: String) -> Option<String> {
 #[tauri::command]
 pub fn pick_save_path(_suggested: String) -> Option<String> {
     None
+}
+
+/// Metadata for a local path dropped onto the viewer for upload.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFileInfo {
+    pub name: String,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+/// One base64-encoded chunk read from a local upload path.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFileChunk {
+    pub data: String,
+    pub bytes: u64,
+}
+
+#[tauri::command]
+pub async fn local_file_info(path: String) -> Result<LocalFileInfo, String> {
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|err| format!("Could not inspect {path}: {err}"))?;
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.clone());
+    Ok(LocalFileInfo {
+        name,
+        size: meta.len(),
+        is_dir: meta.is_dir(),
+    })
+}
+
+#[tauri::command]
+pub async fn list_local_directory(
+    path: String,
+) -> Result<Vec<rdesk_core::protocol::FileEntry>, String> {
+    let (_, entries, error) = rdesk_core::files::list(&path).await;
+    if error.is_empty() {
+        Ok(entries)
+    } else {
+        Err(error)
+    }
+}
+
+#[tauri::command]
+pub async fn read_local_file_chunk(
+    path: String,
+    offset: u64,
+    length: usize,
+) -> Result<LocalFileChunk, String> {
+    use base64::Engine;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let length = length.clamp(1, rdesk_core::files::CHUNK);
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|err| format!("Could not open {path}: {err}"))?;
+    file.seek(std::io::SeekFrom::Start(offset))
+        .await
+        .map_err(|err| format!("Could not seek {path}: {err}"))?;
+    let mut buffer = vec![0u8; length];
+    let read = file
+        .read(&mut buffer)
+        .await
+        .map_err(|err| format!("Could not read {path}: {err}"))?;
+    buffer.truncate(read);
+    Ok(LocalFileChunk {
+        data: base64::engine::general_purpose::STANDARD.encode(&buffer),
+        bytes: read as u64,
+    })
+}
+
+struct LocalDownload {
+    writer: std::io::BufWriter<std::fs::File>,
+    path: String,
+}
+
+fn local_downloads() -> &'static Mutex<std::collections::HashMap<u64, LocalDownload>> {
+    static DOWNLOADS: std::sync::OnceLock<Mutex<std::collections::HashMap<u64, LocalDownload>>> =
+        std::sync::OnceLock::new();
+    DOWNLOADS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Opens the destination file for a streamed download. Keeping the handle
+/// open across chunks avoids reopening the file for every 256 KiB block.
+#[tauri::command]
+pub async fn begin_file_download(transfer_id: u64, path: String) -> Result<(), String> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&path)
+        .map_err(|err| format!("could not create {path}: {err}"))?;
+    let mut downloads = local_downloads()
+        .lock()
+        .map_err(|_| "download writer lock poisoned".to_string())?;
+    downloads.insert(
+        transfer_id,
+        LocalDownload {
+            writer: std::io::BufWriter::with_capacity(256 * 1024, file),
+            path,
+        },
+    );
+    Ok(())
+}
+
+/// Appends one base64-encoded download chunk to the open transfer writer.
+#[tauri::command]
+pub async fn append_file_download(transfer_id: u64, data: String) -> Result<(), String> {
+    use base64::Engine;
+    use std::io::Write;
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|err| format!("invalid download chunk: {err}"))?;
+    let mut downloads = local_downloads()
+        .lock()
+        .map_err(|_| "download writer lock poisoned".to_string())?;
+    let download = downloads
+        .get_mut(&transfer_id)
+        .ok_or_else(|| "download is not open".to_string())?;
+    download
+        .writer
+        .write_all(&bytes)
+        .map_err(|err| format!("could not write {}: {err}", download.path))
+}
+
+/// Flushes and closes a completed download.
+#[tauri::command]
+pub async fn finish_file_download(transfer_id: u64) -> Result<(), String> {
+    use std::io::Write;
+
+    let download = local_downloads()
+        .lock()
+        .map_err(|_| "download writer lock poisoned".to_string())?
+        .remove(&transfer_id);
+    let Some(mut download) = download else {
+        return Ok(());
+    };
+    if let Err(err) = download.writer.flush() {
+        let path = download.path.clone();
+        drop(download);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("could not finish {path}: {err}"));
+    }
+    Ok(())
+}
+
+/// Drops an unfinished download writer and optionally deletes the partial file.
+#[tauri::command]
+pub async fn abort_file_download(transfer_id: u64, remove_file: bool) -> Result<(), String> {
+    let download = local_downloads()
+        .lock()
+        .map_err(|_| "download writer lock poisoned".to_string())?
+        .remove(&transfer_id);
+    if let Some(download) = download {
+        let path = download.path.clone();
+        drop(download);
+        if remove_file {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
 }
 
 /// Appends one base64-encoded download chunk to a local file.

@@ -162,7 +162,7 @@ Design consequences:
 
 ## Non-goals for the first service release
 
-- Clipboard, audio, file transfer, chat (unchanged: not implemented).
+- Clipboard, audio, chat (unchanged: not implemented).
 - More than one host session at a time.
 - RDP sessions / RDS multi-session remoting. The active console session is the
   target. Fast user switching is handled by following the console session, not by

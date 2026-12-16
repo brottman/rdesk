@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 use crate::protocol::FileEntry;
 
 /// Upload/download payload size before base64 encoding.
-pub const CHUNK: usize = 48 * 1024;
+pub const CHUNK: usize = 256 * 1024;
 
 /// Default directory shown when the viewer has not picked one yet.
 pub fn home() -> String {

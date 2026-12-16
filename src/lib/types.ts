@@ -212,6 +212,26 @@ export interface ContactInfo {
   hostname: string;
   address: string;
   port: number;
+  mac?: string | null;
+}
+
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modifiedMs: number;
+}
+
+export interface LocalFileInfo {
+  name: string;
+  size: number;
+  isDir: boolean;
+}
+
+export interface LocalFileChunk {
+  data: string;
+  bytes: number;
 }
 
 export interface ApprovalWaiting {

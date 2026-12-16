@@ -55,6 +55,11 @@ pub enum ClientMsg {
         /// The viewer can decode hardware H.264 video frames.
         #[serde(default)]
         video: bool,
+        /// The viewer supports flow-controlled file transfers, transfer pause,
+        /// and chunk acknowledgements. Older viewers leave this false and the
+        /// host keeps streaming downloads without waiting for acks.
+        #[serde(default)]
+        file_v2: bool,
     },
     Pointer {
         x: f32,
@@ -169,6 +174,21 @@ pub enum ClientMsg {
     FileUploadDone {
         transfer_id: u64,
     },
+    /// Pauses or resumes an active download. Newer hosts stop reading and
+    /// sending chunks while paused; older hosts ignore this command.
+    FileTransferPause {
+        transfer_id: u64,
+        paused: bool,
+    },
+    /// Cancels an in-progress upload or download and removes partial uploads.
+    FileTransferCancel {
+        transfer_id: u64,
+    },
+    /// Acknowledges one received download chunk so the host can keep a bounded
+    /// window of chunks in flight instead of buffering a whole large file.
+    FileAck {
+        transfer_id: u64,
+    },
     FileMkdir {
         path: String,
     },
@@ -225,6 +245,10 @@ pub enum ServerMsg {
         /// Empty for older hosts, which cannot resume.
         #[serde(default)]
         resume_token: String,
+        /// The host supports flow-controlled file transfer acknowledgements
+        /// and pausing/resuming downloads.
+        #[serde(default)]
+        file_transfer_v2: bool,
     },
     Stats {
         fps: f32,
@@ -544,6 +568,7 @@ mod tests {
                 sas,
                 host_version,
                 resume_token,
+                file_transfer_v2,
                 ..
             } => {
                 assert!(!fit_display);
@@ -551,6 +576,7 @@ mod tests {
                 assert!(!sas);
                 assert!(host_version.is_empty());
                 assert!(resume_token.is_empty());
+                assert!(!file_transfer_v2);
             }
             _ => panic!("expected a hello"),
         }
@@ -572,6 +598,7 @@ mod tests {
             clipboard: true,
             host_version: "0.3.51".to_string(),
             resume_token: "v1.token".to_string(),
+            file_transfer_v2: true,
         };
         let value = serde_json::to_value(&msg).unwrap();
         assert_eq!(value["secureLogin"], true);
@@ -579,6 +606,38 @@ mod tests {
         assert_eq!(value["clipboard"], true);
         assert_eq!(value["hostVersion"], "0.3.51");
         assert_eq!(value["resumeToken"], "v1.token");
+        assert_eq!(value["fileTransferV2"], true);
+    }
+
+    #[test]
+    fn file_transfer_control_messages_round_trip() {
+        let pause: ClientMsg = serde_json::from_str(
+            r#"{"t":"file_transfer_pause","transferId":7,"paused":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            pause,
+            ClientMsg::FileTransferPause {
+                transfer_id: 7,
+                paused: true
+            }
+        ));
+        let cancel: ClientMsg =
+            serde_json::from_str(r#"{"t":"file_transfer_cancel","transferId":7}"#).unwrap();
+        assert!(matches!(
+            cancel,
+            ClientMsg::FileTransferCancel { transfer_id: 7 }
+        ));
+        let ack: ClientMsg =
+            serde_json::from_str(r#"{"t":"file_ack","transferId":7}"#).unwrap();
+        assert!(matches!(ack, ClientMsg::FileAck { transfer_id: 7 }));
+        let start: ClientMsg =
+            serde_json::from_str(r#"{"t":"start","fps":30,"quality":60,"maxWidth":1600}"#)
+                .unwrap();
+        match start {
+            ClientMsg::Start { file_v2, .. } => assert!(!file_v2),
+            _ => panic!("expected start"),
+        }
     }
 
     #[test]
