@@ -187,7 +187,7 @@ fi
 # Deploy shared-library dependencies into the AppDir. Disable AppImage output
 # here: we bundle with the patched embedded appimagetool below.
 log "Deploying libraries with linuxdeploy..."
-if ! APPIMAGE_EXTRACT_AND_RUN=1 "$LINUXDEPLOY" --appimage-extract-and-run \
+if ! APPIMAGE_EXTRACT_AND_RUN=1 "$LINUXDEPLOY" \
     --verbosity 1 --appdir "$APPDIR" >"$CACHE/linuxdeploy.log" 2>&1; then
   tail -80 "$CACHE/linuxdeploy.log" >&2
   die "linuxdeploy failed"
@@ -232,11 +232,78 @@ fi
 
 TOOL_DIR="$(mktemp -d /tmp/rdesk-appimagetool.XXXXXX)"
 trap 'rm -rf "$TOOL_DIR" /tmp/rdesk-appimage-tmp.AppImage' EXIT
+
+# Locate the squashfs appended to an AppImage runtime. Kernel binfmt handlers
+# (NixOS's appimage-run) intercept execution before the runtime can see
+# --appimage-extract, so unsquashfs is the portable extraction path.
+squashfs_offset() {
+  python3 - "$1" <<'PY'
+import struct
+import sys
+
+data = open(sys.argv[1], "rb").read()
+if data[:4] != b"\x7fELF":
+    raise SystemExit(1)
+if data[4] == 2:
+    shoff = struct.unpack_from("<Q", data, 0x28)[0]
+    shentsize = struct.unpack_from("<H", data, 0x3A)[0]
+    shnum = struct.unpack_from("<H", data, 0x3C)[0]
+else:
+    shoff = struct.unpack_from("<I", data, 0x20)[0]
+    shentsize = struct.unpack_from("<H", data, 0x2E)[0]
+    shnum = struct.unpack_from("<H", data, 0x30)[0]
+candidates = []
+if shoff and shnum and shentsize:
+    candidates.append(shoff + shnum * shentsize)
+start = 0
+while True:
+    index = data.find(b"hsqs", start)
+    if index < 0:
+        break
+    candidates.append(index)
+    start = index + 1
+for offset in candidates:
+    if offset + 16 > len(data) or data[offset : offset + 4] != b"hsqs":
+        continue
+    block_size = struct.unpack_from("<I", data, offset + 12)[0]
+    if block_size and block_size & (block_size - 1) == 0 and 4096 <= block_size <= (1 << 20):
+        print(offset)
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+extract_appimagetool() {
+  local unsquashfs_bin="${UNSQUASHFS:-}"
+  if [[ -z "$unsquashfs_bin" ]]; then
+    unsquashfs_bin="$(command -v unsquashfs || true)"
+  fi
+  if [[ -z "$unsquashfs_bin" ]] && command -v nix >/dev/null 2>&1; then
+    local squash_out
+    squash_out="$(nix build --no-link --print-out-paths nixpkgs#squashfsTools 2>/dev/null | tail -n1 || true)"
+    if [[ -n "$squash_out" && -x "$squash_out/bin/unsquashfs" ]]; then
+      unsquashfs_bin="$squash_out/bin/unsquashfs"
+    fi
+  fi
+  if [[ -n "$unsquashfs_bin" ]] && command -v python3 >/dev/null 2>&1; then
+    local offset
+    offset="$(squashfs_offset "$PLUGIN_APPIMAGE")" || offset=""
+    if [[ -n "$offset" ]]; then
+      rm -rf "$TOOL_DIR/squashfs-root"
+      if "$unsquashfs_bin" -o "$offset" -d "$TOOL_DIR/squashfs-root" \
+          "$PLUGIN_APPIMAGE" >/dev/null 2>&1; then
+        return 0
+      fi
+    fi
+  fi
+  (
+    cd "$TOOL_DIR"
+    APPIMAGE_EXTRACT_AND_RUN=1 "$PLUGIN_APPIMAGE" --appimage-extract >/dev/null 2>&1
+  )
+}
+
 log "Extracting appimagetool..."
-(
-  cd "$TOOL_DIR"
-  APPIMAGE_EXTRACT_AND_RUN=1 "$PLUGIN_APPIMAGE" --appimage-extract >/dev/null 2>&1
-) || die "could not extract appimagetool"
+extract_appimagetool || die "could not extract appimagetool"
 TOOL_PREFIX="$TOOL_DIR/squashfs-root/appimagetool-prefix"
 [[ -x "$TOOL_PREFIX/AppRun" ]] || die "appimagetool-prefix missing after extraction"
 
