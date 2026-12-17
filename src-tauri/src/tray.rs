@@ -238,7 +238,7 @@ fn toggle_hosting(app: &AppHandle) {
         }
         // Copy what is needed out of the borrowed state first; the command
         // calls below take their own state handles.
-        let Some((running, monitor_index, allow_input)) = app
+        let Some((running, monitor_index)) = app
             .try_state::<AppState>()
             .map(|state| {
                 let config = state.config();
@@ -249,7 +249,6 @@ fn toggle_hosting(app: &AppHandle) {
                         .expect("host status lock poisoned")
                         .running,
                     config.monitor_index,
-                    config.allow_input,
                 )
             })
         else {
@@ -264,7 +263,6 @@ fn toggle_hosting(app: &AppHandle) {
                 app.state(),
                 app.state(),
                 monitor_index,
-                allow_input,
             )
             .await;
         }

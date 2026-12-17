@@ -83,7 +83,6 @@ testing is recommended for latency/input evaluation.
    - remote screen updates,
    - host cursor is visible,
    - clicking and typing works after focusing the remote screen,
-   - `Allow remote input` off switches the viewer to view-only,
    - the app-wide **Ctrl+Alt+V** hotkey toggles **View only (all sessions)** before any
      session is open and while sessions are open: every session switches together and new
      sessions inherit the mode; it stops mouse, keyboard, wheel, and clipboard input while

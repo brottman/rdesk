@@ -384,18 +384,6 @@ export function SettingsPage({
 
           <div className="settings-row">
             <div className="settings-label">
-              <strong>Allow remote input</strong>
-              <span>When off, viewers can watch but cannot move the mouse or type.</span>
-            </div>
-            <Switch
-              checked={draft.allowInput}
-              label="Allow remote input"
-              onChange={(value) => update("allowInput", value)}
-            />
-          </div>
-
-          <div className="settings-row">
-            <div className="settings-label">
               <strong>Allow multiple viewers</strong>
               <span>
                 Let up to four viewers watch together. The first viewer keeps input;

@@ -582,7 +582,7 @@ export default function App() {
     autoStartTried.current = true;
     if (config.autoStart && !status.running) {
       void api
-        .startHost(config.monitorIndex, config.allowInput)
+        .startHost(config.monitorIndex)
         .then((next) => setStatus(next))
         .catch((error) => notify(errorText(error), "error"));
     }
@@ -591,7 +591,7 @@ export default function App() {
   const startHost = useCallback(async () => {
     if (!config) return false;
     try {
-      const next = await api.startHost(config.monitorIndex, config.allowInput);
+      const next = await api.startHost(config.monitorIndex);
       setStatus(next);
       setConfig((current) => (current ? { ...current, autoStart: true } : current));
       notify("Remote control is ready for connections", "success");
@@ -625,25 +625,6 @@ export default function App() {
       return false;
     }
   }, [notify]);
-
-  const toggleAllowInput = useCallback(
-    async (enabled: boolean) => {
-      try {
-        const next = await api.setHostInputEnabled(enabled);
-        setConfig(next);
-        setStatus((current) => (current ? { ...current, allowInput: enabled } : current));
-        notify(
-          enabled ? "Remote input enabled" : "Remote input disabled — viewers are view-only",
-          "info",
-        );
-        return true;
-      } catch (error) {
-        notify(errorText(error), "error");
-        return false;
-      }
-    },
-    [notify],
-  );
 
   const toggleAllowMultipleViewers = useCallback(
     async (enabled: boolean) => {
@@ -1441,7 +1422,6 @@ export default function App() {
                 addressBook={addressBook}
                 onStartHost={startHost}
                 onStopHost={stopHost}
-                onToggleAllowInput={toggleAllowInput}
                 onToggleAllowMultipleViewers={toggleAllowMultipleViewers}
                 onMonitorChange={changeMonitor}
                 onOpenConnection={openConnection}

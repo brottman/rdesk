@@ -128,7 +128,6 @@ pub fn run() {
             commands::start_host,
             commands::stop_host,
             commands::get_host_status,
-            commands::set_host_input_enabled,
             commands::set_password,
             commands::regenerate_password,
             commands::regenerate_id,

@@ -173,6 +173,9 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
     if stored.monitor_index > 32 {
         stored.monitor_index = 0;
     }
+    // Remote input is always allowed for the primary viewer; view-only is a
+    // viewer-side mode, not a stored host setting.
+    stored.allow_input = true;
     // Updates are manual only for now, even for configs written by older
     // service versions that had automatic updates enabled.
     stored.auto_update = false;
@@ -222,7 +225,7 @@ pub fn save(data_dir: &Path, config: &UiConfig) -> Result<(), String> {
     stored.host_port = config.host_port;
     stored.discovery_port = config.discovery_port;
     stored.monitor_index = config.monitor_index;
-    stored.allow_input = config.allow_input;
+    stored.allow_input = true;
     stored.allow_multiple_viewers = config.allow_multiple_viewers;
     stored.relay_url = config.relay_url.clone();
     stored.relay_secret_dpapi = protect(&config.relay_secret)?;
@@ -266,7 +269,7 @@ fn from_legacy(legacy: LegacyConfig) -> Result<StoredConfig, String> {
         host_port: legacy.host_port,
         discovery_port: legacy.discovery_port,
         monitor_index: legacy.monitor_index,
-        allow_input: legacy.allow_input,
+        allow_input: true,
         allow_multiple_viewers: true,
         relay_url: legacy.relay_url,
         relay_secret_dpapi: protect(&legacy.relay_secret)?,

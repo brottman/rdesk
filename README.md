@@ -69,9 +69,8 @@ display-manager greeter before login.
   for the whole app, including before any session is opened. Every open session switches
   together and the choice applies to sessions opened later. In full control a floating
   indicator sits in the lower-right corner of the remote desktop; in view-only nothing is
-  drawn over the remote desktop. The host's **Allow remote input** setting is separate and
-  applies to every viewer immediately, without ending the session; live changes are pushed
-  to connected Windows service agents as well.
+  drawn over the remote desktop. The host always accepts primary-viewer control; secondary
+  viewers on a multi-viewer host remain view-only.
 - **Remote host updates** — `Ctrl+Alt+R` (`Cmd+Alt+R` on macOS) reveals or hides the
   otherwise hidden **Relay** host tab on Home. `Ctrl+Alt+U` (`Cmd+Alt+U` on macOS) enables
   one-click remote updating, reveals the Relay tab, and shows an **Update** button over relay
@@ -316,8 +315,8 @@ succeeds. Saved passwords are encrypted with Windows DPAPI, keyed by the remote 
 and can be removed in **Settings → Saved machines**. Clicking a saved Recent/Nearby entry
 fills the password automatically. Connections accepted without a password save nothing.
 
-The host can stop accepting sessions with **Stop**, or disable remote input with the
-**Allow remote input** switch.
+The host can stop accepting sessions with **Stop**. To stop sending input while watching,
+use **Ctrl+Alt+V** on the viewer.
 
 ### Ports
 

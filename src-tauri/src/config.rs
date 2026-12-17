@@ -117,6 +117,9 @@ impl Config {
         if self.monitor_index > 32 {
             self.monitor_index = 0;
         }
+        // Remote input is always allowed for the primary viewer; view-only is
+        // a viewer-side mode (Ctrl+Alt+V), not a stored host setting.
+        self.allow_input = true;
         // Updates are manual only for now, even for configs saved when the
         // automatic-update preference could still be toggled.
         self.auto_update = false;

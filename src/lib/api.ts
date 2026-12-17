@@ -37,11 +37,9 @@ export const api = {
   testRelay: (url: string, secret: string, register = false) =>
     invoke<RelayCheck>("test_relay", { url, secret, register }),
   listRelayDevices: () => invoke<RelayDevice[]>("list_relay_devices"),
-  startHost: (monitorIndex: number, allowInput: boolean) =>
-    invoke<HostStatus>("start_host", { monitorIndex, allowInput }),
+  startHost: (monitorIndex: number) =>
+    invoke<HostStatus>("start_host", { monitorIndex }),
   stopHost: () => invoke<void>("stop_host"),
-  setHostInputEnabled: (enabled: boolean) =>
-    invoke<AppConfig>("set_host_input_enabled", { enabled }),
   setPassword: (password: string) =>
     invoke<AppConfig>("set_password", { password }),
   regeneratePassword: () => invoke<AppConfig>("regenerate_password"),

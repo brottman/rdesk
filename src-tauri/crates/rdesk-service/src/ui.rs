@@ -126,6 +126,9 @@ impl UiHub {
         if config.monitor_index > 32 {
             return Err("The selected display is not valid.".to_string());
         }
+        // Remote input is always allowed for the primary viewer; view-only is
+        // a viewer-side mode (Ctrl+Alt+V), not a host setting.
+        config.allow_input = true;
         // Updates are manual only for now; ignore any stale automatic flag
         // sent by an older UI or config.
         config.auto_update = false;

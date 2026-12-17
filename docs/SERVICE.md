@@ -380,7 +380,7 @@ Move host configuration out of the per-user AppData folder:
 ```
 
 - Host fields: `id`, `password`, `host_port`, `discovery_port`,
-  `monitor_index`, `allow_input`, `relay_url`, `relay_secret`, `auto_start`,
+  `monitor_index`, `relay_url`, `relay_secret`, `auto_start`,
   `allow_secure_desktop`, `allow_sas`.
 - `password` and `relay_secret` are encrypted with
   `CryptProtectData(..., CRYPTPROTECT_LOCAL_MACHINE)`. Only SYSTEM can decrypt.

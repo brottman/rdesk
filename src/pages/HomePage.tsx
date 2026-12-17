@@ -12,7 +12,6 @@ import {
   Loader2,
   LockKeyhole,
   Monitor,
-  MousePointer2,
   Pencil,
   Play,
   RefreshCw,
@@ -121,7 +120,6 @@ interface HomePageProps {
   addressBook: AddressBookEntry[];
   onStartHost: () => Promise<boolean>;
   onStopHost: () => Promise<boolean>;
-  onToggleAllowInput: (enabled: boolean) => Promise<boolean>;
   onToggleAllowMultipleViewers: (enabled: boolean) => Promise<boolean>;
   onMonitorChange: (index: number) => Promise<boolean>;
   onOpenConnection: (request: {
@@ -152,7 +150,6 @@ export function HomePage({
   addressBook,
   onStartHost,
   onStopHost,
-  onToggleAllowInput,
   onToggleAllowMultipleViewers,
   onMonitorChange,
   onOpenConnection,
@@ -819,10 +816,6 @@ export function HomePage({
               {status ? ` · ${Math.round(status.fps)} fps` : ""}
             </span>
           </div>
-          <span className={`mini-pill ${status?.allowInput ? "control" : "view"}`}>
-            <MousePointer2 size={13} />
-            {status?.allowInput ? "Full control" : "View only"}
-          </span>
           <button
             className="button danger small"
             onClick={() => void withHostBusy(onStopHost)}
@@ -1074,18 +1067,6 @@ export function HomePage({
                 ))}
               </select>
               <span className="mini-hint">{displayName}</span>
-            </div>
-
-            <div className="mini-toggle">
-              <div>
-                <label>Allow remote input</label>
-                <span>Mouse and keyboard control</span>
-              </div>
-              <Switch
-                checked={config.allowInput}
-                label="Allow remote input"
-                onChange={(value) => void withHostBusy(() => onToggleAllowInput(value))}
-              />
             </div>
 
             <div className="mini-toggle">

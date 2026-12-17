@@ -306,7 +306,6 @@ pub async fn start_host(
     state: State<'_, AppState>,
     service: State<'_, Arc<ServiceClient>>,
     monitor_index: usize,
-    allow_input: bool,
 ) -> Result<HostStatus, String> {
     if service.connected() {
         service.wait_ready(Duration::from_millis(8000)).await;
@@ -350,7 +349,7 @@ pub async fn start_host(
 
     let mut config = state.config();
     config.monitor_index = monitor_index;
-    config.allow_input = allow_input;
+    config.allow_input = true;
     let config = config.validate()?;
     let relay_cfg = relay_config(&config)?;
     let monitors = capture::list_monitors()?;
@@ -494,31 +493,6 @@ pub async fn get_host_status(
         .lock()
         .expect("host status lock poisoned")
         .clone())
-}
-
-#[tauri::command]
-pub async fn set_host_input_enabled(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    service: State<'_, Arc<ServiceClient>>,
-    enabled: bool,
-) -> Result<Config, String> {
-    if service.connected() {
-        let mut current = merged_config(&state, &service);
-        current.allow_input = enabled;
-        service.set_config(ui_config(&current)).await?;
-        return Ok(merged_config(&state, &service));
-    }
-    let mut config = state.config();
-    config.allow_input = enabled;
-    state.save_config(&app, &config)?;
-    if let Some(host) = state.host.lock().expect("host lock poisoned").as_ref() {
-        host.input_enabled.store(enabled, Ordering::Relaxed);
-    }
-    update_host_status(&app, |status| {
-        status.allow_input = enabled;
-    });
-    Ok(config)
 }
 
 #[tauri::command]
