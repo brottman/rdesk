@@ -80,6 +80,14 @@ export default function App() {
   const [page, setPage] = useState<NavPage>("home");
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [local, setLocal] = useState<LocalInfo | null>(null);
+  /** Latest GitHub-published release used as the reference for host versions. */
+  const [latestPublishedVersion, setLatestPublishedVersion] = useState(() => {
+    try {
+      return window.localStorage.getItem("rdesk-latest-published") || "";
+    } catch {
+      return "";
+    }
+  });
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [savedDevices, setSavedDevices] = useState<SavedDevice[]>([]);
   const [addressBook, setAddressBook] = useState<AddressBookEntry[]>([]);
@@ -217,6 +225,29 @@ export default function App() {
     }, 4800);
   }, []);
 
+  const rememberPublishedVersion = useCallback((version: string) => {
+    if (!version) return;
+    setLatestPublishedVersion(version);
+    try {
+      window.localStorage.setItem("rdesk-latest-published", version);
+    } catch {
+      // A storage failure only loses the offline fallback.
+    }
+  }, []);
+
+  const refreshPublishedVersion = useCallback(async () => {
+    try {
+      const result = await api.checkForUpdate();
+      rememberPublishedVersion(result.latestVersion);
+    } catch {
+      // Keep the last known release and fall back to the local build version.
+    }
+  }, [rememberPublishedVersion]);
+
+  useEffect(() => {
+    void refreshPublishedVersion();
+  }, [refreshPublishedVersion]);
+
   // Sidebar update button: one click checks GitHub, then downloads and installs
   // the newest release immediately. Service-managed installs use the SYSTEM
   // service path first; direct installs use the normal signed installer flow.
@@ -226,6 +257,7 @@ export default function App() {
     setUpdateAction("checking");
     try {
       const result = await api.checkForUpdate();
+      rememberPublishedVersion(result.latestVersion);
       if (!result.available) {
         updateActionRef.current = "idle";
         setUpdateAction("idle");
@@ -258,7 +290,7 @@ export default function App() {
       setUpdateAction("idle");
       notify(`Update failed: ${errorText(error)}`, "error");
     }
-  }, [local?.serviceMode, notify]);
+  }, [local?.serviceMode, notify, rememberPublishedVersion]);
 
   // Global shortcut: Ctrl+Alt+V (Cmd+Alt+V on macOS) toggles full control
   // versus view-only for the entire app, including before any session exists.
@@ -1122,6 +1154,12 @@ export default function App() {
     pendingSessions.find((pending) => pending.id === activeViewerId) ?? null;
   const viewerActive = !!activeSession || !!activePending;
 
+  useEffect(() => {
+    if (remoteUpdateEnabled) void refreshPublishedVersion();
+  }, [refreshPublishedVersion, remoteUpdateEnabled]);
+
+  const comparisonVersion = latestPublishedVersion || local?.version || "";
+
   const saveConfig = useCallback(
     async (next: AppConfig) => {
       try {
@@ -1337,7 +1375,7 @@ export default function App() {
                 local={local}
                 monitors={monitors}
                 serviceMode={local?.serviceMode ?? false}
-                viewerVersion={local?.version || ""}
+                viewerVersion={comparisonVersion}
                 remoteUpdateEnabled={remoteUpdateEnabled}
                 relayTabEnabled={relayTabEnabled}
                 addressBook={addressBook}
@@ -1399,7 +1437,7 @@ export default function App() {
                   viewOnly={viewOnly}
                   autoOpenTerminal={!!session.openTerminal}
                   mobile={isMobilePlatform(local?.platform)}
-                  viewerVersion={local?.version || ""}
+                  viewerVersion={comparisonVersion}
                   onViewOnlyChange={setViewOnly}
                   onClose={() => closeSession(session.info.viewerId)}
                 />
@@ -1414,7 +1452,7 @@ export default function App() {
               <PendingConnectionView
                 pending={pending}
                 approvalWaiting={approvalWaiting}
-                viewerVersion={local?.version || ""}
+                viewerVersion={comparisonVersion}
                 onChangePassword={(password) =>
                   patchPending(pending.id, { password, error: null })
                 }

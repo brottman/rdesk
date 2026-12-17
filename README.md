@@ -79,7 +79,8 @@ display-manager greeter before login.
   immediately; Windows hosts use the service updater or the direct installer flow and
   restart, while unsupported hosts report why they cannot self-update. The Relay tab also
   shows an **Update all** button that requests the update on every online machine running an
-  older build.
+  older build. Host version checks compare against the latest published GitHub release, so
+  a local unreleased build does not mark hosts on the current release as outdated.
 - **Remote CLI** — right-click an open session tab or a device chip on Home and choose
   **Open CLI**. A full-control session opens PowerShell on Windows hosts or bash on Linux
   hosts in a terminal panel, without leaving rDesk; closing the panel stops the shell.
