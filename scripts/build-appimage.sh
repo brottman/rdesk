@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build rDesk as a standalone AppImage and copy it to ~/projects/rDesk.AppImage.
+# Build rDesk as a standalone AppImage and copy it to ~/rDesk.AppImage.
 #
 #   npm run build:appimage
 #   scripts/build-appimage.sh [--out /path/to/rDesk.AppImage]
@@ -15,7 +15,7 @@ cd "$ROOT_DIR"
 log() { printf '%s\n' "$*" >&2; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
-OUT="${RDESK_APPIMAGE_OUT:-$HOME/projects/rDesk.AppImage}"
+OUT="${RDESK_APPIMAGE_OUT:-$HOME/rDesk.AppImage}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out)

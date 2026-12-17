@@ -338,7 +338,7 @@ npm run build
 npm run tauri build -- --no-bundle
 # or build the complete Nix package, which also installs the desktop file and icon
 nix build .#rdesk
-# or build a standalone AppImage at ~/projects/rDesk.AppImage
+# or build a standalone AppImage at ~/rDesk.AppImage
 npm run build:appimage
 ```
 
