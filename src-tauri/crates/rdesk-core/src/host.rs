@@ -1840,7 +1840,6 @@ pub async fn session(
                     }
                     Some(ViewerInput::Message(ClientMsg::OpenTools)) => {}
                     Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
-                    Some(ViewerInput::Message(_)) => {}
                     Some(ViewerInput::Message(ClientMsg::SelectDisplay { index })) => {
                         // Refresh first so a monitor added, removed, or
                         // rearranged since the last periodic scan is reflected
@@ -2061,6 +2060,7 @@ pub async fn session(
                         }
                     }
                     Some(ViewerInput::Message(ClientMsg::PasswordProof { .. })) => {}
+                    Some(ViewerInput::Message(_)) => {}
                     Some(ViewerInput::Closed) | None => break Ok(()),
                     Some(ViewerInput::Failed(message)) => break Err(message),
                 }

@@ -45,7 +45,7 @@ let
   frontend = buildNpmPackage {
     pname = "rdesk-frontend";
     inherit version src;
-    npmDepsHash = "sha256-ye/M0arZKMU3m9IwsVVOVERMMmgAe15F8go9RUy5Cc8=";
+    npmDepsHash = "sha256-PAnKQjTOdKRlWQ9ru7nDf2UF45seLps9vW1Y6cC9zNQ=";
     npmBuildScript = "build";
     installPhase = ''
       runHook preInstall
