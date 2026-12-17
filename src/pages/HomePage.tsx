@@ -179,7 +179,10 @@ export function HomePage({
   const [relayDevices, setRelayDevices] = useState<RelayDevice[]>([]);
   const [relayDevicesLoading, setRelayDevicesLoading] = useState(false);
   const [relayDevicesError, setRelayDevicesError] = useState<string | null>(null);
-  const [updatingRelayHost, setUpdatingRelayHost] = useState<string | null>(null);
+  const [updatingRelayHosts, setUpdatingRelayHosts] = useState<Set<string>>(
+    new Set(),
+  );
+  const [updatingAllHosts, setUpdatingAllHosts] = useState(false);
   const [restartMenu, setRestartMenu] = useState<{
     x: number;
     y: number;
@@ -193,6 +196,7 @@ export function HomePage({
   );
   const scanningRef = useRef(false);
   const relayDevicesRef = useRef(false);
+  const updatingRelayHostsRef = useRef(new Set<string>());
   const lastRelayCheck = useRef("");
 
   useEffect(() => {
@@ -410,6 +414,15 @@ export function HomePage({
     [otherRelayDevices, savedByHost, peerById],
   );
 
+  const updateableRelayDevices = useMemo(
+    () =>
+      otherRelayDevices.filter(
+        (device) =>
+          !!viewerVersion && isOlderVersion(device.version, viewerVersion),
+      ),
+    [otherRelayDevices, viewerVersion],
+  );
+
   const displayName = useMemo(() => {
     const monitor = monitors.find((item) => item.index === config.monitorIndex);
     if (!monitor) return "Primary display";
@@ -488,11 +501,17 @@ export function HomePage({
     });
   }
 
-  async function updateRelayHost(device: RelayDevice) {
-    if (updatingRelayHost) return;
+  async function updateRelayHost(
+    device: RelayDevice,
+    quietSuccess = false,
+  ): Promise<boolean> {
+    if (updatingRelayHostsRef.current.has(device.id)) return false;
+    updatingRelayHostsRef.current.add(device.id);
+    setUpdatingRelayHosts(new Set(updatingRelayHostsRef.current));
     const label = device.name || formatId(device.id);
-    setUpdatingRelayHost(device.id);
-    notify(`Requesting immediate update for ${label}…`, "info");
+    if (!quietSuccess) {
+      notify(`Requesting immediate update for ${label}…`, "info");
+    }
     try {
       let password = "";
       if (savedByHost.has(device.id)) {
@@ -503,11 +522,55 @@ export function HomePage({
         `relay:${device.id}`,
         password,
       );
-      notify(message || `Update started on ${label}`, "success");
+      if (!quietSuccess) {
+        notify(message || `Update started on ${label}`, "success");
+      }
+      return true;
     } catch (error) {
       notify(`Remote update failed for ${label}: ${errorText(error)}`, "error");
+      return false;
     } finally {
-      setUpdatingRelayHost(null);
+      updatingRelayHostsRef.current.delete(device.id);
+      setUpdatingRelayHosts(new Set(updatingRelayHostsRef.current));
+    }
+  }
+
+  async function updateAllRelayHosts() {
+    if (updatingAllHosts) return;
+    const targets = updateableRelayDevices.filter(
+      (device) => !updatingRelayHostsRef.current.has(device.id),
+    );
+    if (targets.length === 0) return;
+    setUpdatingAllHosts(true);
+    notify(
+      `Requesting immediate updates for ${targets.length} online machine${
+        targets.length === 1 ? "" : "s"
+      }…`,
+      "info",
+    );
+    try {
+      const results = await Promise.all(
+        targets.map((device) => updateRelayHost(device, true)),
+      );
+      const succeeded = results.filter(Boolean).length;
+      const failed = results.length - succeeded;
+      if (failed === 0) {
+        notify(
+          `Update started on ${succeeded} machine${
+            succeeded === 1 ? "" : "s"
+          }`,
+          "success",
+        );
+      } else {
+        notify(
+          `Update started on ${succeeded} machine${
+            succeeded === 1 ? "" : "s"}; ${failed} failed`,
+          "error",
+        );
+      }
+      if (succeeded > 0) void loadRelayDevices();
+    } finally {
+      setUpdatingAllHosts(false);
     }
   }
 
@@ -571,7 +634,7 @@ export function HomePage({
             !!viewerVersion &&
             isOlderVersion(entry.relay.version, viewerVersion);
           const busy =
-            !!entry.relay && updatingRelayHost === entry.relay.id;
+            !!entry.relay && updatingRelayHosts.has(entry.relay.id);
           return (
             <div
               key={entry.key}
@@ -671,7 +734,7 @@ export function HomePage({
                 <button
                   type="button"
                   className="device-card-update"
-                  disabled={!!updatingRelayHost}
+                  disabled={busy}
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
@@ -1118,18 +1181,51 @@ export function HomePage({
                 {scanning ? "Scanning" : "Scan LAN"}
               </button>
             ) : tab === "relay" ? (
-              <button
-                className="text-button"
-                onClick={() => void loadRelayDevices()}
-                disabled={relayDevicesLoading}
-              >
-                {relayDevicesLoading ? (
-                  <Loader2 size={14} className="spin" />
-                ) : (
-                  <RefreshCw size={14} />
+              <div className="peer-tab-actions">
+                {remoteUpdateEnabled && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => void updateAllRelayHosts()}
+                    disabled={
+                      updatingAllHosts || updateableRelayDevices.length === 0
+                    }
+                    title={
+                      updateableRelayDevices.length === 0
+                        ? "All online machines are up to date"
+                        : `Install ${formatAppVersion(
+                            viewerVersion,
+                          )} on ${updateableRelayDevices.length} online machine${
+                            updateableRelayDevices.length === 1 ? "" : "s"
+                          }`
+                    }
+                  >
+                    <RefreshCw
+                      size={14}
+                      className={updatingAllHosts ? "spin" : undefined}
+                    />
+                    {updatingAllHosts
+                      ? "Updating all…"
+                      : `Update all${
+                          updateableRelayDevices.length
+                            ? ` (${updateableRelayDevices.length})`
+                            : ""
+                        }`}
+                  </button>
                 )}
-                {relayDevicesLoading ? "Refreshing" : "Refresh"}
-              </button>
+                <button
+                  className="text-button"
+                  onClick={() => void loadRelayDevices()}
+                  disabled={relayDevicesLoading}
+                >
+                  {relayDevicesLoading ? (
+                    <Loader2 size={14} className="spin" />
+                  ) : (
+                    <RefreshCw size={14} />
+                  )}
+                  {relayDevicesLoading ? "Refreshing" : "Refresh"}
+                </button>
+              </div>
             ) : null}
           </div>
 

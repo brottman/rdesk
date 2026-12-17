@@ -1868,6 +1868,17 @@ code,
   padding-bottom: 10px;
 }
 
+.peer-tab-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 10px;
+}
+
+.peer-tab-actions .text-button {
+  padding-bottom: 0;
+}
+
 .peer-list {
   margin-top: 10px;
   min-height: 218px;

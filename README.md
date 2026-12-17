@@ -77,7 +77,9 @@ display-manager greeter before login.
   hosts on a lower rDesk version than the viewer. Clicking it talks directly to the host
   service without opening a screen session and asks it to install the newest release
   immediately; Windows hosts use the service updater or the direct installer flow and
-  restart, while unsupported hosts report why they cannot self-update.
+  restart, while unsupported hosts report why they cannot self-update. The Relay tab also
+  shows an **Update all** button that requests the update on every online machine running an
+  older build.
 - **Remote machine restart** — right-click an open session tab or a device chip on Home and
   choose **Restart machine**. After confirming, the viewer authenticates directly with the
   host and asks it to reboot without opening a screen session; view-only hosts refuse the
@@ -596,9 +598,9 @@ would make every copy offer the same update forever.
 A copy running anything older no longer checks or installs updates automatically. Use the
 sidebar's **Check & install update** button, the tray's **Check for updates**, or
 **Ctrl+Alt+U** (`Cmd+Alt+U` on macOS) on Home to reveal an **Update** button over relay
-hosts on an older build. Clicking a host's Update button talks directly to its service
-without opening a session, asks it to install the newest release immediately, and restarts
-it. **Install now** downloads the installer, verifies the SHA-256 GitHub reports for the
+hosts on an older build, plus an **Update all** button for every online older host. Clicking a
+host's Update button talks directly to its service without opening a session, asks it to
+install the newest release immediately, and restarts it. **Install now** downloads the installer, verifies the SHA-256 GitHub reports for the
 asset (or the published sidecar), and
 starts it in silent update mode (`/S /UPDATE /R`): the app quits, the NSIS installer replaces the
 old build without any dialog, and the new build reopens when it is done. The installer is
