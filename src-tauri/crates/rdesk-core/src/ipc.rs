@@ -145,6 +145,8 @@ pub enum AgentControl {
 pub enum ServiceControl {
     ApprovalDecision { request_id: String, accepted: bool },
     SasResult { ok: bool, message: String },
+    /// Live update of the host's "Allow remote input" setting.
+    InputEnabled { enabled: bool },
 }
 
 /// Reads a newline-terminated JSON line from a pipe. Only used for the short

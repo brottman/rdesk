@@ -63,6 +63,7 @@ async fn handle_connection(
             }
         }
     });
+    hub.register_agent_control(reply_tx.clone());
 
     let mut lines = BufReader::new(read).lines();
     let mut pending_requests: HashSet<String> = HashSet::new();
@@ -90,7 +91,7 @@ async fn handle_connection(
                         kbps,
                         width,
                         height,
-                        allow_input,
+                        allow_input: _,
                         view_only,
                     }) => {
                         if !view_only {
@@ -99,7 +100,6 @@ async fn handle_connection(
                                 status.kbps = kbps;
                                 status.width = width;
                                 status.height = height;
-                                status.allow_input = allow_input;
                             });
                         }
                     }
@@ -196,6 +196,7 @@ async fn handle_connection(
     }
 
     writer.abort();
+    hub.unregister_agent_control(&reply_tx);
     for request_id in pending_requests {
         hub.close_approval(&request_id);
     }

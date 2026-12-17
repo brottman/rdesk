@@ -9,7 +9,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use rdesk_core::ipc::{ServiceStatus, UiConfig, UiEvent, UiRequest};
+use rdesk_core::ipc::{ServiceControl, ServiceStatus, UiConfig, UiEvent, UiRequest};
 use rdesk_core::relay::RelayConfig;
 
 use crate::{config, log, pipe};
@@ -39,6 +39,7 @@ pub struct UiHub {
     events: broadcast::Sender<UiEvent>,
     ui_connected: AtomicBool,
     pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    agent_controls: Mutex<Vec<UnboundedSender<ServiceControl>>>,
 }
 
 impl UiHub {
@@ -68,6 +69,7 @@ impl UiHub {
             events,
             ui_connected: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
+            agent_controls: Mutex::new(Vec::new()),
         })
     }
 
@@ -167,6 +169,7 @@ impl UiHub {
             status.monitor = config.monitor_index;
             status.allow_input = config.allow_input;
         });
+        self.broadcast_input_enabled(config.allow_input);
         match self.events.send(UiEvent::Config {
             config: config.clone(),
         }) {
@@ -177,6 +180,28 @@ impl UiHub {
             "host config saved (restart required: {restart_required}, relay changed: {relay_changed})"
         ));
         Ok((config, restart_required))
+    }
+
+    /// Track an agent control connection so live input-policy changes can reach it.
+    pub fn register_agent_control(&self, sender: UnboundedSender<ServiceControl>) {
+        self.agent_controls
+            .lock()
+            .expect("agent control list lock poisoned")
+            .push(sender);
+    }
+
+    pub fn unregister_agent_control(&self, sender: &UnboundedSender<ServiceControl>) {
+        self.agent_controls
+            .lock()
+            .expect("agent control list lock poisoned")
+            .retain(|existing| !existing.same_channel(sender));
+    }
+
+    pub fn broadcast_input_enabled(&self, enabled: bool) {
+        self.agent_controls
+            .lock()
+            .expect("agent control list lock poisoned")
+            .retain(|sender| sender.send(ServiceControl::InputEnabled { enabled }).is_ok());
     }
 
     /// Ask the update loop to download and apply the newest release immediately.

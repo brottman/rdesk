@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -82,14 +82,15 @@ async fn run_once(log_path: &PathBuf) -> Result<(), String> {
         ),
     );
 
-    let control = connect_control(log_path).await;
+    let allow_input = Arc::new(AtomicBool::new(start.allow_input));
+    let control = connect_control(log_path, allow_input.clone()).await;
     let monitor = pick_monitor(start.monitor)?;
     let config = SessionConfig {
         id: start.id,
         password: Arc::new(Mutex::new(start.password)),
         hostname: start.hostname,
         monitor,
-        allow_input: Arc::new(AtomicBool::new(start.allow_input)),
+        allow_input: allow_input.clone(),
         view_only: start.view_only,
         desktop_following: true,
     };
@@ -103,10 +104,13 @@ async fn run_once(log_path: &PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-async fn connect_control(log_path: &Path) -> Option<mpsc::UnboundedSender<ControlCommand>> {
+async fn connect_control(
+    log_path: &Path,
+    allow_input: Arc<AtomicBool>,
+) -> Option<mpsc::UnboundedSender<ControlCommand>> {
     for _ in 0..15 {
         match ClientOptions::new().open(CONTROL_PIPE) {
-            Ok(client) => return Some(spawn_control(client, log_path.to_path_buf())),
+            Ok(client) => return Some(spawn_control(client, log_path.to_path_buf(), allow_input)),
             Err(err) => {
                 log(
                     log_path,
@@ -156,6 +160,7 @@ enum ControlCommand {
 fn spawn_control(
     client: NamedPipeClient,
     log_path: PathBuf,
+    allow_input: Arc<AtomicBool>,
 ) -> mpsc::UnboundedSender<ControlCommand> {
     let (sender, mut receiver) = mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -250,6 +255,13 @@ fn spawn_control(
                                     log(
                                         &log_path,
                                         format!("service SAS result ({ok}): {message}"),
+                                    );
+                                }
+                                Ok(ServiceControl::InputEnabled { enabled }) => {
+                                    allow_input.store(enabled, Ordering::Relaxed);
+                                    log(
+                                        &log_path,
+                                        format!("service input enabled={enabled}"),
                                     );
                                 }
                                 Err(_) => {}

@@ -69,8 +69,9 @@ display-manager greeter before login.
   for the whole app, including before any session is opened. Every open session switches
   together and the choice applies to sessions opened later. In full control a floating
   indicator sits in the lower-right corner of the remote desktop; in view-only nothing is
-  drawn over the remote desktop. The host can also disable remote input for everyone
-  without ending the session.
+  drawn over the remote desktop. The host's **Allow remote input** setting is separate and
+  applies to every viewer immediately, without ending the session; live changes are pushed
+  to connected Windows service agents as well.
 - **Remote host updates** — `Ctrl+Alt+R` (`Cmd+Alt+R` on macOS) reveals or hides the
   otherwise hidden **Relay** host tab on Home. `Ctrl+Alt+U` (`Cmd+Alt+U` on macOS) enables
   one-click remote updating, reveals the Relay tab, and shows an **Update** button over relay
