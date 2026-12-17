@@ -1,4 +1,6 @@
-import { Monitor, Plus, X } from "lucide-react";
+import { useState } from "react";
+import { Monitor, Plus, RotateCcw, X } from "lucide-react";
+import { ContextMenu } from "./ContextMenu";
 
 export interface SessionTabItem {
   viewerId: number;
@@ -11,14 +13,19 @@ export function SessionTabs({
   activeViewerId,
   onSelect,
   onClose,
+  onRestart,
   onNew,
 }: {
   sessions: SessionTabItem[];
   activeViewerId: number | null;
   onSelect: (viewerId: number) => void;
   onClose: (viewerId: number) => void;
+  onRestart: (viewerId: number) => void;
   onNew: () => void;
 }) {
+  const [menu, setMenu] = useState<{ x: number; y: number; viewerId: number } | null>(
+    null,
+  );
   return (
     <div className="session-tabs" role="tablist" aria-label="Remote sessions">
       {sessions.map((session) => {
@@ -32,6 +39,15 @@ export function SessionTabs({
             className={`session-tab ${active ? "active" : ""}`}
             title={`${session.hostname || "Remote device"} · ${session.peerAddr}`}
             onClick={() => onSelect(session.viewerId)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setMenu({
+                x: event.clientX,
+                y: event.clientY,
+                viewerId: session.viewerId,
+              });
+            }}
             onKeyDown={(event) => {
               if (event.target !== event.currentTarget) return;
               if (event.key === "Enter" || event.key === " ") {
@@ -68,6 +84,20 @@ export function SessionTabs({
       >
         <Plus size={16} />
       </button>
+      {menu && (
+        <ContextMenu
+          position={{ x: menu.x, y: menu.y }}
+          onClose={() => setMenu(null)}
+          items={[
+            {
+              label: "Restart machine",
+              icon: <RotateCcw size={14} />,
+              danger: true,
+              onSelect: () => onRestart(menu.viewerId),
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }

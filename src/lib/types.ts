@@ -241,6 +241,14 @@ export interface SavedDevice {
   updatedAt: number;
 }
 
+/** A right-click machine restart request from a session tab or device chip. */
+export interface MachineRestartRequest {
+  target: string;
+  hostname: string;
+  hostId: string;
+  password?: string;
+}
+
 /** Windows sign-in credentials saved for one remote host (DPAPI-encrypted). */
 export interface DeviceLogin {
   username: string;

@@ -838,6 +838,39 @@ pub async fn session(
             tokio::time::sleep(Duration::from_millis(80)).await;
             return Ok(());
         }
+        Ok(Some(ViewerInput::Message(ClientMsg::RemoteRestart))) => {
+            // Same sessionless path as RemoteUpdate, gated on full-control
+            // input so a view-only session cannot reboot the host.
+            let (ok, message) = if !allow_input.load(Ordering::Relaxed) {
+                (
+                    false,
+                    "Remote restart requires full-control input on the host".to_string(),
+                )
+            } else {
+                match events.request_restart() {
+                    Ok(()) => (
+                        true,
+                        "Machine restart requested — the host will restart shortly".to_string(),
+                    ),
+                    Err(err) => (false, err),
+                }
+            };
+            events.log(if ok {
+                "viewer requested a machine restart without a session".to_string()
+            } else {
+                format!("viewer machine restart rejected: {message}")
+            });
+            let reply = serde_json::to_vec(&ServerMsg::RestartResult { ok, message })
+                .map_err(|err| format!("Could not encode the restart result: {err}"))?;
+            let _ = timeout(
+                Duration::from_secs(5),
+                crypto::write_record(&mut writer, &channel, KIND_JSON, &reply),
+            )
+            .await;
+            reader_task.abort();
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            return Ok(());
+        }
         Ok(Some(ViewerInput::Message(ClientMsg::Start {
             fps,
             quality,
@@ -1850,6 +1883,33 @@ pub async fn session(
                         };
                         events.log(log);
                         let _ = ctrl_tx.send(ServerMsg::UpdateResult { ok, message });
+                    }
+                    Some(ViewerInput::Message(ClientMsg::RemoteRestart)) => {
+                        let (ok, message, log) = if !allow_input.load(Ordering::Relaxed) {
+                            (
+                                false,
+                                "Remote restart requires full-control input on the host"
+                                    .to_string(),
+                                "viewer requested machine restart but host input is disabled"
+                                    .to_string(),
+                            )
+                        } else {
+                            match events.request_restart() {
+                                Ok(()) => (
+                                    true,
+                                    "Machine restart requested — the host will restart shortly"
+                                        .to_string(),
+                                    "viewer requested a machine restart".to_string(),
+                                ),
+                                Err(err) => (
+                                    false,
+                                    err.clone(),
+                                    format!("viewer requested a machine restart: {err}"),
+                                ),
+                            }
+                        };
+                        events.log(log);
+                        let _ = ctrl_tx.send(ServerMsg::RestartResult { ok, message });
                     }
                     Some(ViewerInput::Message(ClientMsg::Ping { stamp })) => {
                         seen_client_ping = true;

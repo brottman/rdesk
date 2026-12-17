@@ -751,6 +751,19 @@ impl HostEvents for ServiceAgentEvents {
         Err("This Linux host cannot self-update; update rDesk with its package manager"
             .to_string())
     }
+
+    fn request_restart(&self) -> Result<(), String> {
+        match rdesk_core::power::request_restart() {
+            Ok(()) => {
+                log("viewer requested a machine restart; reboot scheduled");
+                Ok(())
+            }
+            Err(err) => {
+                log(format!("machine restart failed: {err}"));
+                Err(err)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

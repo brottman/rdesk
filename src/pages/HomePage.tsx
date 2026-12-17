@@ -15,11 +15,13 @@ import {
   Pencil,
   Play,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Square,
 } from "lucide-react";
-import { CopyButton } from "../components/CopyButton";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ContextMenu } from "../components/ContextMenu";
+import { CopyButton } from "../components/CopyButton";
 import { RelaySetupDialog } from "../components/RelaySetupDialog";
 import { Switch } from "../components/Switch";
 import { api, errorText } from "../lib/api";
@@ -35,6 +37,7 @@ import {
   type AppConfig,
   type HostStatus,
   type LocalInfo,
+  type MachineRestartRequest,
   type Monitor as MonitorInfo,
   type Peer,
   type RelayDevice,
@@ -125,6 +128,7 @@ interface HomePageProps {
     hostId?: string;
     version?: string;
   }) => void;
+  onRestartMachine: (request: MachineRestartRequest) => void;
   savedDevices: SavedDevice[];
   onChangePassword: (password: string) => Promise<boolean>;
   onRegeneratePassword: () => Promise<boolean>;
@@ -149,6 +153,7 @@ export function HomePage({
   onToggleAllowMultipleViewers,
   onMonitorChange,
   onOpenConnection,
+  onRestartMachine,
   savedDevices,
   onChangePassword,
   onRegeneratePassword,
@@ -175,6 +180,13 @@ export function HomePage({
   const [relayDevicesLoading, setRelayDevicesLoading] = useState(false);
   const [relayDevicesError, setRelayDevicesError] = useState<string | null>(null);
   const [updatingRelayHost, setUpdatingRelayHost] = useState<string | null>(null);
+  const [restartMenu, setRestartMenu] = useState<{
+    x: number;
+    y: number;
+    target: string;
+    hostId: string;
+    hostname: string;
+  } | null>(null);
   const [testingRelay, setTestingRelay] = useState(false);
   const [relayCheck, setRelayCheck] = useState<{ ok: boolean; text: string } | null>(
     null,
@@ -524,6 +536,31 @@ export function HomePage({
     }
   }
 
+  function restartTargetFor(entry: HostEntry): { target: string; hostId: string } | null {
+    if (entry.relay) {
+      return { target: entry.relay.id, hostId: entry.relay.id };
+    }
+    if (entry.peer) {
+      return {
+        target: `${entry.peer.ip}:${entry.peer.port}`,
+        hostId: entry.peer.id,
+      };
+    }
+    if (entry.recent) {
+      return {
+        target: entry.recent.target,
+        hostId: hostIdFor(entry.recent.hostId, entry.recent.target),
+      };
+    }
+    if (entry.book) {
+      return {
+        target: entry.book.target,
+        hostId: entry.book.hostId || hostIdFor(undefined, entry.book.target),
+      };
+    }
+    return null;
+  }
+
   function renderHostEntries(entries: HostEntry[]) {
     return (
       <div className="device-grid">
@@ -539,6 +576,19 @@ export function HomePage({
             <div
               key={entry.key}
               className={`device-card-wrap ${showUpdate ? "has-update" : ""}`}
+              onContextMenu={(event) => {
+                const restart = restartTargetFor(entry);
+                if (!restart) return;
+                event.preventDefault();
+                event.stopPropagation();
+                setRestartMenu({
+                  x: event.clientX,
+                  y: event.clientY,
+                  target: restart.target,
+                  hostId: restart.hostId,
+                  hostname: entry.name,
+                });
+              }}
             >
               <button
                 className="device-card"
@@ -1192,6 +1242,26 @@ export function HomePage({
           <ArrowRight size={14} />
         </button>
       </footer>
+
+      {restartMenu && (
+        <ContextMenu
+          position={{ x: restartMenu.x, y: restartMenu.y }}
+          onClose={() => setRestartMenu(null)}
+          items={[
+            {
+              label: "Restart machine",
+              icon: <RotateCcw size={14} />,
+              danger: true,
+              onSelect: () =>
+                onRestartMachine({
+                  target: restartMenu.target,
+                  hostname: restartMenu.hostname,
+                  hostId: restartMenu.hostId,
+                }),
+            },
+          ]}
+        />
+      )}
 
       <ConfirmDialog
         open={showRegen}

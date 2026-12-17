@@ -65,4 +65,11 @@ pub trait HostEvents: Send + Sync + 'static {
     fn request_update(&self) -> Result<(), String> {
         Err("Remote update is not supported on this host".to_string())
     }
+
+    /// Restarts the machine immediately after an authenticated viewer request.
+    /// Implementations without restart support return an error that is shown
+    /// to the viewer.
+    fn request_restart(&self) -> Result<(), String> {
+        Err("Remote restart is not supported on this host".to_string())
+    }
 }

@@ -66,6 +66,7 @@ pub mod input;
 pub mod input_linux;
 pub mod io;
 pub mod ipc;
+pub mod power;
 pub mod protocol;
 pub mod relay;
 pub mod updates;

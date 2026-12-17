@@ -193,10 +193,9 @@ pub async fn connect(
     }
 }
 
-/// Ask a host to update immediately without opening a screen session. The
-/// normal connection handshake authenticates the request, then `RemoteUpdate`
-/// is sent instead of `Start`; the host answers with `UpdateResult` and closes.
-pub async fn remote_update(
+/// Authenticate with a host, send one sessionless command, and read its
+/// reply. Used for viewer-requested remote updates and machine restarts.
+async fn remote_command(
     target: &str,
     password: &str,
     discovery_port: u16,
@@ -204,7 +203,9 @@ pub async fn remote_update(
     app: &AppHandle,
     local_hostname: &str,
     relay: Option<&RelayConfig>,
-) -> Result<String, String> {
+    command: ClientMsg,
+    action: &str,
+) -> Result<ServerMsg, String> {
     let mode = if password.is_empty() {
         AuthMode::Approval
     } else {
@@ -228,14 +229,40 @@ pub async fn remote_update(
         channel,
         ..
     } = prepared;
-    send_client_message(&mut write, &channel, &ClientMsg::RemoteUpdate).await?;
-    let reply = timeout(
+    send_client_message(&mut write, &channel, &command).await?;
+    timeout(
         Duration::from_secs(20),
         read_server_message(&mut read, &channel),
     )
     .await
-    .map_err(|_| "The host did not answer the update request in time".to_string())?
-    .map_err(|err| format!("Could not read the update answer: {err}"))?;
+    .map_err(|_| format!("The host did not answer the {action} request in time"))?
+    .map_err(|err| format!("Could not read the {action} answer: {err}"))
+}
+
+/// Ask a host to update immediately without opening a screen session. The
+/// normal connection handshake authenticates the request, then `RemoteUpdate`
+/// is sent instead of `Start`; the host answers with `UpdateResult` and closes.
+pub async fn remote_update(
+    target: &str,
+    password: &str,
+    discovery_port: u16,
+    local_id: &str,
+    app: &AppHandle,
+    local_hostname: &str,
+    relay: Option<&RelayConfig>,
+) -> Result<String, String> {
+    let reply = remote_command(
+        target,
+        password,
+        discovery_port,
+        local_id,
+        app,
+        local_hostname,
+        relay,
+        ClientMsg::RemoteUpdate,
+        "update",
+    )
+    .await?;
     match reply {
         ServerMsg::UpdateResult { ok, message } => {
             if ok {
@@ -247,6 +274,53 @@ pub async fn remote_update(
             } else {
                 Err(if message.is_empty() {
                     "The host refused the update request".to_string()
+                } else {
+                    message
+                })
+            }
+        }
+        other => Err(format!(
+            "The host sent an unexpected reply: {}",
+            server_message_label(&other)
+        )),
+    }
+}
+
+/// Ask a host to restart the machine immediately without opening a screen
+/// session. Authentication is the same as a normal viewer connection; the
+/// host answers with `RestartResult` and closes the connection.
+pub async fn remote_restart(
+    target: &str,
+    password: &str,
+    discovery_port: u16,
+    local_id: &str,
+    app: &AppHandle,
+    local_hostname: &str,
+    relay: Option<&RelayConfig>,
+) -> Result<String, String> {
+    let reply = remote_command(
+        target,
+        password,
+        discovery_port,
+        local_id,
+        app,
+        local_hostname,
+        relay,
+        ClientMsg::RemoteRestart,
+        "restart",
+    )
+    .await?;
+    match reply {
+        ServerMsg::RestartResult { ok, message } => {
+            if ok {
+                Ok(if message.is_empty() {
+                    "Machine restart requested".to_string()
+                } else {
+                    message
+                })
+            } else {
+                Err(if message.is_empty() {
+                    "The host refused the restart request".to_string()
                 } else {
                     message
                 })
@@ -990,6 +1064,13 @@ pub async fn run(
                                     "message": message,
                                 }).to_string()));
                             }
+                            Ok(ServerMsg::RestartResult { ok, message }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "restart_result",
+                                    "ok": ok,
+                                    "message": message,
+                                }).to_string()));
+                            }
                             Ok(ServerMsg::Clipboard { text }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "clipboard",
@@ -1127,6 +1208,7 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::AccessDecision { .. } => "access decision",
         ServerMsg::Info { .. } => "info",
         ServerMsg::UpdateResult { .. } => "update result",
+        ServerMsg::RestartResult { .. } => "restart result",
         ServerMsg::Clipboard { .. } => "clipboard",
         ServerMsg::FileList { .. } => "file list",
         ServerMsg::FileStart { .. } => "file start",

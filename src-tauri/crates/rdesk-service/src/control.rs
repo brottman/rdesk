@@ -161,6 +161,12 @@ async fn handle_connection(
                         hub.request_update_install();
                         log::write("viewer requested an immediate host update");
                     }
+                    Ok(AgentControl::RequestRestart) => {
+                        match rdesk_core::power::request_restart() {
+                            Ok(()) => log::write("viewer requested a machine restart; restart scheduled"),
+                            Err(err) => log::write(format!("machine restart failed: {err}")),
+                        }
+                    }
                     Ok(AgentControl::SendSas) => {
                         // The service process is a real Windows service, so
                         // it can generate SAS under the services-only

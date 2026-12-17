@@ -78,6 +78,10 @@ display-manager greeter before login.
   service without opening a screen session and asks it to install the newest release
   immediately; Windows hosts use the service updater or the direct installer flow and
   restart, while unsupported hosts report why they cannot self-update.
+- **Remote machine restart** — right-click an open session tab or a device chip on Home and
+  choose **Restart machine**. After confirming, the viewer authenticates directly with the
+  host and asks it to reboot without opening a screen session; view-only hosts refuse the
+  request. Windows uses `shutdown.exe` and Linux uses systemd.
 - **Hardware H.264** — on machines with an NVENC/AMF/Quick Sync Media Foundation encoder,
   the host streams H.264 at the preset width (1600 px for Speed/Balanced, 1920 for Quality)
   and the viewer decodes it in WebView2. This includes the Windows **All displays** GDI

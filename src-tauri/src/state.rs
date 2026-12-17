@@ -295,6 +295,20 @@ impl HostEvents for TauriHostEvents {
             )
         }
     }
+
+    fn request_restart(&self) -> Result<(), String> {
+        log_event(&self.app, "viewer requested a machine restart");
+        match rdesk_core::power::request_restart() {
+            Ok(()) => {
+                log_event(&self.app, "machine restart scheduled");
+                Ok(())
+            }
+            Err(err) => {
+                log_event(&self.app, format!("machine restart failed: {err}"));
+                Err(err)
+            }
+        }
+    }
 }
 
 fn apply_host_status(status: &mut HostStatus, update: HostStatusUpdate) {

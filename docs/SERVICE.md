@@ -186,7 +186,8 @@ streams full frames encoded as JPEG or FFmpeg hardware H.264.
 - RDP sessions / RDS multi-session remoting. The active console session is the
   target. Fast user switching is handled by following the console session, not by
   exposing every session.
-- Remote reboot, safe mode, BitLocker pre-boot.
+- Safe mode and BitLocker pre-boot (remote restart is supported through the
+  authenticated viewer request path).
 - Hosted relay or protocol changes. The existing rDesk protocol and relay are
   reused unchanged.
 

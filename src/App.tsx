@@ -34,6 +34,7 @@ import {
   type ContactInfo,
   type HostStatus,
   type LocalInfo,
+  type MachineRestartRequest,
   type Monitor,
   type PresetId,
   type SavedDevice,
@@ -84,6 +85,9 @@ export default function App() {
   const [status, setStatus] = useState<HostStatus | null>(null);
   const [sessions, setSessions] = useState<SessionTab[]>([]);
   const [pendingSessions, setPendingSessions] = useState<PendingSession[]>([]);
+  const [restartRequest, setRestartRequest] = useState<MachineRestartRequest | null>(
+    null,
+  );
   const pendingSessionsRef = useRef<PendingSession[]>([]);
   const pendingSeq = useRef(0);
   const savedDevicesRef = useRef<SavedDevice[]>([]);
@@ -1006,6 +1010,58 @@ export default function App() {
     [openConnection],
   );
 
+  const openRestartDialog = useCallback((request: MachineRestartRequest) => {
+    setRestartRequest(request);
+  }, []);
+
+  const restartFromTab = useCallback((viewerId: number) => {
+    const session = sessionsRef.current.find(
+      (item) => item.info.viewerId === viewerId,
+    );
+    if (session) {
+      const target =
+        session.reconnect?.target || session.info.hostId || session.info.peerAddr;
+      setRestartRequest({
+        target,
+        hostname: session.info.hostname || target,
+        hostId: session.info.hostId,
+        password: session.reconnect?.password || undefined,
+      });
+      return;
+    }
+    const pending = pendingSessionsRef.current.find((item) => item.id === viewerId);
+    if (pending) {
+      setRestartRequest({
+        target: pending.target,
+        hostname: pending.hostname || pending.target,
+        hostId: pending.hostId,
+        password: pending.password || undefined,
+      });
+    }
+  }, []);
+
+  const performMachineRestart = useCallback(
+    async (request: MachineRestartRequest) => {
+      let password = request.password || "";
+      if (!password && request.hostId) {
+        try {
+          password = (await api.getSavedPassword(request.hostId)) || "";
+        } catch {
+          // Without a saved password the host falls back to its approval flow.
+        }
+      }
+      const label = request.hostname || request.target;
+      notify(`Requesting restart of ${label}…`, "info");
+      try {
+        const message = await api.requestRemoteRestart(request.target, password);
+        notify(message || `Restart started on ${label}`, "success");
+      } catch (error) {
+        notify(`Could not restart ${label}: ${errorText(error)}`, "error");
+      }
+    },
+    [notify],
+  );
+
 
   const closeSession = useCallback(
     (viewerId: number) => {
@@ -1236,6 +1292,7 @@ export default function App() {
               if (id < 0) cancelPending(id);
               else closeSession(id);
             }}
+            onRestart={restartFromTab}
             onNew={() => {
               setActiveViewerId(null);
               setPage("home");
@@ -1261,6 +1318,7 @@ export default function App() {
                 onToggleAllowMultipleViewers={toggleAllowMultipleViewers}
                 onMonitorChange={changeMonitor}
                 onOpenConnection={openConnection}
+                onRestartMachine={openRestartDialog}
                 savedDevices={savedDevices}
                 onChangePassword={changePassword}
                 onRegeneratePassword={regeneratePassword}
@@ -1355,6 +1413,26 @@ export default function App() {
         }
       />
       {incomingRequestPrompt}
+      <ConfirmDialog
+        open={!!restartRequest}
+        title={`Restart ${restartRequest?.hostname || "machine"}?`}
+        description={
+          <>
+            This will immediately restart{" "}
+            <strong>{restartRequest?.hostname || restartRequest?.target}</strong>.
+            Any open apps on that machine will close, and its remote session will
+            disconnect.
+          </>
+        }
+        confirmLabel="Restart machine"
+        danger
+        onCancel={() => setRestartRequest(null)}
+        onConfirm={() => {
+          const request = restartRequest;
+          setRestartRequest(null);
+          if (request) void performMachineRestart(request);
+        }}
+      />
       <MasterPasswordDialog
         open={masterPwOpen}
         mode={masterPwMode}

@@ -70,6 +70,8 @@ export const api = {
     }),
   requestRemoteUpdate: (target: string, password: string) =>
     invoke<string>("request_remote_update", { target, password }),
+  requestRemoteRestart: (target: string, password: string) =>
+    invoke<string>("request_remote_restart", { target, password }),
   sendPasswordProof: (password: string) =>
     invoke<void>("send_password_proof", { password }),
   disconnectPeer: (viewerId: number) =>

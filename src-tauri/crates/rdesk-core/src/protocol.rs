@@ -224,6 +224,9 @@ pub enum ClientMsg {
     /// release immediately. Hosts without a self-update path ignore it or
     /// answer with an error.
     RemoteUpdate,
+    /// The authenticated viewer asks this host to restart the machine now.
+    /// Hosts without a restart path answer with an error.
+    RemoteRestart,
     Bye,
     /// Commands added by newer viewers are ignored by older hosts instead of
     /// ending the session. Serde requires this to be the last variant.
@@ -332,6 +335,12 @@ pub enum ServerMsg {
     },
     /// The host accepted or rejected a viewer-requested immediate update.
     UpdateResult {
+        ok: bool,
+        #[serde(default)]
+        message: String,
+    },
+    /// The host accepted or rejected a viewer-requested machine restart.
+    RestartResult {
         ok: bool,
         #[serde(default)]
         message: String,
@@ -660,6 +669,20 @@ mod tests {
         assert_eq!(value["type"], "update_result");
         assert_eq!(value["ok"], true);
         assert_eq!(value["message"], "Updating");
+    }
+
+    #[test]
+    fn remote_restart_command_and_result_round_trip() {
+        let msg: ClientMsg = serde_json::from_str(r#"{"t":"remote_restart"}"#).unwrap();
+        assert!(matches!(msg, ClientMsg::RemoteRestart));
+        let result = ServerMsg::RestartResult {
+            ok: true,
+            message: "Restarting".to_string(),
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["type"], "restart_result");
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["message"], "Restarting");
     }
 
     #[test]

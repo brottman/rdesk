@@ -149,6 +149,7 @@ enum ControlCommand {
         view_only: bool,
     },
     RequestUpdate,
+    RequestRestart,
     SendSas,
 }
 
@@ -212,6 +213,14 @@ fn spawn_control(
                         }
                         ControlCommand::RequestUpdate => {
                             if write_agent_control(&mut write, &AgentControl::RequestUpdate)
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        ControlCommand::RequestRestart => {
+                            if write_agent_control(&mut write, &AgentControl::RequestRestart)
                                 .await
                                 .is_err()
                             {
@@ -356,6 +365,15 @@ impl HostEvents for AgentEvents {
         };
         control
             .send(ControlCommand::RequestUpdate)
+            .map_err(|_| "the service control pipe is gone".to_string())
+    }
+
+    fn request_restart(&self) -> Result<(), String> {
+        let Some(control) = &self.control else {
+            return Err("the service control pipe is unavailable".to_string());
+        };
+        control
+            .send(ControlCommand::RequestRestart)
             .map_err(|_| "the service control pipe is gone".to_string())
     }
 }

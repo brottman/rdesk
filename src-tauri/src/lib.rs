@@ -133,6 +133,7 @@ pub fn run() {
             commands::lookup_mac,
             commands::connect_peer,
             commands::request_remote_update,
+            commands::request_remote_restart,
             commands::send_password_proof,
             commands::disconnect_peer,
             commands::respond_connection_request,
