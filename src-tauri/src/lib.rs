@@ -8,6 +8,7 @@ mod secrets;
 mod service_client;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod platform;
+mod startup;
 mod state;
 #[cfg(target_os = "linux")]
 pub mod linux_service;
@@ -35,6 +36,10 @@ pub fn run() {
 
     #[cfg(windows)]
     engine::capture::enable_dpi_awareness();
+
+    // Replace any older interactive copy before Tauri's single-instance
+    // plugin can hand focus back to it.
+    startup::stop_previous_instances();
 
     // Restore the last window size, position, and maximized/fullscreen state,
     // and save it again when the window closes. The window starts hidden (see
