@@ -111,6 +111,8 @@ pub struct ConnectInfo {
     pub preset: String,
     /// Opaque host credential for resuming this session without re-approval.
     pub resume_token: String,
+    /// Sessionless tool connection kind: "cli" or "files", null for desktop.
+    pub tool: Option<String>,
 }
 
 #[tauri::command]
@@ -662,6 +664,40 @@ pub async fn connect_peer(
         password,
         preset,
         resume_token,
+        None,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn connect_tool_peer(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target: String,
+    address: String,
+    mode: String,
+    password: String,
+    preset: String,
+    resume_token: Option<String>,
+    tool: String,
+) -> Result<ConnectInfo, String> {
+    if !matches!(tool.as_str(), "cli" | "files") {
+        return Err("Unknown sessionless tool connection.".to_string());
+    }
+    if state.viewer_connecting.swap(true, Ordering::SeqCst) {
+        return Err("Another connection is still being set up.".to_string());
+    }
+    let _reset = ConnectingGuard(&state.viewer_connecting);
+    connect_peer_inner(
+        app,
+        &state,
+        target,
+        address,
+        mode,
+        password,
+        preset,
+        resume_token,
+        Some(tool),
     )
     .await
 }
@@ -685,6 +721,7 @@ async fn connect_peer_inner(
     password: String,
     preset: String,
     resume_token: Option<String>,
+    tool: Option<String>,
 ) -> Result<ConnectInfo, String> {
     let auth_mode = mode.parse::<client::AuthMode>()?;
     let service = app.state::<Arc<ServiceClient>>();
@@ -700,7 +737,8 @@ async fn connect_peer_inner(
     crate::state::log_event(
         &app,
         format!(
-            "viewer connecting: target={target} address={address} mode={mode} relay={:?}",
+            "viewer connecting: target={target} address={address} mode={mode} tool={:?} relay={:?}",
+            tool,
             relay_cfg.as_ref().map(|relay| relay.url.as_str())
         ),
     );
@@ -723,11 +761,17 @@ async fn connect_peer_inner(
             return Err(err);
         }
     };
+    if tool.is_some() && !prepared.hello.tools {
+        return Err(
+            "This host does not support sessionless CLI/file connections. Update rDesk on the remote machine."
+                .to_string(),
+        );
+    }
     crate::state::log_event(
         &app,
         format!(
-            "viewer connected: peer={} host={}",
-            prepared.addr, prepared.hello.hostname
+            "viewer connected: peer={} host={} tool={:?}",
+            prepared.addr, prepared.hello.hostname, tool
         ),
     );
 
@@ -777,12 +821,14 @@ async fn connect_peer_inner(
         input_enabled: hello.input_enabled,
         preset: config.viewer_preset,
         resume_token: hello.resume_token,
+        tool: tool.clone(),
     };
 
     let app_handle = app.clone();
     let local_hostname = util::hostname();
     let connected_hostname = result.hostname.clone();
     tauri::async_runtime::spawn(async move {
+        let tools_only = tool.is_some();
         let outcome = client::run(
             prepared,
             listener,
@@ -790,6 +836,7 @@ async fn connect_peer_inner(
             settings,
             local_hostname,
             cancel.clone(),
+            tools_only,
         )
         .await;
         {

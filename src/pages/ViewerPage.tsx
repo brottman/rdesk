@@ -389,6 +389,7 @@ export function ViewerPage({
   viewOnly = false,
   onViewOnlyChange,
   autoOpenTerminal = false,
+  autoOpenFiles = false,
   mobile = false,
   viewerVersion = "",
 }: {
@@ -401,11 +402,14 @@ export function ViewerPage({
   onViewOnlyChange?: (viewOnly: boolean) => void;
   /** Open the remote CLI as soon as this connection is live. */
   autoOpenTerminal?: boolean;
+  /** Open remote files as soon as this connection is live. */
+  autoOpenFiles?: boolean;
   /** Touch controls for the Android viewer. */
   mobile?: boolean;
   /** Local app version, used to flag an out-of-date host. */
   viewerVersion?: string;
 }) {
+  const toolMode = session.tool === "cli" || session.tool === "files";
   const [phase, setPhase] = useState<"connecting" | "live">("connecting");
   const [hostname, setHostname] = useState(session.hostname);
   const [stats, setStats] = useState<ViewerStats>({
@@ -712,9 +716,14 @@ export function ViewerPage({
 
   const openFiles = useCallback(() => {
     setFilesOpen(true);
+    setTerminalOpen(false);
+    if (terminalStatus === "starting" || terminalStatus === "running") {
+      sendJson({ t: "shell_stop" });
+    }
+    setTerminalStatus("idle");
     setFilesError(null);
     sendJson({ t: "file_list", path: filesPathRef.current });
-  }, [sendJson]);
+  }, [sendJson, terminalStatus]);
 
   const appendTerminalOutput = useCallback((chunk: string) => {
     if (!chunk) return;
@@ -763,11 +772,22 @@ export function ViewerPage({
   }, [sendJson, shellSupported, terminalOpen, terminalStatus]);
 
   useEffect(() => {
-    if (!autoOpenTerminal || autoOpenedTerminalRef.current) return;
-    if (shellSupported === null) return;
+    if (autoOpenedTerminalRef.current || shellSupported === null) return;
+    const target =
+      session.tool ??
+      (autoOpenFiles ? "files" : autoOpenTerminal ? "cli" : null);
+    if (!target) return;
     autoOpenedTerminalRef.current = true;
-    openTerminal();
-  }, [autoOpenTerminal, openTerminal, shellSupported]);
+    if (target === "files") openFiles();
+    else openTerminal();
+  }, [
+    autoOpenFiles,
+    autoOpenTerminal,
+    openFiles,
+    openTerminal,
+    session.tool,
+    shellSupported,
+  ]);
 
   useEffect(() => {
     const open = (event: Event) => {
@@ -2994,7 +3014,9 @@ export function ViewerPage({
 
   return (
     <div
-      className={`viewer ${fullscreen ? "is-fullscreen" : ""}`}
+      className={`viewer ${fullscreen ? "is-fullscreen" : ""} ${
+        toolMode ? "tool-only" : ""
+      }`}
       ref={rootRef}
       onDragEnter={(event) => {
         if (!Array.from(event.dataTransfer.types).includes("Files")) return;
@@ -3649,7 +3671,7 @@ export function ViewerPage({
           </div>
         )}
 
-        {!frameReady && (
+        {!toolMode && !frameReady && (
           <div className="stage-loading">
             <Loader2 size={28} className="spin" />
             <strong>Waiting for the first frame…</strong>
@@ -3669,7 +3691,7 @@ export function ViewerPage({
             </div>
           )}
 
-        {mobile && zoomPercent !== 100 && (
+        {!toolMode && mobile && zoomPercent !== 100 && (
           <button
             type="button"
             className="viewer-zoom-reset"
@@ -3681,7 +3703,7 @@ export function ViewerPage({
         )}
       </div>
 
-      {mobile && inputAllowed && (
+      {!toolMode && mobile && inputAllowed && (
         <div className="viewer-mobile-toolbar">
           {STICKY_MODIFIERS.map((modifier) => (
             <button
@@ -3705,7 +3727,7 @@ export function ViewerPage({
         </div>
       )}
 
-      {mobile && inputAllowed && mobileKeyboardOpen && (
+      {!toolMode && mobile && inputAllowed && mobileKeyboardOpen && (
         <div className="viewer-mobile-keyboard">
           <div className="mobile-key-row">
             <button
@@ -3810,221 +3832,223 @@ export function ViewerPage({
         </div>
       )}
 
-      <footer className="viewer-statusbar">
-        <div>
-          <span>{formatResolution(stats.width, stats.height)}</span>
-          <span className="dot-sep">·</span>
-          <span>
-            {videoCodec
-              ? "H.264 stream"
-              : quality === "auto"
-                ? `Adaptive · ${qualityMeta.label} stream`
-                : `${qualityMeta.label} stream`}
-          </span>
-          <span className="dot-sep">·</span>
-          <span
-            title={`Host capture ${Math.round(stats.captureMs)} ms · encode ${Math.round(stats.encodeMs)} ms`}
-          >
-            {Math.round(stats.fps)} fps
-          </span>
-          <span className="dot-sep">·</span>
-          <span>{formatRate(stats.kbps)}</span>
-        </div>
-        <div className="viewer-status-right">
-          <div className="viewer-status-meta">
-            {viewOnly && (
-              <>
-                <span className="viewer-viewonly-pill">
-                  <EyeOff size={10} /> View only
-                </span>
-                <span className="dot-sep">·</span>
-              </>
-            )}
-            {latency !== null && (
-              <>
-                <span>{latency} ms</span>
-                <span className="dot-sep">·</span>
-              </>
-            )}
-            {session.hostVersion && (
-              <>
-                <span
-                  className={
-                    versionHealth(session.hostVersion, viewerVersion) === "current"
-                      ? undefined
-                      : `version-${versionHealth(session.hostVersion, viewerVersion)}`
-                  }
-                  title={
-                    versionHealth(session.hostVersion, viewerVersion) === "danger"
-                      ? "Host is on a significantly older release"
-                      : versionHealth(session.hostVersion, viewerVersion) === "warning"
-                        ? "Host is on an older release"
-                        : "Host rDesk version"
-                  }
-                >
-                  {formatAppVersion(session.hostVersion)}
-                </span>
-                <span className="dot-sep">·</span>
-              </>
-            )}
-            <span>Session {session.sessionId.slice(0, 8)}</span>
+      {!toolMode && (
+        <footer className="viewer-statusbar">
+          <div>
+            <span>{formatResolution(stats.width, stats.height)}</span>
             <span className="dot-sep">·</span>
-            <span>{session.peerAddr.includes("via relay") ? "Relay" : "Direct"}</span>
-          </div>
-          <button
-            type="button"
-            className={`viewer-menu-button ${fullscreen ? "active" : ""}`}
-            onClick={toggleFullscreen}
-            title={fullscreen ? "Exit fullscreen (Esc)" : "Go fullscreen (F11)"}
-            aria-pressed={fullscreen}
-          >
-            {fullscreen ? <Shrink size={13} /> : <Fullscreen size={13} />}
-            <span>{fullscreen ? "Exit fullscreen" : "Fullscreen"}</span>
-          </button>
-          <div className="viewer-menu-wrap" ref={menuRef}>
-            <button
-              type="button"
-              className={`viewer-menu-button ${menuOpen ? "active" : ""}`}
-              onClick={() => setMenuOpen((open) => !open)}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              title="Viewer controls"
+            <span>
+              {videoCodec
+                ? "H.264 stream"
+                : quality === "auto"
+                  ? `Adaptive · ${qualityMeta.label} stream`
+                  : `${qualityMeta.label} stream`}
+            </span>
+            <span className="dot-sep">·</span>
+            <span
+              title={`Host capture ${Math.round(stats.captureMs)} ms · encode ${Math.round(stats.encodeMs)} ms`}
             >
-              <Settings2 size={13} />
-              <span>Controls</span>
-              <ChevronUp size={12} />
-            </button>
-            {menuOpen && (
-              <div className="viewer-menu" role="menu">
-                <div
-                  className="viewer-menu-row"
-                  title="Toggle view-only for every session (Ctrl+Alt+V)"
-                >
-                  <span>View only (all sessions)</span>
-                  <Switch
-                    checked={viewOnly}
-                    label="View only for all sessions — do not send mouse or keyboard input"
-                    onChange={(next) => onViewOnlyChange?.(next)}
-                  />
-                </div>
-                <div className="viewer-menu-sep" />
-                {inputAllowed && (
-                  <button
-                    type="button"
-                    className="viewer-menu-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      handleSignInAction();
-                    }}
-                  >
-                    <KeyRound size={14} />
-                    <span>{signInOpen ? "Close sign-in" : "Sign in"}</span>
-                  </button>
-                )}
-                {sasSupported && inputAllowed && (
-                  <button
-                    type="button"
-                    className="viewer-menu-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      sendSas();
-                    }}
-                  >
-                    <Keyboard size={14} />
-                    <span>Ctrl+Alt+Del</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="viewer-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    if (filesOpen) setFilesOpen(false);
-                    else openFiles();
-                  }}
-                >
-                  <Folder size={14} />
-                  <span>{filesOpen ? "Close files" : "Files"}</span>
-                </button>
-                <div className="viewer-menu-sep" />
-                <label className="viewer-menu-row">
-                  <span>Quality</span>
-                  <select
-                    value={quality}
-                    disabled={!!videoCodec}
-                    onChange={(event) =>
-                      chooseQuality(event.target.value as QualityChoice)
+              {Math.round(stats.fps)} fps
+            </span>
+            <span className="dot-sep">·</span>
+            <span>{formatRate(stats.kbps)}</span>
+          </div>
+          <div className="viewer-status-right">
+            <div className="viewer-status-meta">
+              {viewOnly && (
+                <>
+                  <span className="viewer-viewonly-pill">
+                    <EyeOff size={10} /> View only
+                  </span>
+                  <span className="dot-sep">·</span>
+                </>
+              )}
+              {latency !== null && (
+                <>
+                  <span>{latency} ms</span>
+                  <span className="dot-sep">·</span>
+                </>
+              )}
+              {session.hostVersion && (
+                <>
+                  <span
+                    className={
+                      versionHealth(session.hostVersion, viewerVersion) === "current"
+                        ? undefined
+                        : `version-${versionHealth(session.hostVersion, viewerVersion)}`
                     }
                     title={
-                      videoCodec
-                        ? "Hardware H.264 uses the native display size and the session's starting quality"
-                        : quality === "auto"
-                          ? `Adaptive is using ${qualityMeta.label.toLowerCase()} right now`
-                          : qualityMeta.hint
+                      versionHealth(session.hostVersion, viewerVersion) === "danger"
+                        ? "Host is on a significantly older release"
+                        : versionHealth(session.hostVersion, viewerVersion) === "warning"
+                          ? "Host is on an older release"
+                          : "Host rDesk version"
                     }
                   >
-                    <option value="auto">Adaptive — {PRESETS[autoPreset].label}</option>
-                    {Object.entries(PRESETS).map(([id, item]) => (
-                      <option key={id} value={id}>
-                        {item.label} · {item.fps} fps
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {displays.length > 1 && (
-                  <>
-                    <div className="viewer-menu-sep" />
-                    <label className="viewer-menu-row">
-                      <span>Display</span>
-                      <select
-                        value={selectedDisplay ?? ""}
-                        onChange={(event) =>
-                          selectDisplay(Number(event.target.value))
-                        }
-                        title="Choose which host display to view"
-                      >
-                        {displays.map((display) => (
-                          <option key={display.index} value={display.index}>
-                            {remoteDisplayLabel(display)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </>
-                )}
-                <div className="viewer-menu-sep" />
-                <button
-                  type="button"
-                  className="viewer-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setMaximized((value) => !value);
-                  }}
-                >
-                  {maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                  <span>{maximized ? "Restore app chrome" : "Maximize remote"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="viewer-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    toggleFullscreen();
-                  }}
-                >
-                  {fullscreen ? <Shrink size={14} /> : <Fullscreen size={14} />}
-                  <span>{fullscreen ? "Exit fullscreen" : "Fullscreen"}</span>
-                </button>
-              </div>
-            )}
+                    {formatAppVersion(session.hostVersion)}
+                  </span>
+                  <span className="dot-sep">·</span>
+                </>
+              )}
+              <span>Session {session.sessionId.slice(0, 8)}</span>
+              <span className="dot-sep">·</span>
+              <span>{session.peerAddr.includes("via relay") ? "Relay" : "Direct"}</span>
+            </div>
+            <button
+              type="button"
+              className={`viewer-menu-button ${fullscreen ? "active" : ""}`}
+              onClick={toggleFullscreen}
+              title={fullscreen ? "Exit fullscreen (Esc)" : "Go fullscreen (F11)"}
+              aria-pressed={fullscreen}
+            >
+              {fullscreen ? <Shrink size={13} /> : <Fullscreen size={13} />}
+              <span>{fullscreen ? "Exit fullscreen" : "Fullscreen"}</span>
+            </button>
+            <div className="viewer-menu-wrap" ref={menuRef}>
+              <button
+                type="button"
+                className={`viewer-menu-button ${menuOpen ? "active" : ""}`}
+                onClick={() => setMenuOpen((open) => !open)}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                title="Viewer controls"
+              >
+                <Settings2 size={13} />
+                <span>Controls</span>
+                <ChevronUp size={12} />
+              </button>
+              {menuOpen && (
+                <div className="viewer-menu" role="menu">
+                  <div
+                    className="viewer-menu-row"
+                    title="Toggle view-only for every session (Ctrl+Alt+V)"
+                  >
+                    <span>View only (all sessions)</span>
+                    <Switch
+                      checked={viewOnly}
+                      label="View only for all sessions — do not send mouse or keyboard input"
+                      onChange={(next) => onViewOnlyChange?.(next)}
+                    />
+                  </div>
+                  <div className="viewer-menu-sep" />
+                  {inputAllowed && (
+                    <button
+                      type="button"
+                      className="viewer-menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        handleSignInAction();
+                      }}
+                    >
+                      <KeyRound size={14} />
+                      <span>{signInOpen ? "Close sign-in" : "Sign in"}</span>
+                    </button>
+                  )}
+                  {sasSupported && inputAllowed && (
+                    <button
+                      type="button"
+                      className="viewer-menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        sendSas();
+                      }}
+                    >
+                      <Keyboard size={14} />
+                      <span>Ctrl+Alt+Del</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="viewer-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      if (filesOpen) setFilesOpen(false);
+                      else openFiles();
+                    }}
+                  >
+                    <Folder size={14} />
+                    <span>{filesOpen ? "Close files" : "Files"}</span>
+                  </button>
+                  <div className="viewer-menu-sep" />
+                  <label className="viewer-menu-row">
+                    <span>Quality</span>
+                    <select
+                      value={quality}
+                      disabled={!!videoCodec}
+                      onChange={(event) =>
+                        chooseQuality(event.target.value as QualityChoice)
+                      }
+                      title={
+                        videoCodec
+                          ? "Hardware H.264 uses the native display size and the session's starting quality"
+                          : quality === "auto"
+                            ? `Adaptive is using ${qualityMeta.label.toLowerCase()} right now`
+                            : qualityMeta.hint
+                      }
+                    >
+                      <option value="auto">Adaptive — {PRESETS[autoPreset].label}</option>
+                      {Object.entries(PRESETS).map(([id, item]) => (
+                        <option key={id} value={id}>
+                          {item.label} · {item.fps} fps
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {displays.length > 1 && (
+                    <>
+                      <div className="viewer-menu-sep" />
+                      <label className="viewer-menu-row">
+                        <span>Display</span>
+                        <select
+                          value={selectedDisplay ?? ""}
+                          onChange={(event) =>
+                            selectDisplay(Number(event.target.value))
+                          }
+                          title="Choose which host display to view"
+                        >
+                          {displays.map((display) => (
+                            <option key={display.index} value={display.index}>
+                              {remoteDisplayLabel(display)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  )}
+                  <div className="viewer-menu-sep" />
+                  <button
+                    type="button"
+                    className="viewer-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setMaximized((value) => !value);
+                    }}
+                  >
+                    {maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                    <span>{maximized ? "Restore app chrome" : "Maximize remote"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="viewer-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      toggleFullscreen();
+                    }}
+                  >
+                    {fullscreen ? <Shrink size={14} /> : <Fullscreen size={14} />}
+                    <span>{fullscreen ? "Exit fullscreen" : "Fullscreen"}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      )}
 
       {phase === "connecting" && !ended && !reconnecting && (
         <div className="viewer-overlay">

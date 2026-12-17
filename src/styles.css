@@ -3148,6 +3148,41 @@ body.viewer-maximized .session-tabs {
   display: none;
 }
 
+.viewer.tool-only {
+  background: #0d0f14;
+}
+
+.viewer.tool-only .viewer-stage {
+  align-items: stretch;
+  justify-content: stretch;
+  background: #0d0f14;
+}
+
+.viewer.tool-only .viewer-stage::before {
+  opacity: 0;
+}
+
+.viewer.tool-only .remote-canvas {
+  display: none;
+}
+
+.viewer.tool-only .file-panel {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: auto;
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 18px;
+}
+
+.viewer.tool-only .viewer-overlay {
+  inset: 0;
+}
+
 .viewer-stage {
   position: relative;
   flex: 1;

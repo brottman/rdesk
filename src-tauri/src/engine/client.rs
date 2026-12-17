@@ -74,6 +74,8 @@ pub struct RemoteHello {
     pub file_transfer_v3: bool,
     /// Remote CLI name ("PowerShell" or "bash"), empty when unsupported.
     pub shell: String,
+    /// The host accepts sessionless tool connections (files and CLI).
+    pub tools: bool,
 }
 
 pub struct Prepared {
@@ -507,6 +509,7 @@ async fn connect_once(
             file_transfer_v2,
             file_transfer_v3,
             shell,
+            tools,
         })) => RemoteHello {
             host_id: if host_id.is_empty() {
                 target.to_string()
@@ -528,6 +531,7 @@ async fn connect_once(
             file_transfer_v2,
             file_transfer_v3,
             shell,
+            tools,
         },
         Ok(Ok(other)) => {
             return Err(format!(
@@ -775,6 +779,7 @@ pub async fn run(
     settings: CaptureSettings,
     local_hostname: String,
     cancel: CancellationToken,
+    tools_only: bool,
 ) -> Result<(), String> {
     let Prepared {
         mut read,
@@ -863,22 +868,27 @@ pub async fn run(
             "fileTransferV2": hello.file_transfer_v2,
             "fileTransferV3": hello.file_transfer_v3,
             "shell": hello.shell,
+            "tools": hello.tools,
         })
         .to_string(),
     ));
 
-    let start = ClientMsg::Start {
-        fps: settings.fps,
-        quality: settings.quality,
-        max_width: settings.max_width,
-        name: util::sanitize_label(&local_hostname, 64),
-        cursor: true,
-        partial: true,
-        video: true,
-        file_v2: true,
-        file_v3: hello.file_transfer_v3,
-    };
-    send_client_message(&mut write, &channel, &start).await?;
+    if tools_only {
+        send_client_message(&mut write, &channel, &ClientMsg::OpenTools).await?;
+    } else {
+        let start = ClientMsg::Start {
+            fps: settings.fps,
+            quality: settings.quality,
+            max_width: settings.max_width,
+            name: util::sanitize_label(&local_hostname, 64),
+            cursor: true,
+            partial: true,
+            video: true,
+            file_v2: true,
+            file_v3: hello.file_transfer_v3,
+        };
+        send_client_message(&mut write, &channel, &start).await?;
+    }
 
     let writer_cancel = cancel.clone();
     let writer_task = tokio::spawn(async move {

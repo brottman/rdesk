@@ -68,6 +68,24 @@ export const api = {
       preset,
       resumeToken: resumeToken || null,
     }),
+  connectToolPeer: (
+    target: string,
+    address: string,
+    mode: AuthMode,
+    password: string,
+    preset: PresetId,
+    tool: "cli" | "files",
+    resumeToken?: string,
+  ) =>
+    invoke<ConnectInfo>("connect_tool_peer", {
+      target,
+      address,
+      mode,
+      password,
+      preset,
+      resumeToken: resumeToken || null,
+      tool,
+    }),
   requestRemoteUpdate: (target: string, password: string) =>
     invoke<string>("request_remote_update", { target, password }),
   requestRemoteRestart: (target: string, password: string) =>

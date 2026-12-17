@@ -232,6 +232,8 @@ export interface ConnectInfo {
   inputEnabled: boolean;
   preset: PresetId;
   resumeToken: string;
+  /** Sessionless tool connection ("cli"/"files"), null for desktop sessions. */
+  tool?: "cli" | "files" | null;
 }
 
 export interface SavedDevice {

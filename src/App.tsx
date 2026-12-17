@@ -51,6 +51,8 @@ interface ReconnectTarget {
   preset: PresetId;
   /** Latest host-issued resume token, refreshed after every reconnect. */
   resumeToken: string;
+  /** Sessionless tool mode preserved across reconnects. */
+  tool?: "cli" | "files";
 }
 
 interface SessionTab {
@@ -58,6 +60,7 @@ interface SessionTab {
   reconnect?: ReconnectTarget;
   reconnecting?: boolean;
   openTerminal?: boolean;
+  openFiles?: boolean;
 }
 
 /** Wake-on-LAN polling interval and total wait for a sleeping host. */
@@ -412,14 +415,24 @@ export default function App() {
         await new Promise((resolve) => window.setTimeout(resolve, delay));
         if (token.cancelled) return;
         try {
-          const next = await api.connectPeer(
-            reconnect.target,
-            reconnect.address,
-            reconnect.mode,
-            reconnect.password,
-            reconnect.preset,
-            reconnect.resumeToken || session.info.resumeToken || undefined,
-          );
+          const next = reconnect.tool
+            ? await api.connectToolPeer(
+                reconnect.target,
+                reconnect.address,
+                reconnect.mode,
+                reconnect.password,
+                reconnect.preset,
+                reconnect.tool,
+                reconnect.resumeToken || session.info.resumeToken || undefined,
+              )
+            : await api.connectPeer(
+                reconnect.target,
+                reconnect.address,
+                reconnect.mode,
+                reconnect.password,
+                reconnect.preset,
+                reconnect.resumeToken || session.info.resumeToken || undefined,
+              );
           if (token.cancelled) {
             void api.disconnectPeer(next.viewerId).catch(() => undefined);
             return;
@@ -762,13 +775,22 @@ export default function App() {
       });
       setApprovalWaiting(null);
       try {
-        const info = await api.connectPeer(
-          pending.target,
-          pending.address || pending.target,
-          mode,
-          password,
-          pending.preset,
-        );
+        const info = pending.tool
+          ? await api.connectToolPeer(
+              pending.target,
+              pending.address || pending.target,
+              mode,
+              password,
+              pending.preset,
+              pending.tool,
+            )
+          : await api.connectPeer(
+              pending.target,
+              pending.address || pending.target,
+              mode,
+              password,
+              pending.preset,
+            );
         const latest = pendingSessionsRef.current.find((item) => item.id === id);
         if (!latest) {
           // The tab was closed while the connection was completing.
@@ -795,11 +817,17 @@ export default function App() {
           password: finalPassword,
           preset: pending.preset,
           resumeToken: info.resumeToken,
+          tool: latest.tool,
         };
         setApprovalWaiting(null);
         setSessions((current) => [
           ...current.filter((session) => session.info.viewerId !== info.viewerId),
-          { info, reconnect, openTerminal: latest.openTerminal },
+          {
+            info,
+            reconnect,
+            openTerminal: latest.openTerminal,
+            openFiles: latest.openFiles,
+          },
         ]);
         setActiveViewerId(info.viewerId);
         notify(`Connected to ${info.hostname}`, "success");
@@ -957,6 +985,8 @@ export default function App() {
       version?: string;
       preset?: PresetId;
       openTerminal?: boolean;
+      openFiles?: boolean;
+      tool?: "cli" | "files";
     }) => {
       const id = --pendingSeq.current;
       const pending: PendingSession = {
@@ -975,6 +1005,8 @@ export default function App() {
         mac: readMac(wolKey(request.hostId || "", request.target)),
         saved: false,
         openTerminal: request.openTerminal,
+        openFiles: request.openFiles,
+        tool: request.tool,
       };
       pendingSessionsRef.current = [...pendingSessionsRef.current, pending];
       setPendingSessions(pendingSessionsRef.current);
@@ -1067,8 +1099,35 @@ export default function App() {
       }
       const pending = pendingSessionsRef.current.find((item) => item.id === viewerId);
       if (pending) {
-        patchPending(pending.id, { openTerminal: true });
+        if (pending.tool) patchPending(pending.id, { tool: "cli" });
+        else patchPending(pending.id, { openTerminal: true });
         notify("The remote CLI will open when the connection is ready.", "info");
+      }
+    },
+    [notify, patchPending],
+  );
+
+  const filesFromTab = useCallback(
+    (viewerId: number) => {
+      const session = sessionsRef.current.find(
+        (item) => item.info.viewerId === viewerId,
+      );
+      if (session) {
+        setActiveViewerId(viewerId);
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent("rdesk-open-files", {
+              detail: { viewerId: session.info.viewerId },
+            }),
+          );
+        }, 50);
+        return;
+      }
+      const pending = pendingSessionsRef.current.find((item) => item.id === viewerId);
+      if (pending) {
+        if (pending.tool) patchPending(pending.id, { tool: "files" });
+        else patchPending(pending.id, { openFiles: true });
+        notify("Remote files will open when the connection is ready.", "info");
       }
     },
     [notify, patchPending],
@@ -1360,6 +1419,7 @@ export default function App() {
             }}
             onRestart={restartFromTab}
             onTerminal={terminalFromTab}
+            onFiles={filesFromTab}
             onNew={() => {
               setActiveViewerId(null);
               setPage("home");
@@ -1436,6 +1496,7 @@ export default function App() {
                   reconnecting={session.reconnecting}
                   viewOnly={viewOnly}
                   autoOpenTerminal={!!session.openTerminal}
+                  autoOpenFiles={!!session.openFiles}
                   mobile={isMobilePlatform(local?.platform)}
                   viewerVersion={comparisonVersion}
                   onViewOnlyChange={setViewOnly}

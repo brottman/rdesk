@@ -43,6 +43,10 @@ export interface PendingSession {
   saved: boolean;
   /** Open the remote CLI as soon as this connection becomes live. */
   openTerminal?: boolean;
+  /** Open remote files as soon as this connection becomes live. */
+  openFiles?: boolean;
+  /** Sessionless tool connection to create ("cli" or "files"). */
+  tool?: "cli" | "files";
 }
 
 export function PendingConnectionView({

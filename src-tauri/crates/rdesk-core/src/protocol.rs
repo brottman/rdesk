@@ -42,6 +42,10 @@ fn default_file_ack_count() -> u32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum ClientMsg {
+    /// Opens an authenticated tool-only connection for files and CLI without
+    /// starting screen capture. The host keeps it separate from desktop
+    /// viewers and does not report it as an active desktop session.
+    OpenTools,
     Start {
         fps: u8,
         quality: u8,
@@ -288,6 +292,9 @@ pub enum ServerMsg {
         /// on Linux, or empty when the host cannot open one.
         #[serde(default)]
         shell: String,
+        /// The host accepts [`ClientMsg::OpenTools`] for sessionless files/CLI.
+        #[serde(default)]
+        tools: bool,
     },
     Stats {
         fps: f32,
@@ -671,6 +678,7 @@ mod tests {
             file_transfer_v2: true,
             file_transfer_v3: true,
             shell: "bash".to_string(),
+            tools: true,
         };
         let value = serde_json::to_value(&msg).unwrap();
         assert_eq!(value["secureLogin"], true);
@@ -681,6 +689,13 @@ mod tests {
         assert_eq!(value["fileTransferV2"], true);
         assert_eq!(value["fileTransferV3"], true);
         assert_eq!(value["shell"], "bash");
+        assert_eq!(value["tools"], true);
+    }
+
+    #[test]
+    fn open_tools_command_round_trips() {
+        let msg: ClientMsg = serde_json::from_str(r#"{"t":"open_tools"}"#).unwrap();
+        assert!(matches!(msg, ClientMsg::OpenTools));
     }
 
     #[test]

@@ -4,6 +4,7 @@ import {
   BookUser,
   Eye,
   EyeOff,
+  FolderOpen,
   Globe,
   Hash,
   History,
@@ -128,7 +129,7 @@ interface HomePageProps {
     hostname?: string;
     hostId?: string;
     version?: string;
-    openTerminal?: boolean;
+    tool?: "cli" | "files";
   }) => void;
   onRestartMachine: (request: MachineRestartRequest) => void;
   savedDevices: SavedDevice[];
@@ -478,36 +479,36 @@ export function HomePage({
     }
   }
 
-  function chooseNearby(peer: Peer, openTerminal = false) {
+  function chooseNearby(peer: Peer, tool?: "cli" | "files") {
     onOpenConnection({
       target: `${peer.ip}:${peer.port}`,
       hostname: peer.hostname,
       hostId: peer.id,
-      openTerminal,
+      tool,
     });
   }
 
-  function chooseRecent(item: RecentSession, openTerminal = false) {
+  function chooseRecent(item: RecentSession, tool?: "cli" | "files") {
     onOpenConnection({
       target: item.target,
       hostname: item.label,
       hostId: item.hostId || undefined,
-      openTerminal,
+      tool,
     });
   }
 
   function chooseRelayDevice(
     device: RelayDevice,
     forceRelay = false,
-    openTerminal = false,
+    tool?: "cli" | "files",
   ) {
-    if (device.busy) return;
+    if (device.busy && !tool) return;
     onOpenConnection({
       target: forceRelay ? `relay:${device.id}` : device.id,
       hostname: device.name || "Unnamed device",
       hostId: device.id,
       version: device.version || undefined,
-      openTerminal,
+      tool,
     });
   }
 
@@ -595,21 +596,21 @@ export function HomePage({
   function openHostEntry(
     entry: HostEntry,
     forceRelay = false,
-    openTerminal = false,
+    tool?: "cli" | "files",
   ) {
     if (entry.relay) {
-      chooseRelayDevice(entry.relay, forceRelay, openTerminal);
+      chooseRelayDevice(entry.relay, forceRelay, tool);
     } else if (entry.peer) {
-      chooseNearby(entry.peer, openTerminal);
+      chooseNearby(entry.peer, tool);
     } else if (entry.recent) {
-      chooseRecent(entry.recent, openTerminal);
+      chooseRecent(entry.recent, tool);
     } else if (entry.book) {
       onOpenConnection({
         target: entry.book.target,
         hostname:
           entry.book.label || entry.book.hostId || entry.book.target,
         hostId: entry.book.hostId || undefined,
-        openTerminal,
+        tool,
       });
     }
   }
@@ -1363,7 +1364,12 @@ export function HomePage({
             {
               label: "Open CLI",
               icon: <Terminal size={14} />,
-              onSelect: () => openHostEntry(restartMenu.entry, false, true),
+              onSelect: () => openHostEntry(restartMenu.entry, false, "cli"),
+            },
+            {
+              label: "Open files",
+              icon: <FolderOpen size={14} />,
+              onSelect: () => openHostEntry(restartMenu.entry, false, "files"),
             },
             {
               label: "Restart machine",

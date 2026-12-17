@@ -524,6 +524,388 @@ async fn write_upload_chunks(
     failure
 }
 
+struct FileSession {
+    uploads: HashMap<u64, UploadState>,
+    downloads: Arc<Mutex<HashMap<u64, Arc<DownloadControl>>>>,
+}
+
+impl FileSession {
+    fn new() -> Self {
+        Self {
+            uploads: HashMap::new(),
+            downloads: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    async fn handle(
+        &mut self,
+        message: ClientMsg,
+        ctrl_tx: mpsc::UnboundedSender<ServerMsg>,
+        file_v2: bool,
+        file_v3: bool,
+    ) {
+        match message {
+        ClientMsg::FileList { path } => {
+            let (path, entries, error) = files::list(&path).await;
+            let _ = ctrl_tx.send(ServerMsg::FileList {
+                path,
+                home: files::home(),
+                drives: files::drives(),
+                entries,
+                error,
+            });
+        }
+        ClientMsg::FileDownload {
+            transfer_id,
+            path,
+        } => {
+            let control = Arc::new(DownloadControl {
+                paused: AtomicBool::new(false),
+                cancelled: AtomicBool::new(false),
+                notify: Notify::new(),
+                permits: Semaphore::new(if file_v3 {
+                    FILE_DOWNLOAD_WINDOW_V3
+                } else {
+                    FILE_DOWNLOAD_WINDOW
+                }),
+            });
+            {
+                let mut active = self.downloads
+                    .lock()
+                    .expect("download map lock poisoned");
+                if let Some(previous) = active.insert(transfer_id, control.clone()) {
+                    previous.cancelled.store(true, Ordering::Relaxed);
+                    previous.notify.notify_waiters();
+                }
+            }
+            let tx = ctrl_tx.clone();
+            let downloads_ref = self.downloads.clone();
+            tokio::spawn(async move {
+                let name = Path::new(&path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.clone());
+                let size = tokio::fs::metadata(&path)
+                    .await
+                    .map(|meta| meta.len())
+                    .unwrap_or(0);
+                let _ = tx.send(ServerMsg::FileStart {
+                    transfer_id,
+                    name,
+                    size,
+                });
+                let mut error = String::new();
+                let chunk_size = if file_v3 {
+                    files::CHUNK_V3
+                } else {
+                    files::CHUNK
+                };
+                let batch_limit = if file_v3 {
+                    FILE_V3_CHUNKS_PER_BATCH
+                } else {
+                    1
+                };
+                let mut batch: Vec<String> = Vec::with_capacity(batch_limit);
+                match tokio::fs::File::open(&path).await {
+                    Ok(mut file) => {
+                        let mut buffer = vec![0u8; chunk_size];
+                        loop {
+                            loop {
+                                if control.cancelled.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                if !control.paused.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                // Send a partially accumulated v3 batch
+                                // before sleeping while paused.
+                                if !send_download_batch(&tx, transfer_id, &mut batch)
+                                {
+                                    return;
+                                }
+                                let notified = control.notify.notified();
+                                if !control.paused.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                tokio::select! {
+                                    _ = tx.closed() => return,
+                                    _ = notified => {}
+                                }
+                            }
+                            if control.cancelled.load(Ordering::Relaxed) {
+                                error = "Transfer cancelled".to_string();
+                                break;
+                            }
+                            let permit = if file_v2 {
+                                tokio::select! {
+                                    _ = tx.closed() => return,
+                                    permit = control.permits.acquire() => match permit {
+                                        Ok(permit) => Some(permit),
+                                        Err(_) => {
+                                            error = "Transfer cancelled".to_string();
+                                            break;
+                                        }
+                                    },
+                                }
+                            } else {
+                                None
+                            };
+                            if control.cancelled.load(Ordering::Relaxed) {
+                                error = "Transfer cancelled".to_string();
+                                break;
+                            }
+                            if control.paused.load(Ordering::Relaxed) {
+                                continue;
+                            }
+                            match file.read(&mut buffer).await {
+                                Ok(0) => {
+                                    if !send_download_batch(
+                                        &tx,
+                                        transfer_id,
+                                        &mut batch,
+                                    ) {
+                                        return;
+                                    }
+                                    break;
+                                }
+                                Ok(read) => {
+                                    batch.push(BASE64.encode(&buffer[..read]));
+                                    // A v2 permit stays consumed until the
+                                    // viewer acknowledges the written chunk(s).
+                                    if let Some(permit) = permit {
+                                        permit.forget();
+                                    }
+                                    if batch.len() >= batch_limit
+                                        || read < chunk_size
+                                    {
+                                        if !send_download_batch(
+                                            &tx,
+                                            transfer_id,
+                                            &mut batch,
+                                        ) {
+                                            return;
+                                        }
+                                        if !file_v2 {
+                                            tokio::time::sleep(
+                                                Duration::from_millis(1),
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    let _ = send_download_batch(
+                                        &tx,
+                                        transfer_id,
+                                        &mut batch,
+                                    );
+                                    error = format!("Read failed: {err}");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        error = format!("Could not open {path}: {err}");
+                    }
+                }
+                if control.cancelled.load(Ordering::Relaxed)
+                    && error.is_empty()
+                {
+                    error = "Transfer cancelled".to_string();
+                }
+                let _ = tx.send(ServerMsg::FileDone {
+                    transfer_id,
+                    error,
+                });
+                let mut active = downloads_ref
+                    .lock()
+                    .expect("download map lock poisoned");
+                if active
+                    .get(&transfer_id)
+                    .is_some_and(|current| Arc::ptr_eq(current, &control))
+                {
+                    active.remove(&transfer_id);
+                }
+            });
+        }
+        ClientMsg::FileTransferPause {
+            transfer_id,
+            paused,
+        } => {
+            if let Some(control) = self.downloads
+                .lock()
+                .expect("download map lock poisoned")
+                .get(&transfer_id)
+                .cloned()
+            {
+                control.paused.store(paused, Ordering::Relaxed);
+                if !paused {
+                    control.notify.notify_waiters();
+                }
+            }
+        }
+        ClientMsg::FileAck {
+            transfer_id,
+            count,
+        } => {
+            if let Some(control) = self.downloads
+                .lock()
+                .expect("download map lock poisoned")
+                .get(&transfer_id)
+                .cloned()
+            {
+                control
+                    .permits
+                    .add_permits(count.clamp(1, FILE_DOWNLOAD_WINDOW as u32) as usize);
+            }
+        }
+        ClientMsg::FileTransferCancel { transfer_id } => {
+            let control = self.downloads
+                .lock()
+                .expect("download map lock poisoned")
+                .remove(&transfer_id);
+            if let Some(control) = control {
+                control.cancelled.store(true, Ordering::Relaxed);
+                control.notify.notify_waiters();
+                control.permits.close();
+            }
+            if let Some(upload) = self.uploads.remove(&transfer_id) {
+                drop(upload.file);
+                let _ = tokio::fs::remove_file(&upload.path).await;
+            }
+        }
+        ClientMsg::FileUploadStart {
+            transfer_id,
+            path,
+            size: _,
+            overwrite,
+        } => {
+            self.uploads.remove(&transfer_id);
+            let result: Result<(), String> = async {
+                if let Some(parent) = Path::new(&path).parent() {
+                    if !parent.as_os_str().is_empty() {
+                        tokio::fs::create_dir_all(parent).await.map_err(|err| {
+                            format!(
+                                "Could not create {}: {err}",
+                                parent.display()
+                            )
+                        })?;
+                    }
+                }
+                if tokio::fs::try_exists(&path).await.unwrap_or(false) && !overwrite {
+                    return Err(format!("{path} already exists"));
+                }
+                let file = tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&path)
+                    .await
+                    .map_err(|err| format!("Could not create {path}: {err}"))?;
+                self.uploads.insert(
+                    transfer_id,
+                    UploadState {
+                        file,
+                        path: path.clone(),
+                    },
+                );
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
+                let _ = ctrl_tx.send(ServerMsg::FileDone {
+                    transfer_id,
+                    error,
+                });
+            }
+        }
+        ClientMsg::FileChunk {
+            transfer_id,
+            data,
+        } => {
+            if let Some(error) = write_upload_chunks(
+                &mut self.uploads,
+                transfer_id,
+                std::slice::from_ref(&data),
+            )
+            .await
+            {
+                let _ = ctrl_tx.send(ServerMsg::FileDone {
+                    transfer_id,
+                    error,
+                });
+            }
+        }
+        ClientMsg::FileChunks {
+            transfer_id,
+            chunks,
+        } => {
+            if let Some(error) =
+                write_upload_chunks(&mut self.uploads, transfer_id, &chunks).await
+            {
+                let _ = ctrl_tx.send(ServerMsg::FileDone {
+                    transfer_id,
+                    error,
+                });
+            }
+        }
+        ClientMsg::FileUploadDone { transfer_id } => {
+            if let Some(mut upload) = self.uploads.remove(&transfer_id) {
+                let error = match upload.file.flush().await {
+                    Ok(()) => String::new(),
+                    Err(err) => format!("Could not finish the upload: {err}"),
+                };
+                if !error.is_empty() {
+                    drop(upload.file);
+                    let _ = tokio::fs::remove_file(&upload.path).await;
+                }
+                let _ = ctrl_tx.send(ServerMsg::FileDone {
+                    transfer_id,
+                    error,
+                });
+            } else {
+                let _ = ctrl_tx.send(ServerMsg::FileDone {
+                    transfer_id,
+                    error: "No upload is in progress".to_string(),
+                });
+            }
+        }
+        ClientMsg::FileMkdir { path } => {
+            let error = files::mkdir(&path).await.err().unwrap_or_default();
+            let _ = ctrl_tx.send(ServerMsg::FileOpDone { error });
+        }
+        ClientMsg::FileDelete { path } => {
+            let error = files::delete(&path).await.err().unwrap_or_default();
+            let _ = ctrl_tx.send(ServerMsg::FileOpDone { error });
+        }
+        ClientMsg::FileRename { from, to } => {
+            let error = files::rename(&from, &to).await.err().unwrap_or_default();
+            let _ = ctrl_tx.send(ServerMsg::FileOpDone { error });
+        }
+            _ => {}
+        }
+    }
+}
+
+fn is_file_message(message: &ClientMsg) -> bool {
+    matches!(
+        message,
+        ClientMsg::FileList { .. }
+            | ClientMsg::FileDownload { .. }
+            | ClientMsg::FileTransferPause { .. }
+            | ClientMsg::FileAck { .. }
+            | ClientMsg::FileTransferCancel { .. }
+            | ClientMsg::FileUploadStart { .. }
+            | ClientMsg::FileChunk { .. }
+            | ClientMsg::FileChunks { .. }
+            | ClientMsg::FileUploadDone { .. }
+            | ClientMsg::FileMkdir { .. }
+            | ClientMsg::FileDelete { .. }
+            | ClientMsg::FileRename { .. }
+    )
+}
+
 pub async fn session(
     events: Arc<dyn HostEvents>,
     cfg: SessionConfig,
@@ -801,6 +1183,7 @@ pub async fn session(
         file_transfer_v2: true,
         file_transfer_v3: true,
         shell: shell::shell_name().to_string(),
+        tools: true,
     };
     let hello_json =
         serde_json::to_vec(&hello).map_err(|e| format!("Could not encode the host hello: {e}"))?;
@@ -872,6 +1255,20 @@ pub async fn session(
             reader_task.abort();
             tokio::time::sleep(Duration::from_millis(80)).await;
             return Ok(());
+        }
+        Ok(Some(ViewerInput::Message(ClientMsg::OpenTools))) => {
+            events.log(format!("host tools-only session from {peer}"));
+            return run_tool_session(
+                events,
+                allow_input,
+                peer,
+                writer,
+                channel,
+                input_rx,
+                reader_task,
+                cancel,
+            )
+            .await;
         }
         Ok(Some(ViewerInput::Message(ClientMsg::Start {
             fps,
@@ -1156,10 +1553,8 @@ pub async fn session(
     );
     clipboard_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_clipboard = crate::clipboard::get();
-    let mut uploads: HashMap<u64, UploadState> = HashMap::new();
+    let mut file_session = FileSession::new();
     let mut active_shell: Option<ShellSession> = None;
-    let downloads: Arc<Mutex<HashMap<u64, Arc<DownloadControl>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
     // Liveness: current viewers ping every two seconds. Once a ping has been
     // seen, silence means the link died silently (a half-open TCP connection
     // would otherwise freeze the image until someone reconnected by hand).
@@ -1438,347 +1833,14 @@ pub async fn session(
                             }
                         }
                     }
-                    Some(ViewerInput::Message(ClientMsg::FileList { path })) => {
-                        let (path, entries, error) = files::list(&path).await;
-                        let _ = ctrl_tx.send(ServerMsg::FileList {
-                            path,
-                            home: files::home(),
-                            drives: files::drives(),
-                            entries,
-                            error,
-                        });
+                    Some(ViewerInput::Message(message)) if is_file_message(&message) => {
+                        file_session
+                            .handle(message, ctrl_tx.clone(), start.5, start.6)
+                            .await;
                     }
-                    Some(ViewerInput::Message(ClientMsg::FileDownload {
-                        transfer_id,
-                        path,
-                    })) => {
-                        let file_v3 = start.6;
-                        let control = Arc::new(DownloadControl {
-                            paused: AtomicBool::new(false),
-                            cancelled: AtomicBool::new(false),
-                            notify: Notify::new(),
-                            permits: Semaphore::new(if file_v3 {
-                                FILE_DOWNLOAD_WINDOW_V3
-                            } else {
-                                FILE_DOWNLOAD_WINDOW
-                            }),
-                        });
-                        {
-                            let mut active = downloads
-                                .lock()
-                                .expect("download map lock poisoned");
-                            if let Some(previous) = active.insert(transfer_id, control.clone()) {
-                                previous.cancelled.store(true, Ordering::Relaxed);
-                                previous.notify.notify_waiters();
-                            }
-                        }
-                        let tx = ctrl_tx.clone();
-                        let downloads_ref = downloads.clone();
-                        let file_v2 = start.5;
-                        tokio::spawn(async move {
-                            let name = Path::new(&path)
-                                .file_name()
-                                .map(|name| name.to_string_lossy().to_string())
-                                .unwrap_or_else(|| path.clone());
-                            let size = tokio::fs::metadata(&path)
-                                .await
-                                .map(|meta| meta.len())
-                                .unwrap_or(0);
-                            let _ = tx.send(ServerMsg::FileStart {
-                                transfer_id,
-                                name,
-                                size,
-                            });
-                            let mut error = String::new();
-                            let chunk_size = if file_v3 {
-                                files::CHUNK_V3
-                            } else {
-                                files::CHUNK
-                            };
-                            let batch_limit = if file_v3 {
-                                FILE_V3_CHUNKS_PER_BATCH
-                            } else {
-                                1
-                            };
-                            let mut batch: Vec<String> = Vec::with_capacity(batch_limit);
-                            match tokio::fs::File::open(&path).await {
-                                Ok(mut file) => {
-                                    let mut buffer = vec![0u8; chunk_size];
-                                    loop {
-                                        loop {
-                                            if control.cancelled.load(Ordering::Relaxed) {
-                                                break;
-                                            }
-                                            if !control.paused.load(Ordering::Relaxed) {
-                                                break;
-                                            }
-                                            // Send a partially accumulated v3 batch
-                                            // before sleeping while paused.
-                                            if !send_download_batch(&tx, transfer_id, &mut batch)
-                                            {
-                                                return;
-                                            }
-                                            let notified = control.notify.notified();
-                                            if !control.paused.load(Ordering::Relaxed) {
-                                                break;
-                                            }
-                                            tokio::select! {
-                                                _ = tx.closed() => return,
-                                                _ = notified => {}
-                                            }
-                                        }
-                                        if control.cancelled.load(Ordering::Relaxed) {
-                                            error = "Transfer cancelled".to_string();
-                                            break;
-                                        }
-                                        let permit = if file_v2 {
-                                            tokio::select! {
-                                                _ = tx.closed() => return,
-                                                permit = control.permits.acquire() => match permit {
-                                                    Ok(permit) => Some(permit),
-                                                    Err(_) => {
-                                                        error = "Transfer cancelled".to_string();
-                                                        break;
-                                                    }
-                                                },
-                                            }
-                                        } else {
-                                            None
-                                        };
-                                        if control.cancelled.load(Ordering::Relaxed) {
-                                            error = "Transfer cancelled".to_string();
-                                            break;
-                                        }
-                                        if control.paused.load(Ordering::Relaxed) {
-                                            continue;
-                                        }
-                                        match file.read(&mut buffer).await {
-                                            Ok(0) => {
-                                                if !send_download_batch(
-                                                    &tx,
-                                                    transfer_id,
-                                                    &mut batch,
-                                                ) {
-                                                    return;
-                                                }
-                                                break;
-                                            }
-                                            Ok(read) => {
-                                                batch.push(BASE64.encode(&buffer[..read]));
-                                                // A v2 permit stays consumed until the
-                                                // viewer acknowledges the written chunk(s).
-                                                if let Some(permit) = permit {
-                                                    permit.forget();
-                                                }
-                                                if batch.len() >= batch_limit
-                                                    || read < chunk_size
-                                                {
-                                                    if !send_download_batch(
-                                                        &tx,
-                                                        transfer_id,
-                                                        &mut batch,
-                                                    ) {
-                                                        return;
-                                                    }
-                                                    if !file_v2 {
-                                                        tokio::time::sleep(
-                                                            Duration::from_millis(1),
-                                                        )
-                                                        .await;
-                                                    }
-                                                }
-                                            }
-                                            Err(err) => {
-                                                let _ = send_download_batch(
-                                                    &tx,
-                                                    transfer_id,
-                                                    &mut batch,
-                                                );
-                                                error = format!("Read failed: {err}");
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                                Err(err) => {
-                                    error = format!("Could not open {path}: {err}");
-                                }
-                            }
-                            if control.cancelled.load(Ordering::Relaxed)
-                                && error.is_empty()
-                            {
-                                error = "Transfer cancelled".to_string();
-                            }
-                            let _ = tx.send(ServerMsg::FileDone {
-                                transfer_id,
-                                error,
-                            });
-                            let mut active = downloads_ref
-                                .lock()
-                                .expect("download map lock poisoned");
-                            if active
-                                .get(&transfer_id)
-                                .is_some_and(|current| Arc::ptr_eq(current, &control))
-                            {
-                                active.remove(&transfer_id);
-                            }
-                        });
-                    }
-                    Some(ViewerInput::Message(ClientMsg::FileTransferPause {
-                        transfer_id,
-                        paused,
-                    })) => {
-                        if let Some(control) = downloads
-                            .lock()
-                            .expect("download map lock poisoned")
-                            .get(&transfer_id)
-                            .cloned()
-                        {
-                            control.paused.store(paused, Ordering::Relaxed);
-                            if !paused {
-                                control.notify.notify_waiters();
-                            }
-                        }
-                    }
-                    Some(ViewerInput::Message(ClientMsg::FileAck {
-                        transfer_id,
-                        count,
-                    })) => {
-                        if let Some(control) = downloads
-                            .lock()
-                            .expect("download map lock poisoned")
-                            .get(&transfer_id)
-                            .cloned()
-                        {
-                            control
-                                .permits
-                                .add_permits(count.clamp(1, FILE_DOWNLOAD_WINDOW as u32) as usize);
-                        }
-                    }
-                    Some(ViewerInput::Message(ClientMsg::FileTransferCancel { transfer_id })) => {
-                        let control = downloads
-                            .lock()
-                            .expect("download map lock poisoned")
-                            .remove(&transfer_id);
-                        if let Some(control) = control {
-                            control.cancelled.store(true, Ordering::Relaxed);
-                            control.notify.notify_waiters();
-                            control.permits.close();
-                        }
-                        if let Some(upload) = uploads.remove(&transfer_id) {
-                            drop(upload.file);
-                            let _ = tokio::fs::remove_file(&upload.path).await;
-                        }
-                    }
-                    Some(ViewerInput::Message(ClientMsg::FileUploadStart {
-                        transfer_id,
-                        path,
-                        size: _,
-                        overwrite,
-                    })) => {
-                        uploads.remove(&transfer_id);
-                        let result: Result<(), String> = async {
-                            if let Some(parent) = Path::new(&path).parent() {
-                                if !parent.as_os_str().is_empty() {
-                                    tokio::fs::create_dir_all(parent).await.map_err(|err| {
-                                        format!(
-                                            "Could not create {}: {err}",
-                                            parent.display()
-                                        )
-                                    })?;
-                                }
-                            }
-                            if tokio::fs::try_exists(&path).await.unwrap_or(false) && !overwrite {
-                                return Err(format!("{path} already exists"));
-                            }
-                            let file = tokio::fs::OpenOptions::new()
-                                .create(true)
-                                .write(true)
-                                .truncate(true)
-                                .open(&path)
-                                .await
-                                .map_err(|err| format!("Could not create {path}: {err}"))?;
-                            uploads.insert(
-                                transfer_id,
-                                UploadState {
-                                    file,
-                                    path: path.clone(),
-                                },
-                            );
-                            Ok(())
-                        }
-                        .await;
-                        if let Err(error) = result {
-                            let _ = ctrl_tx.send(ServerMsg::FileDone {
-                                transfer_id,
-                                error,
-                            });
-                        }
-                    }
-                    Some(ViewerInput::Message(ClientMsg::FileChunk {
-                        transfer_id,
-                        data,
-                    })) => {
-                        if let Some(error) = write_upload_chunks(
-                            &mut uploads,
-                            transfer_id,
-                            std::slice::from_ref(&data),
-                        )
-                        .await
-                        {
-                            let _ = ctrl_tx.send(ServerMsg::FileDone {
-                                transfer_id,
-                                error,
-                            });
-                        }
-                    }
-                    Some(ViewerInput::Message(ClientMsg::FileChunks {
-                        transfer_id,
-                        chunks,
-                    })) => {
-                        if let Some(error) =
-                            write_upload_chunks(&mut uploads, transfer_id, &chunks).await
-                        {
-                            let _ = ctrl_tx.send(ServerMsg::FileDone {
-                                transfer_id,
-                                error,
-                            });
-                        }
-                    }
-                    Some(ViewerInput::Message(ClientMsg::FileUploadDone { transfer_id })) => {
-                        if let Some(mut upload) = uploads.remove(&transfer_id) {
-                            let error = match upload.file.flush().await {
-                                Ok(()) => String::new(),
-                                Err(err) => format!("Could not finish the upload: {err}"),
-                            };
-                            if !error.is_empty() {
-                                drop(upload.file);
-                                let _ = tokio::fs::remove_file(&upload.path).await;
-                            }
-                            let _ = ctrl_tx.send(ServerMsg::FileDone {
-                                transfer_id,
-                                error,
-                            });
-                        } else {
-                            let _ = ctrl_tx.send(ServerMsg::FileDone {
-                                transfer_id,
-                                error: "No upload is in progress".to_string(),
-                            });
-                        }
-                    }
-                    Some(ViewerInput::Message(ClientMsg::FileMkdir { path })) => {
-                        let error = files::mkdir(&path).await.err().unwrap_or_default();
-                        let _ = ctrl_tx.send(ServerMsg::FileOpDone { error });
-                    }
-                    Some(ViewerInput::Message(ClientMsg::FileDelete { path })) => {
-                        let error = files::delete(&path).await.err().unwrap_or_default();
-                        let _ = ctrl_tx.send(ServerMsg::FileOpDone { error });
-                    }
-                    Some(ViewerInput::Message(ClientMsg::FileRename { from, to })) => {
-                        let error = files::rename(&from, &to).await.err().unwrap_or_default();
-                        let _ = ctrl_tx.send(ServerMsg::FileOpDone { error });
-                    }
+                    Some(ViewerInput::Message(ClientMsg::OpenTools)) => {}
                     Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
+                    Some(ViewerInput::Message(_)) => {}
                     Some(ViewerInput::Message(ClientMsg::SelectDisplay { index })) => {
                         // Refresh first so a monitor added, removed, or
                         // rearranged since the last periodic scan is reflected
@@ -2027,6 +2089,128 @@ pub async fn session(
 }
 
 
+
+/// Runs an authenticated tools-only connection: remote files and a shell, with
+/// no capture stream, input injection, or desktop-session status reporting.
+async fn run_tool_session(
+    events: Arc<dyn HostEvents>,
+    allow_input: Arc<AtomicBool>,
+    peer: String,
+    mut writer: tokio::io::WriteHalf<BoxedIo>,
+    channel: ChannelCrypto,
+    mut input_rx: mpsc::Receiver<ViewerInput>,
+    reader_task: tokio::task::JoinHandle<()>,
+    cancel: CancellationToken,
+) -> Result<(), String> {
+    let peer_label = peer.clone();
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<ServerMsg>();
+    let writer_cancel = cancel.child_token();
+    let writer_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = writer_cancel.cancelled() => break,
+                Some(msg) = ctrl_rx.recv() => {
+                    let mut data = Vec::new();
+                    if serde_json::to_writer(&mut data, &msg).is_err() {
+                        break;
+                    }
+                    if crypto::write_record(&mut writer, &channel, KIND_JSON, &data)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                else => break,
+            }
+        }
+    });
+
+    let mut active_shell: Option<ShellSession> = None;
+    let mut file_session = FileSession::new();
+    let result: Result<(), String> = loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break Ok(()),
+            input = input_rx.recv() => {
+                match input {
+                    Some(ViewerInput::Message(ClientMsg::ShellStart)) => {
+                        if !allow_input.load(Ordering::Relaxed) {
+                            events.log(
+                                "viewer requested remote CLI but host input is disabled".to_string(),
+                            );
+                            let _ = ctrl_tx.send(ServerMsg::ShellExited {
+                                message: "Remote CLI requires full-control input on the host"
+                                    .to_string(),
+                            });
+                        } else {
+                            if let Some(mut previous) = active_shell.take() {
+                                previous.stop();
+                            }
+                            match ShellSession::spawn(ctrl_tx.clone()) {
+                                Ok(session) => {
+                                    let name = session.name().to_string();
+                                    active_shell = Some(session);
+                                    events.log(format!("viewer opened a remote {name} CLI"));
+                                    let _ = ctrl_tx.send(ServerMsg::ShellStarted { shell: name });
+                                }
+                                Err(err) => {
+                                    let message = format!("Could not open remote CLI: {err}");
+                                    events.log(message.clone());
+                                    let _ = ctrl_tx.send(ServerMsg::ShellExited { message });
+                                }
+                            }
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::ShellInput { data })) => {
+                        if allow_input.load(Ordering::Relaxed) && data.len() <= 32 * 1024 {
+                            if let Some(mut session) = active_shell.take() {
+                                if let Err(err) = session.write(&data).await {
+                                    events.log(format!("remote CLI write failed: {err}"));
+                                    let _ = ctrl_tx.send(ServerMsg::ShellExited {
+                                        message: format!("Remote CLI failed: {err}"),
+                                    });
+                                } else {
+                                    active_shell = Some(session);
+                                }
+                            }
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::ShellStop)) => {
+                        if let Some(mut session) = active_shell.take() {
+                            session.stop();
+                            events.log("viewer closed the remote CLI".to_string());
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::Ping { stamp })) => {
+                        let _ = ctrl_tx.send(ServerMsg::Pong { t: stamp });
+                    }
+                    Some(ViewerInput::Message(message)) if is_file_message(&message) => {
+                        file_session.handle(message, ctrl_tx.clone(), true, true).await;
+                    }
+                    Some(ViewerInput::Message(ClientMsg::Bye)) => break Ok(()),
+                    Some(ViewerInput::Message(ClientMsg::RequestAccess { .. })) => {}
+                    Some(ViewerInput::Message(ClientMsg::OpenTools)) => {}
+                    Some(ViewerInput::Message(ClientMsg::Unknown)) => {}
+                    Some(ViewerInput::Message(_)) => {}
+                    Some(ViewerInput::Closed) | None => break Ok(()),
+                    Some(ViewerInput::Failed(message)) => break Err(message),
+                }
+            }
+        }
+    };
+
+    if let Some(mut session) = active_shell.take() {
+        session.stop();
+    }
+    reader_task.abort();
+    let _ = ctrl_tx.send(ServerMsg::Bye {
+        reason: "The remote session ended".to_string(),
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    writer_task.abort();
+    events.log(format!("tools-only session from {peer_label} ended"));
+    result
+}
 
 #[cfg(test)]
 mod tests {
