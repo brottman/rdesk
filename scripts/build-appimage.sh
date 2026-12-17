@@ -65,10 +65,8 @@ download() {
   mv -f "$tmp" "$dest"
 }
 
-APPRUN="$TOOLS/AppRun-x86_64"
 LINUXDEPLOY="$TOOLS/linuxdeploy.AppImage"
 PLUGIN_APPIMAGE="$TOOLS/plugin-appimage.AppImage"
-download "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64" "$APPRUN"
 download "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage" "$LINUXDEPLOY"
 download "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage" "$PLUGIN_APPIMAGE"
 
@@ -128,7 +126,13 @@ cp "$ROOT_DIR/src-tauri/icons/128x128.png" "$APPDIR/usr/share/icons/hicolor/128x
 cp "$ROOT_DIR/src-tauri/icons/128x128@2x.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/rdesk.png"
 cp "$ROOT_DIR/app-icon.png" "$APPDIR/rdesk.png"
 ln -s rdesk.png "$APPDIR/.DirIcon"
-cp "$APPRUN" "$APPDIR/AppRun"
+cat > "$APPDIR/AppRun" <<'APPRUN'
+#!/bin/sh
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$HERE/usr/bin/rdesk" "$@"
+APPRUN
 chmod 755 "$APPDIR/AppRun"
 
 if [[ -n "$APPINDICATOR_LIB" ]]; then
@@ -146,6 +150,20 @@ if ! APPIMAGE_EXTRACT_AND_RUN=1 "$LINUXDEPLOY" --appimage-extract-and-run \
   tail -80 "$CACHE/linuxdeploy.log" >&2
   die "linuxdeploy failed"
 fi
+
+# linuxdeploy intentionally skips some system libraries (X11, fontconfig,
+# harfbuzz, fribidi, freetype, ...). NixOS does not keep those in /usr/lib, so
+# copy every resolved dependency into the AppDir to make the bundle complete.
+while IFS= read -r lib; do
+  [[ -f "$lib" ]] || continue
+  name="$(basename "$lib")"
+  case "$name" in
+    ld-linux* | libc.so* | libm.so* | libdl.so* | libpthread.so* | librt.so* | libresolv.so* | libutil.so*)
+      continue
+      ;;
+  esac
+  [[ -e "$APPDIR/usr/lib/$name" ]] || cp -L "$lib" "$APPDIR/usr/lib/$name"
+done < <(ldd "$BIN" 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^\//) { print $i; break }}')
 
 TOOL_DIR="$(mktemp -d /tmp/rdesk-appimagetool.XXXXXX)"
 trap 'rm -rf "$TOOL_DIR" /tmp/rdesk-appimage-tmp.AppImage' EXIT
