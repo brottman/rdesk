@@ -1214,7 +1214,6 @@ export default function App() {
             );
           }, 50);
         }}
-        onSoon={(feature) => notify(`${feature} is not part of this MVP yet.`, "info")}
       />
       <div className="workspace">
         {(sessions.length > 0 || pendingSessions.length > 0) && (

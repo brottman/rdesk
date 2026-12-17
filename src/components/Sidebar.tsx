@@ -1,6 +1,5 @@
 import {
   BookUser,
-  CircleHelp,
   Folder,
   Monitor,
   RefreshCw,
@@ -39,7 +38,6 @@ export function Sidebar({
   onUpdate,
   onNavigate,
   onFiles,
-  onSoon,
 }: {
   page: NavPage | null;
   running: boolean;
@@ -52,7 +50,6 @@ export function Sidebar({
   onUpdate: () => void;
   onNavigate: (page: NavPage) => void;
   onFiles: () => void;
-  onSoon: (feature: string) => void;
 }) {
   return (
     <aside className="sidebar">
@@ -82,7 +79,6 @@ export function Sidebar({
                   return;
                 }
                 if (item.page) onNavigate(item.page);
-                else onSoon(item.label);
               }}
               aria-current={active ? "page" : undefined}
             >
@@ -91,7 +87,6 @@ export function Sidebar({
                   there is no layout shift or resize listener. */}
               <span className="nav-text-long">{item.label}</span>
               <span className="nav-text-short">{item.short}</span>
-              {!item.page && item.id !== "files" && <span className="soon">Soon</span>}
             </button>
           );
         })}
@@ -117,11 +112,6 @@ export function Sidebar({
               ? "Installing update…"
               : "Check & install update"}
         </span>
-      </button>
-
-      <button className="help-link" onClick={() => onSoon("Help")}>
-        <CircleHelp size={17} />
-        <span>Help &amp; connection guide</span>
       </button>
 
       <div className={`host-card ${connected ? "in-session" : ""}`}>
