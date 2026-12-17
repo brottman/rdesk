@@ -116,7 +116,6 @@ interface HomePageProps {
   serviceMode: boolean;
   viewerVersion: string;
   remoteUpdateEnabled: boolean;
-  relayTabEnabled: boolean;
   addressBook: AddressBookEntry[];
   onStartHost: () => Promise<boolean>;
   onStopHost: () => Promise<boolean>;
@@ -146,7 +145,6 @@ export function HomePage({
   serviceMode,
   viewerVersion,
   remoteUpdateEnabled,
-  relayTabEnabled,
   addressBook,
   onStartHost,
   onStopHost,
@@ -207,16 +205,15 @@ export function HomePage({
     return () => window.clearInterval(timer);
   }, []);
 
-  // The Relay tab is hidden until its special hotkey reveals it.
+  // Remote update mode owns the Relay tab: turning it off hides the tab, and
+  // enabling it focuses Relay so the Update actions are visible.
   useEffect(() => {
-    if (!relayTabEnabled && tab === "relay") setTab("saved");
-  }, [relayTabEnabled, tab]);
+    if (!remoteUpdateEnabled && tab === "relay") setTab("saved");
+  }, [remoteUpdateEnabled, tab]);
 
-  // Arming remote-update mode reveals the Relay tab and focuses it so the
-  // Update buttons over relay hosts are immediately visible.
   useEffect(() => {
-    if (remoteUpdateEnabled && relayTabEnabled) setTab("relay");
-  }, [remoteUpdateEnabled, relayTabEnabled]);
+    if (remoteUpdateEnabled) setTab("relay");
+  }, [remoteUpdateEnabled]);
 
   // The relay list is a live presence snapshot for both the Relay tab and the
   // Online/Offline badges on Saved and Recent hosts, so poll it whenever a
@@ -643,6 +640,7 @@ export function HomePage({
         {entries.map((entry) => {
           const showUpdate =
             remoteUpdateEnabled &&
+            tab === "relay" &&
             !!entry.relay &&
             !!viewerVersion &&
             isOlderVersion(entry.relay.version, viewerVersion);
@@ -1153,7 +1151,7 @@ export function HomePage({
               >
                 <History size={15} /> Recent
               </button>
-              {relayTabEnabled && (
+              {remoteUpdateEnabled && (
                 <button
                   type="button"
                   role="tab"
@@ -1278,7 +1276,7 @@ export function HomePage({
                   )}
                 </>
               )
-            ) : relayTabEnabled ? (
+            ) : remoteUpdateEnabled ? (
               relayDevicesError && relayHostEntries.length === 0 ? (
                 <div className="empty-state">
                   <Globe size={24} />

@@ -115,10 +115,6 @@ export default function App() {
   const [remoteUpdateEnabled, setRemoteUpdateEnabled] = useState(false);
   const remoteUpdateEnabledRef = useRef(remoteUpdateEnabled);
   remoteUpdateEnabledRef.current = remoteUpdateEnabled;
-  /** Relay host tab is hidden until the special hotkey reveals it. */
-  const [relayTabEnabled, setRelayTabEnabled] = useState(false);
-  const relayTabEnabledRef = useRef(relayTabEnabled);
-  relayTabEnabledRef.current = relayTabEnabled;
   const [approvalWaiting, setApprovalWaiting] = useState<ApprovalWaiting | null>(
     null,
   );
@@ -322,39 +318,9 @@ export default function App() {
     return () => window.removeEventListener("keydown", handler, true);
   }, [notify]);
 
-  // Global shortcut: Ctrl+Alt+U (Cmd+Alt+U on macOS) arms one-click remote
-  // host updates. Each session whose host reports an older version then shows
-  // an Update host action; the host is only asked to update when clicked.
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (event.repeat) return;
-      if (!(event.ctrlKey || event.metaKey) || !event.altKey || event.shiftKey) {
-        return;
-      }
-      if (event.code !== "KeyU" && event.key.toLowerCase() !== "u") return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      const next = !remoteUpdateEnabledRef.current;
-      remoteUpdateEnabledRef.current = next;
-      setRemoteUpdateEnabled(next);
-      if (next && !relayTabEnabledRef.current) {
-        relayTabEnabledRef.current = true;
-        setRelayTabEnabled(true);
-      }
-      notify(
-        next
-          ? "Remote update mode enabled — Relay tab visible with Update buttons for older hosts"
-          : "Remote update mode disabled",
-        next ? "info" : "success",
-      );
-    };
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, [notify]);
-
-  // Hidden shortcut: Ctrl+Alt+R (Cmd+Alt+R on macOS) reveals or hides the
-  // Relay host tab on Home.
+  // Global shortcut: Ctrl+Alt+R (Cmd+Alt+R on macOS) enables or disables
+  // remote update mode. While enabled, Home shows the Relay tab and only that
+  // tab shows one-click Update actions for older online hosts.
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.repeat) return;
@@ -365,11 +331,13 @@ export default function App() {
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
-      const next = !relayTabEnabledRef.current;
-      relayTabEnabledRef.current = next;
-      setRelayTabEnabled(next);
+      const next = !remoteUpdateEnabledRef.current;
+      remoteUpdateEnabledRef.current = next;
+      setRemoteUpdateEnabled(next);
       notify(
-        next ? "Relay host tab enabled" : "Relay host tab hidden",
+        next
+          ? "Remote update mode enabled — Relay tab visible with Update buttons for older hosts"
+          : "Remote update mode disabled",
         next ? "info" : "success",
       );
     };
@@ -1418,7 +1386,6 @@ export default function App() {
                 serviceMode={local?.serviceMode ?? false}
                 viewerVersion={comparisonVersion}
                 remoteUpdateEnabled={remoteUpdateEnabled}
-                relayTabEnabled={relayTabEnabled}
                 addressBook={addressBook}
                 onStartHost={startHost}
                 onStopHost={stopHost}

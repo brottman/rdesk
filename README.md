@@ -71,16 +71,16 @@ display-manager greeter before login.
   indicator sits in the lower-right corner of the remote desktop; in view-only nothing is
   drawn over the remote desktop. The host always accepts primary-viewer control; secondary
   viewers on a multi-viewer host remain view-only.
-- **Remote host updates** — `Ctrl+Alt+R` (`Cmd+Alt+R` on macOS) reveals or hides the
-  otherwise hidden **Relay** host tab on Home. `Ctrl+Alt+U` (`Cmd+Alt+U` on macOS) enables
-  one-click remote updating, reveals the Relay tab, and shows an **Update** button over relay
-  hosts on a lower rDesk version than the viewer. Clicking it talks directly to the host
-  service without opening a screen session and asks it to install the newest release
-  immediately; Windows hosts use the service updater or the direct installer flow and
-  restart, while unsupported hosts report why they cannot self-update. The Relay tab also
-  shows an **Update all** button that requests the update on every online machine running an
-  older build. Host version checks compare against the latest published GitHub release, so
-  a local unreleased build does not mark hosts on the current release as outdated.
+- **Remote host updates** — `Ctrl+Alt+R` (`Cmd+Alt+R` on macOS) enables or disables
+  remote update mode. While enabled, the **Relay** host tab appears on Home and is focused,
+  and only that tab shows **Update** buttons over relay hosts on a lower rDesk version than
+  the latest published release. Clicking one talks directly to the host service without
+  opening a screen session and asks it to install the newest release immediately; Windows
+  hosts use the service updater or the direct installer flow and restart, while unsupported
+  hosts report why they cannot self-update. The Relay tab also shows an **Update all** button
+  that requests the update on every online machine running an older build. Host version
+  checks compare against the latest published GitHub release, so a local unreleased build
+  does not mark hosts on the current release as outdated.
 - **Remote CLI** — right-click an open session tab or a device chip on Home and choose
   **Open CLI**. A full-control session opens PowerShell on Windows hosts or bash on Linux
   hosts in a terminal panel, without leaving rDesk; closing the panel stops the shell.
@@ -606,10 +606,11 @@ would make every copy offer the same update forever.
 
 A copy running anything older no longer checks or installs updates automatically. Use the
 sidebar's **Check & install update** button, the tray's **Check for updates**, or
-**Ctrl+Alt+U** (`Cmd+Alt+U` on macOS) on Home to reveal an **Update** button over relay
-hosts on an older build, plus an **Update all** button for every online older host. Clicking a
-host's Update button talks directly to its service without opening a session, asks it to
-install the newest release immediately, and restarts it. **Install now** downloads the installer, verifies the SHA-256 GitHub reports for the
+**Ctrl+Alt+R** (`Cmd+Alt+R` on macOS) on Home to enable update mode on the Relay tab, which
+shows an **Update** button over relay hosts on an older published build, plus an
+**Update all** button for every online older host. Clicking a host's Update button talks
+directly to its service without opening a session, asks it to install the newest release
+immediately, and restarts it. **Install now** downloads the installer, verifies the SHA-256 GitHub reports for the
 asset (or the published sidecar), and
 starts it in silent update mode (`/S /UPDATE /R`): the app quits, the NSIS installer replaces the
 old build without any dialog, and the new build reopens when it is done. The installer is
