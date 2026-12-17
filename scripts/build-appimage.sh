@@ -67,8 +67,25 @@ download() {
 
 LINUXDEPLOY="$TOOLS/linuxdeploy.AppImage"
 PLUGIN_APPIMAGE="$TOOLS/plugin-appimage.AppImage"
+RUNTIME="$TOOLS/runtime-x86_64"
 download "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage" "$LINUXDEPLOY"
 download "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage" "$PLUGIN_APPIMAGE"
+if [[ ! -s "$RUNTIME" ]]; then
+  log "Downloading AppImage runtime..."
+  runtime_tmp="${RUNTIME}.tmp.$$"
+  runtime_url="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
+  ok=0
+  for attempt in 1 2 3 4 5; do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --retry 2 -o "$runtime_tmp" "$runtime_url" && ok=1 && break
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -O "$runtime_tmp" "$runtime_url" && ok=1 && break
+    fi
+    sleep 2
+  done
+  [[ $ok -eq 1 && -s "$runtime_tmp" ]] || die "could not download the AppImage runtime"
+  mv -f "$runtime_tmp" "$RUNTIME"
+fi
 
 # appimagetool shells out to `file`. NixOS dev shells don't carry it by default.
 if ! command -v file >/dev/null 2>&1 && command -v nix >/dev/null 2>&1; then
@@ -105,6 +122,9 @@ if [[ -z "$APPINDICATOR_LIB" ]]; then
 fi
 
 APPDIR="$ROOT_DIR/src-tauri/target/release/bundle/appimage/rDesk.AppDir"
+if [[ -d "$APPDIR" ]]; then
+  chmod -R u+w "$APPDIR" 2>/dev/null || true
+fi
 rm -rf "$APPDIR"
 mkdir -p \
   "$APPDIR/usr/bin" \
@@ -126,11 +146,33 @@ cp "$ROOT_DIR/src-tauri/icons/128x128.png" "$APPDIR/usr/share/icons/hicolor/128x
 cp "$ROOT_DIR/src-tauri/icons/128x128@2x.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/rdesk.png"
 cp "$ROOT_DIR/app-icon.png" "$APPDIR/rdesk.png"
 ln -s rdesk.png "$APPDIR/.DirIcon"
+# libxkbcommon is compiled with a Nix-store path to the XKB rules. Bundle the
+# rules and point XKB_CONFIG_ROOT at the AppDir copy so it works on machines
+# that don't have that exact Nix store path.
+XKB_SOURCE=""
+if command -v strings >/dev/null 2>&1; then
+  XKB_SOURCE="$(strings "$APPDIR/usr/lib/libxkbcommon.so.0" 2>/dev/null | grep -m1 -E '^/nix/store/.*/etc/X11/xkb$' || true)"
+fi
+if [[ -z "$XKB_SOURCE" || ! -d "$XKB_SOURCE" ]] && command -v nix >/dev/null 2>&1; then
+  xkb_out="$(nix build --no-link --print-out-paths nixpkgs#xkeyboard-config 2>/dev/null | tail -n1 || true)"
+  if [[ -n "$xkb_out" && -d "$xkb_out/share/X11/xkb" ]]; then
+    XKB_SOURCE="$xkb_out/share/X11/xkb"
+  fi
+fi
+if [[ -n "$XKB_SOURCE" && -d "$XKB_SOURCE" ]]; then
+  mkdir -p "$APPDIR/usr/share/X11/xkb"
+  cp -rL --no-preserve=mode,ownership "$XKB_SOURCE/." "$APPDIR/usr/share/X11/xkb/"
+  chmod -R u+w "$APPDIR/usr/share/X11/xkb" 2>/dev/null || true
+else
+  log "Warning: XKB rules were not found; keyboard input may be unavailable."
+fi
+
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 export PATH="$HERE/usr/bin:$PATH"
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export XKB_CONFIG_ROOT="$HERE/usr/share/X11/xkb"
 exec "$HERE/usr/bin/rdesk" "$@"
 APPRUN
 chmod 755 "$APPDIR/AppRun"
@@ -165,6 +207,29 @@ while IFS= read -r lib; do
   [[ -e "$APPDIR/usr/lib/$name" ]] || cp -L "$lib" "$APPDIR/usr/lib/$name"
 done < <(ldd "$BIN" 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^\//) { print $i; break }}')
 
+# WebKit dlopens libGL/libOpenGL for rendering. Pull them from the same
+# libglvnd directory as the bundled libEGL/libGLX so the versions match.
+GLVND_DIR=""
+if command -v ldd >/dev/null 2>&1; then
+  gl_path="$(ldd "$BIN" 2>/dev/null | awk '/libEGL\.so/ { for (i = 1; i <= NF; i++) if ($i ~ /^\//) { print $i; break } }' | head -n1)"
+  if [[ -n "$gl_path" && -f "$gl_path" ]]; then
+    GLVND_DIR="$(dirname "$gl_path")"
+  fi
+fi
+if [[ -z "$GLVND_DIR" ]] && command -v nix >/dev/null 2>&1; then
+  gl_out="$(nix build --no-link --print-out-paths nixpkgs#libGL 2>/dev/null | tail -n1 || true)"
+  if [[ -n "$gl_out" && -d "$gl_out/lib" ]]; then
+    GLVND_DIR="$gl_out/lib"
+  fi
+fi
+if [[ -n "$GLVND_DIR" && -d "$GLVND_DIR" ]]; then
+  for lib in libGL.so.1 libOpenGL.so.0 libGLESv1_CM.so.1 libGLESv2.so.2; do
+    if [[ ! -e "$APPDIR/usr/lib/$lib" && -e "$GLVND_DIR/$lib" ]]; then
+      cp -L "$GLVND_DIR/$lib" "$APPDIR/usr/lib/$lib"
+    fi
+  done
+fi
+
 TOOL_DIR="$(mktemp -d /tmp/rdesk-appimagetool.XXXXXX)"
 trap 'rm -rf "$TOOL_DIR" /tmp/rdesk-appimage-tmp.AppImage' EXIT
 log "Extracting appimagetool..."
@@ -178,7 +243,7 @@ TOOL_PREFIX="$TOOL_DIR/squashfs-root/appimagetool-prefix"
 mkdir -p "$(dirname "$OUT")"
 APPIMAGE_TMP="/tmp/rdesk-appimage-tmp.AppImage"
 log "Creating AppImage..."
-ARCH="${ARCH:-x86_64}" "$TOOL_PREFIX/AppRun" "$APPDIR" "$APPIMAGE_TMP" >/dev/null
+ARCH="${ARCH:-x86_64}" "$TOOL_PREFIX/AppRun" --runtime-file "$RUNTIME" "$APPDIR" "$APPIMAGE_TMP" >/dev/null
 cp -f "$APPIMAGE_TMP" "$OUT"
 chmod +x "$OUT"
 log "Built $OUT"
