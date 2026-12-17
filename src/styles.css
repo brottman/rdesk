@@ -4083,6 +4083,109 @@ body.viewer-maximized .session-tabs {
   overflow: hidden;
 }
 
+.terminal-panel {
+  width: min(680px, calc(100% - 28px));
+  z-index: 8;
+}
+
+.terminal-head .terminal-status {
+  flex: none;
+  padding: 3px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  color: #b5bfce;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.terminal-head .terminal-status.running {
+  color: #7fe0c8;
+  border-color: rgba(50, 190, 166, 0.36);
+  background: rgba(50, 190, 166, 0.12);
+}
+
+.terminal-head .terminal-status.starting {
+  color: #f0b85a;
+  border-color: rgba(229, 163, 59, 0.36);
+  background: rgba(229, 163, 59, 0.12);
+}
+
+.terminal-head .terminal-status.exited {
+  color: #ff9aa4;
+  border-color: rgba(224, 79, 95, 0.36);
+  background: rgba(224, 79, 95, 0.12);
+}
+
+.terminal-output {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: #0d0f14;
+  color: #dfe6f2;
+  font-family: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+
+.terminal-message {
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #f0b85a;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.terminal-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px;
+  background: #101218;
+}
+
+.terminal-input-row:focus-within {
+  border-color: #5aa4ff;
+  box-shadow: 0 0 0 2px rgba(90, 164, 255, 0.16);
+}
+
+.terminal-prompt {
+  flex: none;
+  color: #8ab8f8;
+  font-family: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+}
+
+.terminal-input-row input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #f1f3f8;
+  font-family: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+}
+
+.terminal-input-row input::placeholder {
+  color: #8f99a8;
+}
+
+.terminal-input-row input:disabled {
+  color: #8f99a8;
+}
+
 .file-head {
   display: flex;
   align-items: center;

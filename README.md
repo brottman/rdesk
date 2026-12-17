@@ -80,6 +80,9 @@ display-manager greeter before login.
   restart, while unsupported hosts report why they cannot self-update. The Relay tab also
   shows an **Update all** button that requests the update on every online machine running an
   older build.
+- **Remote CLI** — right-click an open session tab or a device chip on Home and choose
+  **Open CLI**. A full-control session opens PowerShell on Windows hosts or bash on Linux
+  hosts in a terminal panel, without leaving rDesk; closing the panel stops the shell.
 - **Remote machine restart** — right-click an open session tab or a device chip on Home and
   choose **Restart machine**. After confirming, the viewer authenticates directly with the
   host and asks it to reboot without opening a screen session; view-only hosts refuse the

@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Shrink,
   Star,
+  Terminal,
   Trash2,
   Upload,
   X,
@@ -387,6 +388,7 @@ export function ViewerPage({
   reconnecting = false,
   viewOnly = false,
   onViewOnlyChange,
+  autoOpenTerminal = false,
   mobile = false,
   viewerVersion = "",
 }: {
@@ -397,6 +399,8 @@ export function ViewerPage({
   /** Local viewer mode that suppresses all mouse and keyboard input. */
   viewOnly?: boolean;
   onViewOnlyChange?: (viewOnly: boolean) => void;
+  /** Open the remote CLI as soon as this connection is live. */
+  autoOpenTerminal?: boolean;
   /** Touch controls for the Android viewer. */
   mobile?: boolean;
   /** Local app version, used to flag an out-of-date host. */
@@ -442,6 +446,15 @@ export function ViewerPage({
   const [mobileSymbols, setMobileSymbols] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(100);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [shellKind, setShellKind] = useState("");
+  const [shellSupported, setShellSupported] = useState<boolean | null>(null);
+  const [terminalStatus, setTerminalStatus] = useState<
+    "idle" | "starting" | "running" | "exited"
+  >("idle");
+  const [terminalOutput, setTerminalOutput] = useState("");
+  const [terminalMessage, setTerminalMessage] = useState<string | null>(null);
+  const [terminalInput, setTerminalInput] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [filesPath, setFilesPath] = useState("");
   const [filesHome, setFilesHome] = useState("");
@@ -460,6 +473,11 @@ export function ViewerPage({
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const terminalInputRef = useRef<HTMLInputElement>(null);
+  const terminalOutputRef = useRef<HTMLPreElement>(null);
+  const terminalHistoryRef = useRef<string[]>([]);
+  const terminalHistoryIndexRef = useRef<number | null>(null);
+  const autoOpenedTerminalRef = useRef(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const aliveRef = useRef(true);
@@ -697,6 +715,98 @@ export function ViewerPage({
     setFilesError(null);
     sendJson({ t: "file_list", path: filesPathRef.current });
   }, [sendJson]);
+
+  const appendTerminalOutput = useCallback((chunk: string) => {
+    if (!chunk) return;
+    setTerminalOutput((current) => {
+      const next = current + chunk;
+      return next.length > 250000 ? next.slice(next.length - 250000) : next;
+    });
+  }, []);
+
+  const openTerminal = useCallback(() => {
+    setTerminalOpen(true);
+    setFilesOpen(false);
+    if (terminalStatus === "running" || terminalStatus === "starting") {
+      window.setTimeout(() => terminalInputRef.current?.focus(), 30);
+      return;
+    }
+    setTerminalOutput("");
+    setTerminalMessage(null);
+    setTerminalInput("");
+    terminalHistoryRef.current = [];
+    terminalHistoryIndexRef.current = null;
+    setTerminalStatus("starting");
+  }, [terminalStatus]);
+
+  const closeTerminal = useCallback(() => {
+    setTerminalOpen(false);
+    if (terminalStatus === "starting" || terminalStatus === "running") {
+      sendJson({ t: "shell_stop" });
+    }
+    setTerminalStatus("idle");
+    setTerminalMessage(null);
+  }, [sendJson, terminalStatus]);
+
+  useEffect(() => {
+    if (!terminalOpen || terminalStatus !== "starting" || shellSupported === null) {
+      return;
+    }
+    if (shellSupported) {
+      sendJson({ t: "shell_start" });
+    } else {
+      setTerminalStatus("exited");
+      setTerminalMessage(
+        "This host does not support the remote CLI. Update rDesk on that machine.",
+      );
+    }
+  }, [sendJson, shellSupported, terminalOpen, terminalStatus]);
+
+  useEffect(() => {
+    if (!autoOpenTerminal || autoOpenedTerminalRef.current) return;
+    if (shellSupported === null) return;
+    autoOpenedTerminalRef.current = true;
+    openTerminal();
+  }, [autoOpenTerminal, openTerminal, shellSupported]);
+
+  useEffect(() => {
+    const open = (event: Event) => {
+      const detail = (event as CustomEvent<{ viewerId?: number }>).detail;
+      if (detail?.viewerId !== undefined && detail.viewerId !== session.viewerId) {
+        return;
+      }
+      openTerminal();
+    };
+    window.addEventListener("rdesk-open-terminal", open);
+    return () => window.removeEventListener("rdesk-open-terminal", open);
+  }, [openTerminal, session.viewerId]);
+
+  useEffect(() => {
+    if (!terminalOpen || terminalStatus !== "running") return;
+    const timer = window.setTimeout(() => terminalInputRef.current?.focus(), 30);
+    return () => window.clearTimeout(timer);
+  }, [terminalOpen, terminalStatus]);
+
+  useEffect(() => {
+    const output = terminalOutputRef.current;
+    if (output) output.scrollTop = output.scrollHeight;
+  }, [terminalOpen, terminalOutput]);
+
+  const submitTerminal = useCallback(() => {
+    if (terminalStatus !== "running") return;
+    const command = terminalInput;
+    const prompt = shellKind.toLowerCase().includes("power") ? "PS>" : "$";
+    appendTerminalOutput(`${prompt} ${command}\n`);
+    if (command.trim()) {
+      terminalHistoryRef.current = [
+        ...terminalHistoryRef.current.slice(-99),
+        command,
+      ];
+    }
+    terminalHistoryIndexRef.current = null;
+    setTerminalInput("");
+    sendJson({ t: "shell_input", data: `${command}\n` });
+  }, [appendTerminalOutput, sendJson, shellKind, terminalInput, terminalStatus]);
 
   const nextFileTransfer = useCallback(() => {
     fileTransferSeq.current += 1;
@@ -1694,6 +1804,7 @@ export function ViewerPage({
           shape?: string;
           ms?: number;
           message?: string;
+          shell?: string;
           reason?: string;
           error?: string;
           entries?: RemoteFileEntry[];
@@ -1716,6 +1827,8 @@ export function ViewerPage({
             clipboardEnabledRef.current = !!message.clipboard;
             fileTransferV2Ref.current = !!message.fileTransferV2;
             fileTransferV3Ref.current = !!message.fileTransferV3;
+            if (message.shell) setShellKind(message.shell);
+            setShellSupported(!!message.shell);
             if (message.clipboard) {
               void api
                 .readClipboard()
@@ -1969,6 +2082,20 @@ export function ViewerPage({
               inputEnabled: !!message.enabled,
             }));
             break;
+          case "shell_started":
+            if (message.shell) setShellKind(message.shell);
+            setTerminalStatus("running");
+            setTerminalMessage(null);
+            break;
+          case "shell_output":
+            if (typeof message.data === "string") {
+              appendTerminalOutput(message.data);
+            }
+            break;
+          case "shell_exited":
+            setTerminalStatus("exited");
+            setTerminalMessage(message.message || "The remote CLI exited.");
+            break;
           case "info":
             if (message.message) setLoginStatus(message.message);
             break;
@@ -2009,7 +2136,7 @@ export function ViewerPage({
       ws.close();
       wsRef.current = null;
     };
-  }, [appendDownloadChunks, completeFileTransfer, consumePendingUploads, enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, requestFileList, sendJson, session.wsUrl, startVideoDecoder, stopVideoDecoder, updateFileTransfer]);
+  }, [appendDownloadChunks, appendTerminalOutput, completeFileTransfer, consumePendingUploads, enqueueFrame, handleVideoFrame, releaseRemoteInput, reportVideoIssue, requestFileList, sendJson, session.wsUrl, startVideoDecoder, stopVideoDecoder, updateFileTransfer]);
 
   // Native file drops from the OS are delivered by Tauri and contain local
   // paths; in-page DataTransfer drops are handled by the viewer's drag events.
@@ -3316,6 +3443,111 @@ export function ViewerPage({
                 })}
               </div>
             )}
+          </div>
+        )}
+
+        {terminalOpen && !ended && (
+          <div
+            className="file-panel terminal-panel"
+            role="dialog"
+            aria-label="Remote CLI"
+            onMouseDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.key === "Escape") {
+                closeTerminal();
+              }
+            }}
+          >
+            <div className="file-head terminal-head">
+              <Terminal size={15} />
+              <strong>{shellKind || "Remote CLI"}</strong>
+              <span className={`terminal-status ${terminalStatus}`}>
+                {terminalStatus === "starting"
+                  ? "Starting…"
+                  : terminalStatus === "running"
+                    ? "Connected"
+                    : terminalStatus === "exited"
+                      ? "Exited"
+                      : "Closed"}
+              </span>
+              <button
+                type="button"
+                className="icon-button file-close"
+                onClick={closeTerminal}
+                aria-label="Close remote CLI"
+                title="Close remote CLI"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <pre ref={terminalOutputRef} className="terminal-output">
+              {terminalOutput ||
+                (terminalStatus === "starting"
+                  ? `Starting ${shellKind || "shell"}…`
+                  : terminalStatus === "running"
+                    ? `Connected to ${shellKind}. Type a command and press Enter.`
+                    : "")}
+            </pre>
+            {terminalMessage && (
+              <div className="terminal-message" role="status">
+                {terminalMessage}
+              </div>
+            )}
+            <form
+              className="terminal-input-row"
+              onSubmit={(event) => {
+                event.preventDefault();
+                submitTerminal();
+              }}
+            >
+              <span className="terminal-prompt">
+                {shellKind.toLowerCase().includes("power") ? "PS>" : "$"}
+              </span>
+              <input
+                ref={terminalInputRef}
+                value={terminalInput}
+                onChange={(event) => setTerminalInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    const history = terminalHistoryRef.current;
+                    if (!history.length) return;
+                    const current = terminalHistoryIndexRef.current;
+                    const next =
+                      current === null
+                        ? history.length - 1
+                        : Math.max(0, current - 1);
+                    terminalHistoryIndexRef.current = next;
+                    setTerminalInput(history[next]);
+                  } else if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    const history = terminalHistoryRef.current;
+                    if (!history.length) return;
+                    const current = terminalHistoryIndexRef.current;
+                    if (current === null) return;
+                    const next = current + 1;
+                    if (next >= history.length) {
+                      terminalHistoryIndexRef.current = null;
+                      setTerminalInput("");
+                    } else {
+                      terminalHistoryIndexRef.current = next;
+                      setTerminalInput(history[next]);
+                    }
+                  }
+                }}
+                disabled={terminalStatus !== "running"}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={
+                  terminalStatus === "running"
+                    ? "Type a command and press Enter"
+                    : terminalStatus === "starting"
+                      ? "Starting shell…"
+                      : "Shell closed"
+                }
+              />
+            </form>
           </div>
         )}
 

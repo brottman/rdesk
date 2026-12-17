@@ -57,6 +57,7 @@ interface SessionTab {
   info: ConnectInfo;
   reconnect?: ReconnectTarget;
   reconnecting?: boolean;
+  openTerminal?: boolean;
 }
 
 /** Wake-on-LAN polling interval and total wait for a sleeping host. */
@@ -766,7 +767,7 @@ export default function App() {
         setApprovalWaiting(null);
         setSessions((current) => [
           ...current.filter((session) => session.info.viewerId !== info.viewerId),
-          { info, reconnect },
+          { info, reconnect, openTerminal: latest.openTerminal },
         ]);
         setActiveViewerId(info.viewerId);
         notify(`Connected to ${info.hostname}`, "success");
@@ -923,6 +924,7 @@ export default function App() {
       hostId?: string;
       version?: string;
       preset?: PresetId;
+      openTerminal?: boolean;
     }) => {
       const id = --pendingSeq.current;
       const pending: PendingSession = {
@@ -940,6 +942,7 @@ export default function App() {
         error: null,
         mac: readMac(wolKey(request.hostId || "", request.target)),
         saved: false,
+        openTerminal: request.openTerminal,
       };
       pendingSessionsRef.current = [...pendingSessionsRef.current, pending];
       setPendingSessions(pendingSessionsRef.current);
@@ -1013,6 +1016,31 @@ export default function App() {
   const openRestartDialog = useCallback((request: MachineRestartRequest) => {
     setRestartRequest(request);
   }, []);
+
+  const terminalFromTab = useCallback(
+    (viewerId: number) => {
+      const session = sessionsRef.current.find(
+        (item) => item.info.viewerId === viewerId,
+      );
+      if (session) {
+        setActiveViewerId(viewerId);
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent("rdesk-open-terminal", {
+              detail: { viewerId: session.info.viewerId },
+            }),
+          );
+        }, 50);
+        return;
+      }
+      const pending = pendingSessionsRef.current.find((item) => item.id === viewerId);
+      if (pending) {
+        patchPending(pending.id, { openTerminal: true });
+        notify("The remote CLI will open when the connection is ready.", "info");
+      }
+    },
+    [notify, patchPending],
+  );
 
   const restartFromTab = useCallback((viewerId: number) => {
     const session = sessionsRef.current.find(
@@ -1293,6 +1321,7 @@ export default function App() {
               else closeSession(id);
             }}
             onRestart={restartFromTab}
+            onTerminal={terminalFromTab}
             onNew={() => {
               setActiveViewerId(null);
               setPage("home");
@@ -1368,6 +1397,7 @@ export default function App() {
                   active={isActive}
                   reconnecting={session.reconnecting}
                   viewOnly={viewOnly}
+                  autoOpenTerminal={!!session.openTerminal}
                   mobile={isMobilePlatform(local?.platform)}
                   viewerVersion={local?.version || ""}
                   onViewOnlyChange={setViewOnly}

@@ -143,6 +143,14 @@ pub enum ClientMsg {
     },
     /// Brings up the Windows secure attention sequence (Ctrl+Alt+Del).
     SendSas,
+    /// Starts an interactive remote CLI: PowerShell on Windows, bash on Linux.
+    ShellStart,
+    /// Sends one line of input to the active remote CLI.
+    ShellInput {
+        data: String,
+    },
+    /// Stops the active remote CLI.
+    ShellStop,
     /// The viewer dropped a video frame; ask the host for a fresh keyframe.
     RequestKeyframe,
     /// Viewer-side diagnostics surfaced in the host log.
@@ -276,6 +284,10 @@ pub enum ServerMsg {
         /// download chunks with larger transfer chunks.
         #[serde(default)]
         file_transfer_v3: bool,
+        /// Remote CLI available on this host: "PowerShell" on Windows, "bash"
+        /// on Linux, or empty when the host cannot open one.
+        #[serde(default)]
+        shell: String,
     },
     Stats {
         fps: f32,
@@ -343,6 +355,18 @@ pub enum ServerMsg {
     RestartResult {
         ok: bool,
         #[serde(default)]
+        message: String,
+    },
+    /// The host started the requested remote CLI.
+    ShellStarted {
+        shell: String,
+    },
+    /// UTF-8 output from the remote CLI.
+    ShellOutput {
+        data: String,
+    },
+    /// The remote CLI exited or failed to start.
+    ShellExited {
         message: String,
     },
     /// The remote clipboard changed to this text.
@@ -646,6 +670,7 @@ mod tests {
             resume_token: "v1.token".to_string(),
             file_transfer_v2: true,
             file_transfer_v3: true,
+            shell: "bash".to_string(),
         };
         let value = serde_json::to_value(&msg).unwrap();
         assert_eq!(value["secureLogin"], true);
@@ -655,6 +680,7 @@ mod tests {
         assert_eq!(value["resumeToken"], "v1.token");
         assert_eq!(value["fileTransferV2"], true);
         assert_eq!(value["fileTransferV3"], true);
+        assert_eq!(value["shell"], "bash");
     }
 
     #[test]
@@ -669,6 +695,34 @@ mod tests {
         assert_eq!(value["type"], "update_result");
         assert_eq!(value["ok"], true);
         assert_eq!(value["message"], "Updating");
+    }
+
+    #[test]
+    fn shell_commands_and_output_round_trip() {
+        let start: ClientMsg = serde_json::from_str(r#"{"t":"shell_start"}"#).unwrap();
+        assert!(matches!(start, ClientMsg::ShellStart));
+        let input: ClientMsg =
+            serde_json::from_str(r#"{"t":"shell_input","data":"dir\n"}"#).unwrap();
+        assert!(matches!(input, ClientMsg::ShellInput { data } if data == "dir\n"));
+        let stop: ClientMsg = serde_json::from_str(r#"{"t":"shell_stop"}"#).unwrap();
+        assert!(matches!(stop, ClientMsg::ShellStop));
+        let started = ServerMsg::ShellStarted {
+            shell: "PowerShell".to_string(),
+        };
+        let value = serde_json::to_value(&started).unwrap();
+        assert_eq!(value["type"], "shell_started");
+        assert_eq!(value["shell"], "PowerShell");
+        let output = ServerMsg::ShellOutput {
+            data: "ok\n".to_string(),
+        };
+        let value = serde_json::to_value(&output).unwrap();
+        assert_eq!(value["type"], "shell_output");
+        assert_eq!(value["data"], "ok\n");
+        let exited = ServerMsg::ShellExited {
+            message: "PowerShell exited".to_string(),
+        };
+        let value = serde_json::to_value(&exited).unwrap();
+        assert_eq!(value["type"], "shell_exited");
     }
 
     #[test]

@@ -69,6 +69,7 @@ pub mod ipc;
 pub mod power;
 pub mod protocol;
 pub mod relay;
+pub mod shell;
 pub mod updates;
 pub mod sas;
 pub mod util;

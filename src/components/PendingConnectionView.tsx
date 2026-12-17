@@ -41,6 +41,8 @@ export interface PendingSession {
   mac: string;
   /** The current password came from the saved-device vault. */
   saved: boolean;
+  /** Open the remote CLI as soon as this connection becomes live. */
+  openTerminal?: boolean;
 }
 
 export function PendingConnectionView({

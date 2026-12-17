@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Monitor, Plus, RotateCcw, X } from "lucide-react";
+import { Monitor, Plus, RotateCcw, Terminal, X } from "lucide-react";
 import { ContextMenu } from "./ContextMenu";
 
 export interface SessionTabItem {
@@ -14,6 +14,7 @@ export function SessionTabs({
   onSelect,
   onClose,
   onRestart,
+  onTerminal,
   onNew,
 }: {
   sessions: SessionTabItem[];
@@ -21,6 +22,7 @@ export function SessionTabs({
   onSelect: (viewerId: number) => void;
   onClose: (viewerId: number) => void;
   onRestart: (viewerId: number) => void;
+  onTerminal: (viewerId: number) => void;
   onNew: () => void;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number; viewerId: number } | null>(
@@ -89,6 +91,11 @@ export function SessionTabs({
           position={{ x: menu.x, y: menu.y }}
           onClose={() => setMenu(null)}
           items={[
+            {
+              label: "Open CLI",
+              icon: <Terminal size={14} />,
+              onSelect: () => onTerminal(menu.viewerId),
+            },
             {
               label: "Restart machine",
               icon: <RotateCcw size={14} />,

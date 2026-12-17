@@ -72,6 +72,8 @@ pub struct RemoteHello {
     pub file_transfer_v2: bool,
     /// The host supports larger chunks and batched transfer messages.
     pub file_transfer_v3: bool,
+    /// Remote CLI name ("PowerShell" or "bash"), empty when unsupported.
+    pub shell: String,
 }
 
 pub struct Prepared {
@@ -504,6 +506,7 @@ async fn connect_once(
             resume_token,
             file_transfer_v2,
             file_transfer_v3,
+            shell,
         })) => RemoteHello {
             host_id: if host_id.is_empty() {
                 target.to_string()
@@ -524,6 +527,7 @@ async fn connect_once(
             resume_token,
             file_transfer_v2,
             file_transfer_v3,
+            shell,
         },
         Ok(Ok(other)) => {
             return Err(format!(
@@ -858,6 +862,7 @@ pub async fn run(
             "resumeToken": hello.resume_token,
             "fileTransferV2": hello.file_transfer_v2,
             "fileTransferV3": hello.file_transfer_v3,
+            "shell": hello.shell,
         })
         .to_string(),
     ));
@@ -1071,6 +1076,24 @@ pub async fn run(
                                     "message": message,
                                 }).to_string()));
                             }
+                            Ok(ServerMsg::ShellStarted { shell }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "shell_started",
+                                    "shell": shell,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::ShellOutput { data }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "shell_output",
+                                    "data": data,
+                                }).to_string()));
+                            }
+                            Ok(ServerMsg::ShellExited { message }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "shell_exited",
+                                    "message": message,
+                                }).to_string()));
+                            }
                             Ok(ServerMsg::Clipboard { text }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "clipboard",
@@ -1209,6 +1232,9 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::Info { .. } => "info",
         ServerMsg::UpdateResult { .. } => "update result",
         ServerMsg::RestartResult { .. } => "restart result",
+        ServerMsg::ShellStarted { .. } => "shell started",
+        ServerMsg::ShellOutput { .. } => "shell output",
+        ServerMsg::ShellExited { .. } => "shell exited",
         ServerMsg::Clipboard { .. } => "clipboard",
         ServerMsg::FileList { .. } => "file list",
         ServerMsg::FileStart { .. } => "file start",

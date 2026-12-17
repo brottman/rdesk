@@ -23,6 +23,7 @@ use crate::files;
 use crate::input::{InputState, InputWorker};
 use crate::io::BoxedIo;
 use crate::protocol::{CaptureSettings, ClientMsg, DisplayInfo, Frame, FrameRegion, ServerMsg};
+use crate::shell::{self, ShellSession};
 use crate::util;
 
 /// The subset of the host configuration a single session needs. The service
@@ -799,6 +800,7 @@ pub async fn session(
         resume_token,
         file_transfer_v2: true,
         file_transfer_v3: true,
+        shell: shell::shell_name().to_string(),
     };
     let hello_json =
         serde_json::to_vec(&hello).map_err(|e| format!("Could not encode the host hello: {e}"))?;
@@ -1155,6 +1157,7 @@ pub async fn session(
     clipboard_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_clipboard = crate::clipboard::get();
     let mut uploads: HashMap<u64, UploadState> = HashMap::new();
+    let mut active_shell: Option<ShellSession> = None;
     let downloads: Arc<Mutex<HashMap<u64, Arc<DownloadControl>>>> =
         Arc::new(Mutex::new(HashMap::new()));
     // Liveness: current viewers ping every two seconds. Once a ping has been
@@ -1362,6 +1365,55 @@ pub async fn session(
                             };
                             events.log(message.clone());
                             let _ = ctrl_tx.send(ServerMsg::Info { message });
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::ShellStart)) => {
+                        if !allow_input.load(Ordering::Relaxed) {
+                            events.log(
+                                "viewer requested remote CLI but host input is disabled"
+                                    .to_string(),
+                            );
+                            let _ = ctrl_tx.send(ServerMsg::ShellExited {
+                                message: "Remote CLI requires full-control input on the host"
+                                    .to_string(),
+                            });
+                        } else {
+                            if let Some(mut previous) = active_shell.take() {
+                                previous.stop();
+                            }
+                            match ShellSession::spawn(ctrl_tx.clone()) {
+                                Ok(session) => {
+                                    let name = session.name().to_string();
+                                    active_shell = Some(session);
+                                    events.log(format!("viewer opened a remote {name} CLI"));
+                                    let _ = ctrl_tx.send(ServerMsg::ShellStarted { shell: name });
+                                }
+                                Err(err) => {
+                                    let message = format!("Could not open remote CLI: {err}");
+                                    events.log(message.clone());
+                                    let _ = ctrl_tx.send(ServerMsg::ShellExited { message });
+                                }
+                            }
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::ShellInput { data })) => {
+                        if allow_input.load(Ordering::Relaxed) && data.len() <= 32 * 1024 {
+                            if let Some(mut session) = active_shell.take() {
+                                if let Err(err) = session.write(&data).await {
+                                    events.log(format!("remote CLI write failed: {err}"));
+                                    let _ = ctrl_tx.send(ServerMsg::ShellExited {
+                                        message: format!("Remote CLI failed: {err}"),
+                                    });
+                                } else {
+                                    active_shell = Some(session);
+                                }
+                            }
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::ShellStop)) => {
+                        if let Some(mut session) = active_shell.take() {
+                            session.stop();
+                            events.log("viewer closed the remote CLI".to_string());
                         }
                     }
                     Some(ViewerInput::Message(ClientMsg::RequestKeyframe)) => {
@@ -1954,6 +2006,9 @@ pub async fn session(
         }
     };
 
+    if let Some(mut session) = active_shell.take() {
+        session.stop();
+    }
     reader_task.abort();
     capture_stream.stop();
     if let Some(worker) = input_worker.as_mut() {

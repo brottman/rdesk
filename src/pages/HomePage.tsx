@@ -18,6 +18,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Square,
+  Terminal,
 } from "lucide-react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ContextMenu } from "../components/ContextMenu";
@@ -127,6 +128,7 @@ interface HomePageProps {
     hostname?: string;
     hostId?: string;
     version?: string;
+    openTerminal?: boolean;
   }) => void;
   onRestartMachine: (request: MachineRestartRequest) => void;
   savedDevices: SavedDevice[];
@@ -189,6 +191,7 @@ export function HomePage({
     target: string;
     hostId: string;
     hostname: string;
+    entry: HostEntry;
   } | null>(null);
   const [testingRelay, setTestingRelay] = useState(false);
   const [relayCheck, setRelayCheck] = useState<{ ok: boolean; text: string } | null>(
@@ -475,29 +478,36 @@ export function HomePage({
     }
   }
 
-  function chooseNearby(peer: Peer) {
+  function chooseNearby(peer: Peer, openTerminal = false) {
     onOpenConnection({
       target: `${peer.ip}:${peer.port}`,
       hostname: peer.hostname,
       hostId: peer.id,
+      openTerminal,
     });
   }
 
-  function chooseRecent(item: RecentSession) {
+  function chooseRecent(item: RecentSession, openTerminal = false) {
     onOpenConnection({
       target: item.target,
       hostname: item.label,
       hostId: item.hostId || undefined,
+      openTerminal,
     });
   }
 
-  function chooseRelayDevice(device: RelayDevice, forceRelay = false) {
+  function chooseRelayDevice(
+    device: RelayDevice,
+    forceRelay = false,
+    openTerminal = false,
+  ) {
     if (device.busy) return;
     onOpenConnection({
       target: forceRelay ? `relay:${device.id}` : device.id,
       hostname: device.name || "Unnamed device",
       hostId: device.id,
       version: device.version || undefined,
+      openTerminal,
     });
   }
 
@@ -582,19 +592,24 @@ export function HomePage({
     setTarget("");
   }
 
-  function openHostEntry(entry: HostEntry, forceRelay = false) {
+  function openHostEntry(
+    entry: HostEntry,
+    forceRelay = false,
+    openTerminal = false,
+  ) {
     if (entry.relay) {
-      chooseRelayDevice(entry.relay, forceRelay);
+      chooseRelayDevice(entry.relay, forceRelay, openTerminal);
     } else if (entry.peer) {
-      chooseNearby(entry.peer);
+      chooseNearby(entry.peer, openTerminal);
     } else if (entry.recent) {
-      chooseRecent(entry.recent);
+      chooseRecent(entry.recent, openTerminal);
     } else if (entry.book) {
       onOpenConnection({
         target: entry.book.target,
         hostname:
           entry.book.label || entry.book.hostId || entry.book.target,
         hostId: entry.book.hostId || undefined,
+        openTerminal,
       });
     }
   }
@@ -650,6 +665,7 @@ export function HomePage({
                   target: restart.target,
                   hostId: restart.hostId,
                   hostname: entry.name,
+                  entry,
                 });
               }}
             >
@@ -1344,6 +1360,11 @@ export function HomePage({
           position={{ x: restartMenu.x, y: restartMenu.y }}
           onClose={() => setRestartMenu(null)}
           items={[
+            {
+              label: "Open CLI",
+              icon: <Terminal size={14} />,
+              onSelect: () => openHostEntry(restartMenu.entry, false, true),
+            },
             {
               label: "Restart machine",
               icon: <RotateCcw size={14} />,
