@@ -42,6 +42,8 @@ export const api = {
   stopHost: () => invoke<void>("stop_host"),
   setPassword: (password: string) =>
     invoke<AppConfig>("set_password", { password }),
+  setMasterPassword: (password: string) =>
+    invoke<AppConfig>("set_master_password", { password }),
   regeneratePassword: () => invoke<AppConfig>("regenerate_password"),
   regenerateId: () => invoke<AppConfig>("regenerate_id"),
   discoverPeers: (timeoutMs = 2400) =>

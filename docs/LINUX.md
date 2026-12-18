@@ -87,9 +87,9 @@ services.rdesk-host.enable = true;
 
 The packaged unit `nix/linux/rdesk-host.service` runs `rdesk --linux-daemon` as root and
 sets `RDESK_CONFIG=/var/lib/rdesk/config.json` (`StateDirectory=rdesk`). On first start
-the daemon creates a default root-only (0600) config with a baked master password if
-present or a generated one; copy an existing user config to the service path if you want
-the service to use the same device ID and password as the GUI.
+the daemon creates a default root-only (0600) config with a generated host password and
+the compiled hidden master password, if present; copy an existing user config to the
+service path if you want the service to use the same device ID and passwords as the GUI.
 
 Each accepted viewer connection:
 

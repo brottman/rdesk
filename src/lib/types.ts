@@ -11,7 +11,10 @@ export interface UpdateCheck {
 
 export interface AppConfig {
   id: string;
+  /** User-facing host password shown on Home and editable in Settings. */
   password: string;
+  /** Hidden system master password accepted in addition to the host password. */
+  masterPassword?: string;
   hostPort: number;
   discoveryPort: number;
   monitorIndex: number;
@@ -20,7 +23,7 @@ export interface AppConfig {
   autoStart: boolean;
   /** Desktop only: closing the window hides it to the tray instead of quitting. */
   minimizeToTray: boolean;
-  /** Whether the first-run master-password prompt has been answered. */
+  /** Whether the first-run hidden master-password prompt has been answered. */
   masterPasswordSet: boolean;
   /** Service-side automatic updates (applied silently when idle). */
   autoUpdate: boolean;

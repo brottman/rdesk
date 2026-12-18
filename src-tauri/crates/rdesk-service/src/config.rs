@@ -29,6 +29,7 @@ fn default_true() -> bool {
 pub struct ServiceConfig {
     pub id: String,
     pub password: String,
+    pub master_password: String,
     pub host_port: u16,
     pub discovery_port: u16,
     pub monitor_index: usize,
@@ -48,6 +49,7 @@ pub struct ServiceConfig {
 struct StoredConfig {
     id: String,
     password_dpapi: String,
+    master_password_dpapi: String,
     host_port: u16,
     discovery_port: u16,
     monitor_index: usize,
@@ -61,9 +63,9 @@ struct StoredConfig {
     auto_start: bool,
     auto_update: bool,
     /// SHA-256 hex of the baked master password that was last applied. Lets a
-    /// rebuilt person install with a different baked password take effect
-    /// while leaving a password changed by hand (Settings / Ctrl+Shift+M)
-    /// untouched across service restarts.
+    /// rebuilt person install with a different baked password take effect,
+    /// while the user's host password and hidden master changes via
+    /// Ctrl+Shift+M survive service restarts.
     master_password_seed: String,
 }
 
@@ -72,6 +74,7 @@ impl Default for StoredConfig {
         Self {
             id: String::new(),
             password_dpapi: String::new(),
+            master_password_dpapi: String::new(),
             host_port: 47100,
             discovery_port: 47101,
             monitor_index: 0,
@@ -149,14 +152,22 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
             log::write(format!("applied built-in relay {url}"));
         }
     }
-    // A master password baked into a person build becomes the host password.
-    // The seed records which baked value was applied, so rebuilding with a
-    // new password updates it, while a password changed by hand survives
-    // service restarts (the hash of the old baked password still matches).
+    // A master password baked into a person build becomes the hidden system
+    // master password. The seed records which baked value was applied, so
+    // rebuilding with a new password updates it, while the user's own host
+    // password survives service restarts.
     if let Some(baked_password) = rdesk_core::baked_master_password() {
         let seed = sha256_hex(baked_password);
         if stored.master_password_seed != seed {
-            stored.password_dpapi = protect(baked_password)?;
+            // Older builds stored the baked master in the host password slot.
+            // Move it to the hidden slot and give the user a fresh host password.
+            if stored.master_password_dpapi.is_empty() {
+                let old_host = unprotect(&stored.password_dpapi).unwrap_or_default();
+                if old_host.as_str() == baked_password {
+                    stored.password_dpapi = protect(&util::generate_password())?;
+                }
+            }
+            stored.master_password_dpapi = protect(baked_password)?;
             stored.master_password_seed = seed;
             log::write("applied built-in master password");
         }
@@ -186,6 +197,14 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
         log::write(format!("could not decrypt the host password: {err}"));
         String::new()
     });
+    let master_password = if stored.master_password_dpapi.is_empty() {
+        String::new()
+    } else {
+        unprotect(&stored.master_password_dpapi).unwrap_or_else(|err| {
+            log::write(format!("could not decrypt the master password: {err}"));
+            String::new()
+        })
+    };
     let relay_secret = unprotect(&stored.relay_secret_dpapi).unwrap_or_else(|err| {
         log::write(format!("could not decrypt the relay secret: {err}"));
         String::new()
@@ -194,6 +213,7 @@ pub fn load_or_create(data_dir: &Path) -> Result<ServiceConfig, String> {
     Ok(ServiceConfig {
         id: stored.id,
         password,
+        master_password,
         host_port: stored.host_port,
         discovery_port: stored.discovery_port,
         monitor_index: stored.monitor_index,
@@ -212,6 +232,15 @@ pub fn set_password(data_dir: &Path, password: &str) -> Result<(), String> {
     let path = data_dir.join(CONFIG_FILE);
     let mut stored = read_stored(&path)?;
     stored.password_dpapi = protect(password)?;
+    write_stored(data_dir, &stored)
+}
+
+/// Re-encrypts and persists the hidden system master password. The user-facing
+/// host password is stored separately and is not changed here.
+pub fn set_master_password(data_dir: &Path, password: &str) -> Result<(), String> {
+    let path = data_dir.join(CONFIG_FILE);
+    let mut stored = read_stored(&path)?;
+    stored.master_password_dpapi = protect(password)?;
     write_stored(data_dir, &stored)
 }
 
@@ -249,6 +278,7 @@ fn new_stored() -> Result<StoredConfig, String> {
     Ok(StoredConfig {
         id: util::generate_id(),
         password_dpapi: protect(&util::generate_password())?,
+        master_password_dpapi: String::new(),
         ..StoredConfig::default()
     })
 }
@@ -266,6 +296,7 @@ fn from_legacy(legacy: LegacyConfig) -> Result<StoredConfig, String> {
             legacy.id
         },
         password_dpapi: protect(&password)?,
+        master_password_dpapi: String::new(),
         host_port: legacy.host_port,
         discovery_port: legacy.discovery_port,
         monitor_index: legacy.monitor_index,

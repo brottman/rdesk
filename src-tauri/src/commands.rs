@@ -78,10 +78,15 @@ pub struct SaveConfigResult {
     pub restart_required: bool,
 }
 
+fn non_empty_password(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 fn ui_config(config: &Config) -> UiConfig {
     UiConfig {
         id: config.id.clone(),
         password: config.password.clone(),
+        master_password: config.master_password.clone(),
         host_port: config.host_port,
         discovery_port: config.discovery_port,
         monitor_index: config.monitor_index,
@@ -129,6 +134,7 @@ fn merged_config(state: &AppState, service: &Arc<ServiceClient>) -> Config {
     if let Some(host) = service.config() {
         config.id = host.id;
         config.password = host.password;
+        config.master_password = host.master_password;
         config.host_port = host.host_port;
         config.discovery_port = host.discovery_port;
         config.monitor_index = host.monitor_index;
@@ -237,15 +243,25 @@ pub async fn save_config(
             current.viewer_preset
         };
         state.save_config(&app, &current)?;
-        let (_, restart_required) = service.set_config(ui_config(&config)).await?;
+        // The hidden master password is only changed through its dedicated
+        // command; a normal settings save must never overwrite or clear it.
+        let storage_master = service
+            .config()
+            .map(|host| host.master_password)
+            .unwrap_or_else(|| current.master_password.clone());
+        let mut service_input = config;
+        service_input.master_password = storage_master;
+        let (_, restart_required) = service.set_config(ui_config(&service_input)).await?;
         return Ok(SaveConfigResult {
             config: merged_config(&state, &service),
             restart_required,
         });
     }
 
-    let next = config.validate_for_save()?;
+    let mut next = config.validate_for_save()?;
     let current = state.config();
+    // Preserve the hidden master password across ordinary settings saves.
+    next.master_password = current.master_password.clone();
     let host_running = state
         .host
         .lock()
@@ -276,6 +292,11 @@ pub async fn save_config(
             .password
             .lock()
             .expect("host password lock poisoned") = next.password.clone();
+        *host
+            .master_password
+            .lock()
+            .expect("host master password lock poisoned") =
+            non_empty_password(&next.master_password);
     }
     update_host_status(&app, |status| {
         status.port = next.host_port;
@@ -372,6 +393,7 @@ pub async fn start_host(
     let input_enabled = Arc::new(AtomicBool::new(config.allow_input));
     let allow_multiple = Arc::new(AtomicBool::new(config.allow_multiple_viewers));
     let password = Arc::new(Mutex::new(config.password.clone()));
+    let master_password = Arc::new(Mutex::new(non_empty_password(&config.master_password)));
     let cancel = CancellationToken::new();
     let runtime_id = state.next_runtime_id();
     {
@@ -389,6 +411,7 @@ pub async fn start_host(
             input_enabled: input_enabled.clone(),
             allow_multiple: allow_multiple.clone(),
             password: password.clone(),
+            master_password: master_password.clone(),
         });
     }
 
@@ -402,6 +425,7 @@ pub async fn start_host(
     let host_cfg = host::HostConfig {
         id: config.id.clone(),
         password,
+        master_password,
         hostname: util::hostname(),
         port,
         discovery_port: config.discovery_port,
@@ -520,6 +544,33 @@ pub async fn set_password(
             .password
             .lock()
             .expect("host password lock poisoned") = password;
+    }
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn set_master_password(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
+    password: String,
+) -> Result<Config, String> {
+    if password.len() < 12 || password.len() > 64 {
+        return Err("Master password must be between 12 and 64 characters.".to_string());
+    }
+    if service.connected() {
+        service.set_master_password(password).await?;
+        return Ok(merged_config(&state, &service));
+    }
+    let mut config = state.config();
+    config.master_password = password.clone();
+    config.master_password_set = true;
+    state.save_config(&app, &config)?;
+    if let Some(host) = state.host.lock().expect("host lock poisoned").as_ref() {
+        *host
+            .master_password
+            .lock()
+            .expect("host master password lock poisoned") = non_empty_password(&password);
     }
     Ok(config)
 }

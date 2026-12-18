@@ -34,9 +34,11 @@ lock/sign-in screen and follow the active desktop session.
 - **No-password access**: the viewer asks the target to accept, and the target
   machine shows Accept/Deny with a matching 6-digit verification code. The
   viewer is admitted only if the host accepts.
-- **Optional password / master password** for unattended access: a correct
-  password (saved or typed) authorizes the connection without waiting for
-  approval on the host.
+- **Optional host password / hidden master password** for unattended access:
+  the user-facing host password shown on Home can be changed or regenerated
+  independently, and a correct password (saved or typed) authorizes the
+  connection without waiting for approval on the host. A separate hidden system
+  master password is also accepted as an alternate password when configured.
 - **LAN discovery** over UDP broadcast; connect with a 9-digit ID, or directly
   with `IP:port`. The Recent tab also scans the local network for nearby hosts.
 - **Wake-on-LAN**: if a sleeping or unreachable local host does not answer, the
@@ -334,9 +336,12 @@ npm run publish -- -NoPublish
 
 The build carries the relay inside the binary (the service and the app fill it in
 whenever no relay is saved yet, including a reinstall over an older config), and
-the master password becomes the host password (the first-run password prompt is
-skipped; rebuilding with a different password updates machines on the next
-service start, while a password changed by hand survives restarts). Such a build
+the compiled master password becomes the hidden system master password, separate
+from the user-facing host password shown on Home. Either password authenticates a
+connection; the first-run master-password prompt is skipped. Rebuilding with a
+different master password updates it on machines at the next service start, while
+the user's own host password and a master password changed by hand survive
+restarts. Such a build
 is local-only: `scripts/release.mjs` refuses to publish a baked-relay/baked-password
 build to GitHub. A convenient label is `rdesk-<version>-relay-<hash>.exe`, where
 `<hash>` is a short SHA-256 of the relay URL and secret. The hash is only a label,
@@ -495,6 +500,8 @@ See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
   app config directory (`%APPDATA%\com.rdesk.desktop\config.json` on Windows,
   `~/.config/com.rdesk.desktop/config.json` on Linux) so the host can display it.
   Protect the account with BitLocker/ACLs and do not reuse a sensitive password.
+  The hidden system master password is stored in the same local config (in the
+  Windows service it is machine-scoped DPAPI-encrypted like the host password).
 - Passwords saved for remote machines are **not** stored in plaintext. On Windows,
   `saved_devices.json` contains only Windows DPAPI ciphertext, scoped to the current
   user. On Linux the records are encrypted with AES-256-GCM using a random key in

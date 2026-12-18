@@ -140,8 +140,8 @@ export default function App() {
   const masterPwPrompted = useRef(false);
 
   // Deliberately unadvertised: Ctrl+Shift+M (while the app is focused and
-  // not typing in a field) reopens the master-password dialog in change
-  // mode. There is no menu item or button for it anywhere.
+  // not typing in a field) reopens the hidden system master-password dialog in
+  // change mode. There is no menu item or button for it anywhere.
   useEffect(() => {
     if (!local || isMobilePlatform(local.platform)) return;
     const handler = (event: KeyboardEvent) => {
@@ -168,8 +168,9 @@ export default function App() {
   }, [local]);
 
   // First run (or first launch after upgrading an install that predates the
-  // master-password setup): offer to replace the generated host password
-  // with a deliberate master password, once per launch until answered.
+  // master-password setup): offer to set the hidden system master password
+  // separately from the user-facing host password, once per launch until
+  // answered.
   useEffect(() => {
     if (masterPwPrompted.current) return;
     if (!config || config.masterPasswordSet) return;
@@ -180,15 +181,15 @@ export default function App() {
   }, [config, local]);
 
   const submitMasterPassword = async (password: string) => {
-    await api.setPassword(password);
+    await api.setMasterPassword(password);
     const fresh = await api.getConfig();
     const result = await api.saveConfig({ ...fresh, masterPasswordSet: true });
     setConfig(result.config);
     setMasterPwOpen(false);
     notify(
       masterPwMode === "change"
-        ? "Master password changed. Use the new password for future connections."
-        : "Master password set. Use it to connect to this computer without an approval prompt.",
+        ? "Master password changed. The host password on Home was not changed."
+        : "Master password set separately from the host password on Home.",
       "success",
     );
   };
@@ -291,13 +292,13 @@ export default function App() {
     }
   }, [local?.serviceMode, notify, rememberPublishedVersion]);
 
-  // Global shortcut: Ctrl+Alt+V (Cmd+Alt+V on macOS) toggles full control
-  // versus view-only for the entire app, including before any session exists.
-  // Capture phase keeps the combination away from the remote viewer stage.
+  // Global shortcut: Ctrl+Shift+V toggles full control versus view-only for
+  // the entire app, including before any session exists. Capture phase keeps
+  // the combination away from the remote viewer stage.
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.repeat) return;
-      if (!(event.ctrlKey || event.metaKey) || !event.altKey || event.shiftKey) {
+      if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
         return;
       }
       if (event.code !== "KeyV" && event.key.toLowerCase() !== "v") return;
@@ -318,13 +319,13 @@ export default function App() {
     return () => window.removeEventListener("keydown", handler, true);
   }, [notify]);
 
-  // Global shortcut: Ctrl+Alt+R (Cmd+Alt+R on macOS) enables or disables
-  // remote update mode. While enabled, Home shows the Relay tab and only that
-  // tab shows one-click Update actions for older online hosts.
+  // Global shortcut: Ctrl+Shift+R enables or disables remote update mode.
+  // While enabled, Home shows the Relay tab and only that tab shows one-click
+  // Update actions for older online hosts.
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.repeat) return;
-      if (!(event.ctrlKey || event.metaKey) || !event.altKey || event.shiftKey) {
+      if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
         return;
       }
       if (event.code !== "KeyR" && event.key.toLowerCase() !== "r") return;

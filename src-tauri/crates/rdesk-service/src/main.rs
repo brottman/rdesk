@@ -281,6 +281,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
     let ui_config = UiConfig {
         id: config.id.clone(),
         password: config.password.clone(),
+        master_password: config.master_password.clone(),
         host_port: config.host_port,
         discovery_port: config.discovery_port,
         monitor_index: config.monitor_index,

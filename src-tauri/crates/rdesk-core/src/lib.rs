@@ -34,11 +34,12 @@ pub fn baked_relay() -> Option<(&'static str, &'static str)> {
     (!url.is_empty() && !secret.is_empty()).then_some((url, secret))
 }
 
-/// Master password compiled into this build with `RDESK_MASTER_PASSWORD`.
+/// Hidden system master password compiled into this build with
+/// `RDESK_MASTER_PASSWORD`.
 ///
-/// Person installs use this so every machine starts with the same host
-/// password (12 to 64 characters) and the first-run password prompt is
-/// skipped. Like the relay secret, it is recoverable from the binary.
+/// Person installs use this so every machine starts with the same hidden
+/// master password (12 to 64 characters), accepted in addition to the user's
+/// own host password. Like the relay secret, it is recoverable from the binary.
 pub const BAKED_MASTER_PASSWORD: &str = match option_env!("RDESK_MASTER_PASSWORD") {
     Some(password) => password,
     None => "",

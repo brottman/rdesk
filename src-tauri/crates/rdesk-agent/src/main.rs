@@ -85,9 +85,15 @@ async fn run_once(log_path: &PathBuf) -> Result<(), String> {
     let allow_input = Arc::new(AtomicBool::new(start.allow_input));
     let control = connect_control(log_path, allow_input.clone()).await;
     let monitor = pick_monitor(start.monitor)?;
+    let master_password = if start.master_password.is_empty() {
+        None
+    } else {
+        Some(start.master_password)
+    };
     let config = SessionConfig {
         id: start.id,
         password: Arc::new(Mutex::new(start.password)),
+        master_password: Arc::new(Mutex::new(master_password)),
         hostname: start.hostname,
         monitor,
         allow_input: allow_input.clone(),

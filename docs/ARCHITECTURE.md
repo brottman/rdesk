@@ -500,8 +500,9 @@ The `connect-src` CSP allows only `ws://127.0.0.1:*` (plus the Vite dev origin).
 
 ## Configuration and state
 
-- `%APPDATA%\com.rdesk.desktop\config.json` stores ID, host password, ports, monitor
-  index, input policy, auto-start, relay URL/secret, and default viewer preset.
+- `%APPDATA%\com.rdesk.desktop\config.json` stores ID, host password, hidden master
+  password, ports, monitor index, auto-start, relay URL/secret, and default viewer
+  preset.
 - `%APPDATA%\com.rdesk.desktop\saved_devices.json` stores remote machine labels,
   targets, and **DPAPI-encrypted** viewer passwords, keyed by the host's 9-digit ID. The
   host includes its ID in the encrypted `Hello` message so saved credentials follow the

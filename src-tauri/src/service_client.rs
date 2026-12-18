@@ -24,6 +24,8 @@ pub struct ServiceClient {
     request_seq: AtomicU64,
     pending_passwords:
         Mutex<HashMap<String, oneshot::Sender<Result<UiConfig, String>>>>,
+    pending_master_passwords:
+        Mutex<HashMap<String, oneshot::Sender<Result<UiConfig, String>>>>,
     pending_config:
         Mutex<HashMap<String, oneshot::Sender<Result<(UiConfig, bool), String>>>>,
     pending_restart: Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>,
@@ -41,6 +43,7 @@ impl ServiceClient {
             ready: Arc::new(Notify::new()),
             request_seq: AtomicU64::new(0),
             pending_passwords: Mutex::new(HashMap::new()),
+            pending_master_passwords: Mutex::new(HashMap::new()),
             pending_config: Mutex::new(HashMap::new()),
             pending_restart: Mutex::new(HashMap::new()),
             pending_updates: Mutex::new(HashMap::new()),
@@ -136,6 +139,49 @@ impl ServiceClient {
                     pending.remove(&request_id);
                 }
                 Err("Timed out waiting for the service to change the password.".to_string())
+            }
+        }
+    }
+
+    /// Changes the hidden system master password held by the service. The
+    /// user-facing host password is untouched.
+    pub async fn set_master_password(&self, password: String) -> Result<UiConfig, String> {
+        if !self.connected() {
+            return Err("The rDesk Windows service is not connected.".to_string());
+        }
+        let request_id = format!(
+            "{}-{}",
+            std::process::id(),
+            self.request_seq.fetch_add(1, Ordering::Relaxed)
+        );
+        let (sender, receiver) = oneshot::channel();
+        self.pending_master_passwords
+            .lock()
+            .map_err(|_| "The service request state is unavailable.".to_string())?
+            .insert(request_id.clone(), sender);
+
+        if self
+            .tx
+            .send(UiRequest::SetMasterPassword {
+                request_id: request_id.clone(),
+                password,
+            })
+            .is_err()
+        {
+            if let Ok(mut pending) = self.pending_master_passwords.lock() {
+                pending.remove(&request_id);
+            }
+            return Err("The rDesk Windows service is not connected.".to_string());
+        }
+
+        match tokio::time::timeout(Duration::from_secs(5), receiver).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("The service closed the master password request.".to_string()),
+            Err(_) => {
+                if let Ok(mut pending) = self.pending_master_passwords.lock() {
+                    pending.remove(&request_id);
+                }
+                Err("Timed out waiting for the service to change the master password.".to_string())
             }
         }
     }
@@ -322,6 +368,13 @@ async fn run(
                 ));
             }
         }
+        if let Ok(mut pending) = client.pending_master_passwords.lock() {
+            for (_, sender) in pending.drain() {
+                let _ = sender.send(Err(
+                    "The rDesk Windows service disconnected.".to_string()
+                ));
+            }
+        }
         if let Ok(mut pending) = client.pending_config.lock() {
             for (_, sender) in pending.drain() {
                 let _ = sender.send(Err(
@@ -436,6 +489,17 @@ fn handle_event(app: &AppHandle, client: &ServiceClient, event: UiEvent) {
                 }
             }
         }
+        UiEvent::MasterPasswordSet { request_id, config } => {
+            if let Ok(mut slot) = client.config.lock() {
+                *slot = Some(config.clone());
+            }
+            client.ready.notify_waiters();
+            if let Ok(mut pending) = client.pending_master_passwords.lock() {
+                if let Some(sender) = pending.remove(&request_id) {
+                    let _ = sender.send(Ok(config));
+                }
+            }
+        }
         UiEvent::RequestError { request_id, message } => {
             let mut resolved = false;
             if let Ok(mut pending) = client.pending_config.lock() {
@@ -446,6 +510,14 @@ fn handle_event(app: &AppHandle, client: &ServiceClient, event: UiEvent) {
             }
             if !resolved {
                 if let Ok(mut pending) = client.pending_passwords.lock() {
+                    if let Some(sender) = pending.remove(&request_id) {
+                        let _ = sender.send(Err(message.clone()));
+                        resolved = true;
+                    }
+                }
+            }
+            if !resolved {
+                if let Ok(mut pending) = client.pending_master_passwords.lock() {
                     if let Some(sender) = pending.remove(&request_id) {
                         let _ = sender.send(Err(message.clone()));
                         resolved = true;

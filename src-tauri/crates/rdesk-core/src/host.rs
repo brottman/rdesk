@@ -33,6 +33,8 @@ use crate::util;
 pub struct SessionConfig {
     pub id: String,
     pub password: Arc<Mutex<String>>,
+    /// Hidden system master password accepted in addition to the host password.
+    pub master_password: Arc<Mutex<Option<String>>>,
     pub hostname: String,
     pub monitor: Monitor,
     pub allow_input: Arc<AtomicBool>,
@@ -41,6 +43,37 @@ pub struct SessionConfig {
     /// Use the desktop-following GDI backend and the dedicated input thread.
     /// The service agent sets this; the portable app keeps the WGC path.
     pub desktop_following: bool,
+}
+
+/// Every password currently accepted by the host: the user's host password and,
+/// when configured, the hidden system master password.
+fn accepted_passwords(cfg: &SessionConfig) -> Vec<String> {
+    let host = cfg
+        .password
+        .lock()
+        .expect("host password lock poisoned")
+        .clone();
+    let master = cfg
+        .master_password
+        .lock()
+        .expect("host master password lock poisoned")
+        .clone();
+    let mut passwords = Vec::with_capacity(2);
+    if !host.is_empty() {
+        passwords.push(host.clone());
+    }
+    if let Some(master) = master {
+        if !master.is_empty() && master != host {
+            passwords.push(master);
+        }
+    }
+    passwords
+}
+
+fn verify_any_password(cfg: &SessionConfig, intro: &crate::crypto::Intro, proof: &[u8]) -> bool {
+    let passwords = accepted_passwords(cfg);
+    let refs: Vec<&str> = passwords.iter().map(String::as_str).collect();
+    crypto::verify_password_proof_any(&refs, intro, proof)
 }
 
 pub fn monitor_label(monitor: &Monitor) -> String {
@@ -938,9 +971,11 @@ pub async fn session(
     let mut resumed_session_id = None;
     let key = match mode {
         crypto::MODE_PASSWORD => {
+            let passwords = accepted_passwords(&cfg);
+            let refs: Vec<&str> = passwords.iter().map(String::as_str).collect();
             match timeout(
                 Duration::from_secs(12),
-                crypto::password_host_finish(&mut reader, &host_password, &host_intro.intro),
+                crypto::password_host_finish(&mut reader, &refs, &host_intro.intro),
             )
             .await
             {
@@ -1071,14 +1106,7 @@ pub async fn session(
                 let password_ok = password_proof
                     .as_deref()
                     .and_then(|encoded| BASE64.decode(encoded).ok())
-                    .map(|proof| {
-                        let password = cfg
-                            .password
-                            .lock()
-                            .expect("host password lock poisoned")
-                            .clone();
-                        crypto::verify_password_proof(&password, &intro, &proof)
-                    })
+                    .map(|proof| verify_any_password(&cfg, &intro, &proof))
                     .unwrap_or(false);
                 (viewer_name, password_ok)
             }
@@ -1115,12 +1143,7 @@ pub async fn session(
                         match input_rx.recv().await {
                             Some(ViewerInput::Message(ClientMsg::PasswordProof { proof })) => {
                                 if let Ok(proof) = BASE64.decode(proof) {
-                                    let password = cfg
-                                        .password
-                                        .lock()
-                                        .expect("host password lock poisoned")
-                                        .clone();
-                                    if crypto::verify_password_proof(&password, &intro, &proof) {
+                                    if verify_any_password(&cfg, &intro, &proof) {
                                         break true;
                                     }
                                 }

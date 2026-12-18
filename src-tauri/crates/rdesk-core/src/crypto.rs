@@ -198,22 +198,29 @@ where
     Ok(())
 }
 
-/// Host side of password mode: read and verify the viewer's password proof.
+/// Host side of password mode: read the viewer's password proof and match it
+/// against any accepted password (the host password or the hidden master
+/// password).
 pub async fn password_host_finish<R>(
     reader: &mut R,
-    password: &str,
+    passwords: &[&str],
     intro: &Intro,
 ) -> Result<[u8; 32], CryptoError>
 where
     R: AsyncRead + Unpin,
 {
-    let key = derive_key(password, &intro.salt);
     let mut proof = [0u8; 32];
     reader.read_exact(&mut proof).await?;
-    if !verify_proof(&key, &intro.host_public, &proof) {
-        return Err(CryptoError::Authentication);
+    for password in passwords {
+        if password.is_empty() {
+            continue;
+        }
+        let key = derive_key(password, &intro.salt);
+        if verify_proof(&key, &intro.host_public, &proof) {
+            return Ok(key);
+        }
     }
-    Ok(key)
+    Err(CryptoError::Authentication)
 }
 
 /// Viewer side of password mode: send the proof for the derived key.
@@ -246,6 +253,14 @@ pub fn verify_password_proof(password: &str, intro: &Intro, proof: &[u8]) -> boo
     };
     let key = derive_key(password, &intro.salt);
     verify_proof(&key, &intro.host_public, proof)
+}
+
+/// Verifies a password proof against any accepted password.
+pub fn verify_password_proof_any(passwords: &[&str], intro: &Intro, proof: &[u8]) -> bool {
+    passwords
+        .iter()
+        .filter(|password| !password.is_empty())
+        .any(|password| verify_password_proof(password, intro, proof))
 }
 
 fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
@@ -680,7 +695,7 @@ mod tests {
             let (mut r, mut w) = tokio::io::split(server);
             let host = write_intro(&mut w).await.unwrap();
             assert_eq!(read_mode(&mut r).await.unwrap(), MODE_PASSWORD);
-            let key = password_host_finish(&mut r, "correct horse", &host.intro)
+            let key = password_host_finish(&mut r, &["correct horse"], &host.intro)
                 .await
                 .unwrap();
             let crypto = ChannelCrypto::new(&key);
@@ -733,13 +748,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn password_mode_accepts_either_accepted_password() {
+        let (mut client, server) = duplex(4096);
+        let server_task = tokio::spawn(async move {
+            let (mut r, mut w) = tokio::io::split(server);
+            let host = write_intro(&mut w).await.unwrap();
+            assert_eq!(read_mode(&mut r).await.unwrap(), MODE_PASSWORD);
+            password_host_finish(&mut r, &["host password", "master password"], &host.intro)
+                .await
+                .unwrap()
+        });
+        let (mut r, mut w) = tokio::io::split(&mut client);
+        let intro = read_intro(&mut r).await.unwrap();
+        let key = password_viewer_finish(&mut w, "master password", &intro)
+            .await
+            .unwrap();
+        assert_eq!(server_task.await.unwrap(), key);
+    }
+
+    #[test]
+    fn any_password_proof_accepts_either_candidate() {
+        let intro = Intro {
+            salt: util::random_bytes(),
+            host_public: [7u8; 32],
+        };
+        let proof = password_proof("master password", &intro);
+        assert!(verify_password_proof_any(
+            &["host password", "master password"],
+            &intro,
+            &proof
+        ));
+        assert!(!verify_password_proof_any(
+            &["host password", "other master"],
+            &intro,
+            &proof
+        ));
+    }
+
+    #[tokio::test]
     async fn wrong_password_fails() {
         let (mut client, server) = duplex(4096);
         let server_task = tokio::spawn(async move {
             let (mut r, mut w) = tokio::io::split(server);
             let host = write_intro(&mut w).await.unwrap();
             assert_eq!(read_mode(&mut r).await.unwrap(), MODE_PASSWORD);
-            password_host_finish(&mut r, "right", &host.intro).await
+            password_host_finish(&mut r, &["right"], &host.intro).await
         });
         let (mut r, mut w) = tokio::io::split(&mut client);
         let intro = read_intro(&mut r).await.unwrap();

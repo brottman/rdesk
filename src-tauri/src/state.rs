@@ -81,6 +81,7 @@ pub struct HostRuntime {
     pub input_enabled: Arc<AtomicBool>,
     pub allow_multiple: Arc<AtomicBool>,
     pub password: Arc<Mutex<String>>,
+    pub master_password: Arc<Mutex<Option<String>>>,
 }
 
 pub struct ViewerRuntime {

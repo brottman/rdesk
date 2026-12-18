@@ -5,10 +5,9 @@ import { errorText } from "../lib/api";
 const MIN_LENGTH = 12;
 
 /**
- * First-run setup: choose one master password for this computer instead of
- * the generated one. With the same master password set on every computer,
- * a viewer who knows it connects without an approval prompt on the host.
- * Skipping keeps the generated per-device password and never asks again.
+ * Hidden system master password editor. The master password is stored
+ * separately from the user-facing host password shown on Home; either one can
+ * authenticate a connection without an approval prompt on the host.
  */
 export function MasterPasswordDialog({
   open,
@@ -84,8 +83,8 @@ export function MasterPasswordDialog({
             </h2>
             <div className="modal-copy">
               {mode === "change"
-                ? "Enter a new master password for this computer. Anyone who knows it can connect over the relay without an approval prompt. Active viewers stay connected; new sessions will need the new password."
-                : "Choose one password to use on all your computers. Anyone who knows it can connect to this computer over the relay without an approval prompt, so make it long. This replaces the generated password shown on the Home screen."}
+                ? "Enter a new hidden system master password for this computer. It is kept separate from the host password shown on Home and works as an alternate password for connections. Anyone who knows it can connect without an approval prompt. Active viewers stay connected."
+                : "Choose a hidden system master password for this computer. It is kept separate from the host password shown on Home and works as an alternate password for direct and relay connections. Anyone who knows it can connect without an approval prompt, so make it long. It does not replace the host password."}
             </div>
           </div>
           <button
@@ -164,7 +163,7 @@ export function MasterPasswordDialog({
             disabled={busy}
             style={{ marginRight: "auto" }}
           >
-            {mode === "change" ? "Cancel" : "Keep generated password"}
+            {mode === "change" ? "Cancel" : "Skip for now"}
           </button>
           <button
             type="button"

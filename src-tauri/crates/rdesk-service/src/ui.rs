@@ -107,6 +107,25 @@ impl UiHub {
         Ok(config)
     }
 
+    /// Persists the hidden system master password separately from the host
+    /// password. New sessions accept either password.
+    pub fn set_master_password(&self, password: String) -> Result<UiConfig, String> {
+        if password.len() < 12 || password.len() > 64 {
+            return Err("Master password must be between 12 and 64 characters.".to_string());
+        }
+        config::set_master_password(&self.data_dir, &password)?;
+        let config = {
+            let mut guard = self.config.write().expect("ui config lock poisoned");
+            guard.master_password = password;
+            guard.clone()
+        };
+        let _ = self.events.send(UiEvent::Config {
+            config: config.clone(),
+        });
+        log::write("system master password updated");
+        Ok(config)
+    }
+
     /// Validates and persists the full host configuration from Settings.
     /// Password, display, and input changes are picked up by new sessions.
     /// Relay changes restart the relay loop immediately (see `relay_changes`);
@@ -127,8 +146,16 @@ impl UiHub {
             return Err("The selected display is not valid.".to_string());
         }
         // Remote input is always allowed for the primary viewer; view-only is
-        // a viewer-side mode (Ctrl+Alt+V), not a host setting.
+        // a viewer-side mode, not a host setting.
         config.allow_input = true;
+        // The hidden master password is changed only through its dedicated
+        // command; ordinary settings saves must preserve it.
+        config.master_password = self
+            .config
+            .read()
+            .expect("ui config lock poisoned")
+            .master_password
+            .clone();
         // Updates are manual only for now; ignore any stale automatic flag
         // sent by an older UI or config.
         config.auto_update = false;
@@ -444,6 +471,22 @@ where
                         Ok(config) => {
                             write_event(&mut write, &UiEvent::PasswordSet { request_id, config })
                                 .await?;
+                        }
+                        Err(message) => {
+                            write_event(&mut write, &UiEvent::RequestError { request_id, message })
+                                .await?;
+                        }
+                    },
+                    Ok(UiRequest::SetMasterPassword {
+                        request_id,
+                        password,
+                    }) => match hub.set_master_password(password) {
+                        Ok(config) => {
+                            write_event(
+                                &mut write,
+                                &UiEvent::MasterPasswordSet { request_id, config },
+                            )
+                            .await?;
                         }
                         Err(message) => {
                             write_event(&mut write, &UiEvent::RequestError { request_id, message })

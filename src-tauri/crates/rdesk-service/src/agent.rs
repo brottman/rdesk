@@ -87,6 +87,7 @@ pub async fn supervise(
         let start = SessionStart {
             id: current.id,
             password: current.password,
+            master_password: current.master_password,
             hostname: util::hostname(),
             monitor: current.monitor_index,
             allow_input: primary && current.allow_input,

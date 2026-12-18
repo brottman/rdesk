@@ -21,6 +21,7 @@ pub use rdesk_core::host::monitor_label;
 pub struct HostConfig {
     pub id: String,
     pub password: Arc<Mutex<String>>,
+    pub master_password: Arc<Mutex<Option<String>>>,
     pub hostname: String,
     pub port: u16,
     pub discovery_port: u16,
@@ -165,6 +166,7 @@ fn spawn_session(
     let session_cfg = SessionConfig {
         id: cfg.id.clone(),
         password: cfg.password.clone(),
+        master_password: cfg.master_password.clone(),
         hostname: cfg.hostname.clone(),
         monitor: cfg.monitor.clone(),
         allow_input: cfg.allow_input.clone(),

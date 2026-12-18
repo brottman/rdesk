@@ -291,7 +291,7 @@ export function PendingConnectionView({
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !connecting) submitConnect();
                   }}
-                  placeholder="Enter the master password to connect directly"
+                  placeholder="Enter the device password to connect directly"
                   autoComplete="off"
                   spellCheck={false}
                 />
@@ -305,7 +305,7 @@ export function PendingConnectionView({
                 </button>
               </div>
               <span className="mini-hint">
-                With the master password the host accepts straight away — no approval
+                With the host password the host accepts straight away — no approval
                 prompt on the target.
               </span>
             </div>
@@ -313,7 +313,7 @@ export function PendingConnectionView({
             <div className="mini-toggle pending-remember">
               <div>
                 <label>Remember password</label>
-                <span>Save it after connecting, encrypted with Windows DPAPI</span>
+                <span>Save it after connecting, encrypted at rest on this machine</span>
               </div>
               <Switch
                 checked={pending.remember}

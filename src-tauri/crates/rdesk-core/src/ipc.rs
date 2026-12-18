@@ -39,6 +39,9 @@ pub struct ServiceStatus {
 pub struct UiConfig {
     pub id: String,
     pub password: String,
+    /// Hidden system master password accepted in addition to the host password.
+    #[serde(default)]
+    pub master_password: String,
     pub host_port: u16,
     pub discovery_port: u16,
     pub monitor_index: usize,
@@ -65,6 +68,10 @@ pub enum UiRequest {
         config: UiConfig,
     },
     SetPassword {
+        request_id: String,
+        password: String,
+    },
+    SetMasterPassword {
         request_id: String,
         password: String,
     },
@@ -96,6 +103,7 @@ pub enum UiEvent {
     Restarting { request_id: String },
     UpdateInstallStarted { request_id: String },
     PasswordSet { request_id: String, config: UiConfig },
+    MasterPasswordSet { request_id: String, config: UiConfig },
     RequestError { request_id: String, message: String },
     ApprovalRequest {
         request_id: String,
@@ -188,6 +196,9 @@ pub struct AgentHello {
 pub struct SessionStart {
     pub id: String,
     pub password: String,
+    /// Empty when no hidden master password is configured.
+    #[serde(default)]
+    pub master_password: String,
     pub hostname: String,
     pub monitor: usize,
     pub allow_input: bool,

@@ -40,6 +40,10 @@ impl ServiceClient {
         Err("The rDesk host service is only available on Windows.".to_string())
     }
 
+    pub async fn set_master_password(&self, _password: String) -> Result<UiConfig, String> {
+        Err("The rDesk host service is only available on Windows.".to_string())
+    }
+
     pub async fn set_config(&self, _config: UiConfig) -> Result<(UiConfig, bool), String> {
         Err("The rDesk host service is only available on Windows.".to_string())
     }

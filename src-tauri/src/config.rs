@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
@@ -17,7 +18,11 @@ const LEGACY_IDENTIFIERS: &[&str] = &["com.rottmandesk.desktop", "com.tauridesk.
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     pub id: String,
+    /// User-facing host password shown on Home and editable in Settings.
     pub password: String,
+    /// Hidden system master password accepted in addition to the host password.
+    #[serde(default)]
+    pub master_password: String,
     pub host_port: u16,
     pub discovery_port: u16,
     pub monitor_index: usize,
@@ -28,9 +33,14 @@ pub struct Config {
     /// quitting the UI. Unused on mobile, where there is no tray.
     pub minimize_to_tray: bool,
     /// Whether the first-run master-password prompt has been answered
-    /// (set a deliberate password, or explicitly kept the generated one).
+    /// (set a deliberate hidden master password, or explicitly skipped it).
     /// UI-local only, like `minimize_to_tray`; the service never stores it.
     pub master_password_set: bool,
+    /// SHA-256 hex of the baked master password that was last applied. Lets a
+    /// rebuilt person install update the hidden master without overwriting a
+    /// user-set host password.
+    #[serde(default)]
+    pub master_password_seed: String,
     /// Manual updates only; retained for config compatibility.
     pub auto_update: bool,
     pub viewer_preset: String,
@@ -58,9 +68,8 @@ impl Default for Config {
         let baked_master = rdesk_core::baked_master_password();
         Self {
             id: util::generate_id(),
-            password: baked_master
-                .map(str::to_string)
-                .unwrap_or_else(util::generate_password),
+            password: util::generate_password(),
+            master_password: baked_master.unwrap_or_default().to_string(),
             host_port: DEFAULT_HOST_PORT,
             discovery_port: DEFAULT_DISCOVERY_PORT,
             monitor_index: 0,
@@ -69,6 +78,7 @@ impl Default for Config {
             auto_start: false,
             minimize_to_tray: true,
             master_password_set: baked_master.is_some(),
+            master_password_seed: baked_master.map(sha256_hex).unwrap_or_default(),
             auto_update: false,
             viewer_preset: "balanced".to_string(),
             relay_defaults_applied: !relay_url.is_empty(),
@@ -102,6 +112,14 @@ impl Config {
         if self.password.len() < 6 || self.password.len() > 64 {
             self.password = util::generate_password();
         }
+        if !self.master_password.is_empty()
+            && (self.master_password.len() < 12 || self.master_password.len() > 64)
+        {
+            self.master_password.clear();
+        }
+        if !self.master_password.is_empty() {
+            self.master_password_set = true;
+        }
         if self.host_port < 1024 {
             self.host_port = DEFAULT_HOST_PORT;
         }
@@ -118,7 +136,7 @@ impl Config {
             self.monitor_index = 0;
         }
         // Remote input is always allowed for the primary viewer; view-only is
-        // a viewer-side mode (Ctrl+Alt+V), not a stored host setting.
+        // a viewer-side mode, not a stored host setting.
         self.allow_input = true;
         // Updates are manual only for now, even for configs saved when the
         // automatic-update preference could still be toggled.
@@ -138,6 +156,41 @@ impl Config {
 /// later is not overwritten because `relay_defaults_applied` stays set.
 fn seed_baked_relay(config: &mut Config) {
     seed_relay(config, rdesk_core::baked_relay());
+}
+
+fn sha256_hex(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+impl Config {
+    /// Applies the hidden system master password compiled into this build, if
+    /// any. An older build that stored the baked master as the host password is
+    /// migrated by moving it to the master slot and generating a user password.
+    pub fn apply_baked_master(&mut self) {
+        seed_master_password(self, rdesk_core::baked_master_password());
+    }
+}
+
+fn seed_master_password(config: &mut Config, baked: Option<&str>) {
+    let Some(baked) = baked else {
+        return;
+    };
+    let seed = sha256_hex(baked);
+    if config.master_password_seed == seed {
+        return;
+    }
+    if config.master_password.trim().is_empty() && config.password == baked {
+        config.password = util::generate_password();
+    }
+    config.master_password = baked.to_string();
+    config.master_password_seed = seed;
+    config.master_password_set = true;
 }
 
 fn seed_relay(config: &mut Config, baked: Option<(&str, &str)>) {
@@ -181,11 +234,7 @@ pub fn load(app: &AppHandle) -> Result<Config, String> {
         Ok(config) => {
             let mut config = config;
             seed_baked_relay(&mut config);
-            // A baked master password means the user never needs the first-run
-            // password prompt; the service applies the password itself.
-            if rdesk_core::baked_master_password().is_some() {
-                config.master_password_set = true;
-            }
+            config.apply_baked_master();
             let config = config.validate()?;
             save(app, &config)?;
             Ok(config)
@@ -381,6 +430,41 @@ mod tests {
         );
         assert_eq!(config.relay_url, "wss://relay.example.com");
         assert!(config.relay_defaults_applied);
+    }
+
+    #[test]
+    fn baked_master_is_separate_from_the_host_password() {
+        let mut config = Config::default();
+        config.password = "old-master-password".to_string();
+        config.master_password.clear();
+        config.master_password_seed.clear();
+
+        seed_master_password(&mut config, Some("old-master-password"));
+        assert_eq!(config.master_password, "old-master-password");
+        assert_ne!(config.password, "old-master-password");
+        assert!(config.password.len() >= 6);
+        assert!(config.master_password_set);
+
+        let user_host_password = config.password.clone();
+        seed_master_password(&mut config, Some("old-master-password"));
+        assert_eq!(config.password, user_host_password);
+
+        seed_master_password(&mut config, Some("new-master-password"));
+        assert_eq!(config.master_password, "new-master-password");
+        assert_eq!(config.password, user_host_password);
+    }
+
+    #[test]
+    fn baked_master_keeps_an_existing_user_host_password() {
+        let mut config = Config::default();
+        config.password = "user-chosen-host".to_string();
+        config.master_password.clear();
+        config.master_password_seed.clear();
+        config.master_password_set = false;
+
+        seed_master_password(&mut config, Some("baked-system-master"));
+        assert_eq!(config.password, "user-chosen-host");
+        assert_eq!(config.master_password, "baked-system-master");
     }
 
     #[test]

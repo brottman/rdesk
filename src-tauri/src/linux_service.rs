@@ -147,8 +147,9 @@ fn load_daemon_config(path: Option<PathBuf>) -> Result<(Config, PathBuf), String
     }
     let raw = std::fs::read_to_string(&path)
         .map_err(|err| format!("could not read {}: {err}", path.display()))?;
-    let config: Config = serde_json::from_str(&raw)
+    let mut config: Config = serde_json::from_str(&raw)
         .map_err(|err| format!("invalid config in {}: {err}", path.display()))?;
+    config.apply_baked_master();
     let config = config.validate()?;
     Ok((config, path))
 }
@@ -338,6 +339,7 @@ fn spawn_session_helper(
     }
     command.env("RDESK_CFG_ID", &config.id);
     command.env("RDESK_CFG_PASSWORD", &config.password);
+    command.env("RDESK_CFG_MASTER_PASSWORD", &config.master_password);
     command.env("RDESK_CFG_MONITOR_INDEX", config.monitor_index.to_string());
     command.env("RDESK_CFG_ALLOW_INPUT", if config.allow_input { "1" } else { "0" });
     let username = CString::new(target.username.clone())
@@ -661,6 +663,9 @@ async fn session_agent_main(fd: i32) -> Result<(), String> {
     let id = std::env::var("RDESK_CFG_ID").map_err(|_| "missing host ID".to_string())?;
     let password = std::env::var("RDESK_CFG_PASSWORD")
         .map_err(|_| "missing host password".to_string())?;
+    let master_password = std::env::var("RDESK_CFG_MASTER_PASSWORD")
+        .ok()
+        .filter(|value| !value.is_empty());
     let monitor_index = std::env::var("RDESK_CFG_MONITOR_INDEX")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
@@ -675,6 +680,7 @@ async fn session_agent_main(fd: i32) -> Result<(), String> {
     let session_cfg = SessionConfig {
         id,
         password: Arc::new(std::sync::Mutex::new(password)),
+        master_password: Arc::new(std::sync::Mutex::new(master_password)),
         hostname: rdesk_core::util::hostname(),
         monitor,
         allow_input: Arc::new(std::sync::atomic::AtomicBool::new(allow_input)),

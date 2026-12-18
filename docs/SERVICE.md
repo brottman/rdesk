@@ -379,13 +379,13 @@ Move host configuration out of the per-user AppData folder:
   logs\agent-<session>.log
 ```
 
-- Host fields: `id`, `password`, `host_port`, `discovery_port`,
-  `monitor_index`, `relay_url`, `relay_secret`, `auto_start`,
+- Host fields: `id`, `password`, `master_password`, `host_port`,
+  `discovery_port`, `monitor_index`, `relay_url`, `relay_secret`, `auto_start`,
   `allow_secure_desktop`, `allow_sas`.
-- `password` and `relay_secret` are encrypted with
+- `password`, `master_password`, and `relay_secret` are encrypted with
   `CryptProtectData(..., CRYPTPROTECT_LOCAL_MACHINE)`. Only SYSTEM can decrypt.
-  The UI obtains the password for display/copy over the authenticated UI pipe,
-  not by reading the file.
+  The UI obtains the host password for display/copy over the authenticated UI
+  pipe, not by reading the file; the master password is hidden from normal UI.
 - Viewer-side data (saved remote passwords) stays in the per-user AppData as it
   is today; it is DPAPI user-scope and unrelated to hosting.
 - One-time migration: on first service start, if ProgramData config is missing
