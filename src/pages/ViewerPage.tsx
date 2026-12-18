@@ -3045,7 +3045,7 @@ export function ViewerPage({
       }}
     >
       <div
-        className="viewer-stage"
+        className={`viewer-stage ${viewOnly ? "is-view-only" : ""}`}
         ref={stageRef}
         tabIndex={0}
         onKeyDown={onKeyDown}
@@ -3100,6 +3100,19 @@ export function ViewerPage({
               <span className="full-control-dot" />
               <MousePointer2 size={13} />
               <span>Full control</span>
+            </div>
+          )}
+
+        {phase === "live" &&
+          !ended &&
+          !reconnecting &&
+          viewOnly &&
+          frameReady && (
+            <div className="view-only-badge" role="status">
+              <EyeOff size={15} />
+              <span>
+                <strong>View only</strong> · input is not sent to the host
+              </span>
             </div>
           )}
 

@@ -82,9 +82,10 @@ lock/sign-in screen and follow the active desktop session.
 - **View-only mode**: the **View only (all sessions)** switch in the viewer's
   **Controls** menu suppresses mouse, keyboard, wheel, and clipboard input for
   every open session and for sessions opened later. In full control a floating
-  indicator sits in the lower-right corner of the remote desktop; in view-only
-  nothing is drawn over the remote desktop. The host always accepts
-  primary-viewer control; secondary viewers on a multi-viewer host remain
+  indicator sits in the lower-right corner of the remote desktop; in view-only a
+  local-only amber **View only · input is not sent to the host** banner sits at
+  the top center and an amber outline frames the remote view. The host always
+  accepts primary-viewer control; secondary viewers on a multi-viewer host remain
   view-only.
 - **Host connection window**: while a full-control remote session is active, the
   host desktop shows a small always-on-top rDesk window identifying the connected
