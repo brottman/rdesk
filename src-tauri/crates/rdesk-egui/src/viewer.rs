@@ -7,6 +7,8 @@
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -22,6 +24,13 @@ use rdesk_core::{discovery, util};
 use crate::config::EguiConfig;
 
 #[derive(Debug, Clone)]
+pub struct ContactInfo {
+    pub host_id: String,
+    pub hostname: String,
+    pub address: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct ViewerHello {
     pub host_id: String,
     pub hostname: String,
@@ -32,6 +41,7 @@ pub struct ViewerHello {
     pub host_version: String,
     pub input_enabled: bool,
     pub shell: String,
+    pub resume_token: String,
 }
 
 #[derive(Debug)]
@@ -55,6 +65,7 @@ pub enum ViewerEvent {
 
 pub enum ViewerCommand {
     Message(ClientMsg),
+    PasswordProof(String),
 }
 
 pub struct ViewerHandle {
@@ -66,6 +77,10 @@ pub struct ViewerHandle {
 impl ViewerHandle {
     pub fn send(&self, msg: ClientMsg) {
         let _ = self.commands.send(ViewerCommand::Message(msg));
+    }
+
+    pub fn send_password_proof(&self, password: String) {
+        let _ = self.commands.send(ViewerCommand::PasswordProof(password));
     }
 
     pub fn stop(&mut self) {
@@ -84,6 +99,7 @@ pub fn start(
     target: String,
     password: String,
     config: EguiConfig,
+    resume_token: Option<String>,
 ) -> (ViewerHandle, mpsc::UnboundedReceiver<ViewerEvent>) {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let (command_tx, command_rx) = mpsc::unbounded_channel();
@@ -109,17 +125,23 @@ pub fn start(
                     &target,
                     &password,
                     &config,
+                    resume_token.as_deref(),
                     command_rx,
                     event_tx.clone(),
                     thread_cancel.clone(),
                 )
                 .await;
-                if let Err(err) = result {
-                    if !thread_cancel.is_cancelled() {
-                        let _ = event_tx.send(ViewerEvent::Error(err));
+                if !thread_cancel.is_cancelled() {
+                    match result {
+                        Ok(()) => {
+                            let _ = event_tx.send(ViewerEvent::Closed("Disconnected".to_string()));
+                        }
+                        Err(err) => {
+                            let _ = event_tx.send(ViewerEvent::Error(err));
+                            let _ =
+                                event_tx.send(ViewerEvent::Closed("Connection ended".to_string()));
+                        }
                     }
-                } else if !thread_cancel.is_cancelled() {
-                    let _ = event_tx.send(ViewerEvent::Closed("Disconnected".to_string()));
                 }
             });
         })
@@ -138,19 +160,47 @@ async fn run_viewer(
     target: &str,
     password: &str,
     config: &EguiConfig,
+    resume_token: Option<&str>,
     mut commands: mpsc::UnboundedReceiver<ViewerCommand>,
     events: mpsc::UnboundedSender<ViewerEvent>,
     cancel: CancellationToken,
 ) -> Result<(), String> {
+    let mut on_approval_code = |code| {
+        let _ = events.send(ViewerEvent::ApprovalCode(code));
+    };
+    let connection = {
+        let mut open = async |resume: Option<&str>| {
+            open_viewer_connection(
+                target,
+                password,
+                config,
+                &mut on_approval_code,
+                resume,
+                Some(&mut commands),
+            )
+            .await
+        };
+        if let Some(token) = resume_token
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            match open(Some(token)).await {
+                Ok(connection) => connection,
+                Err(OpenFailure::ResumeRejected) => {
+                    open(None).await.map_err(OpenFailure::message)?
+                }
+                Err(failure) => return Err(failure.message()),
+            }
+        } else {
+            open(None).await.map_err(OpenFailure::message)?
+        }
+    };
     let ViewerConnection {
         mut reader,
         mut writer,
         channel,
         hello,
-    } = open_viewer_connection(target, password, config, |code| {
-        let _ = events.send(ViewerEvent::ApprovalCode(code));
-    })
-    .await?;
+    } = connection;
     let _ = events.send(ViewerEvent::Hello(hello.clone()));
     let _ = events.send(ViewerEvent::InputState(hello.input_enabled));
 
@@ -251,7 +301,8 @@ async fn run_viewer(
             tokio::select! {
                 _ = writer_cancel.cancelled() => break,
                 command = commands.recv() => {
-                    let Some(ViewerCommand::Message(msg)) = command else { break };
+                    let Some(command) = command else { break };
+                    let ViewerCommand::Message(msg) = command else { continue };
                     if let Err(err) = write_client_message(&mut writer, &writer_crypto, &msg).await {
                         let _ = writer_events.send(ViewerEvent::Error(format!("Could not send input: {err}")));
                         break;
@@ -282,6 +333,68 @@ struct ViewerConnection {
     hello: ViewerHello,
 }
 
+enum OpenFailure {
+    ResumeRejected,
+    Failed(String),
+}
+
+impl OpenFailure {
+    fn message(self) -> String {
+        match self {
+            Self::ResumeRejected => "The session could not be resumed".to_string(),
+            Self::Failed(message) => message,
+        }
+    }
+}
+
+async fn wait_for_approval(
+    mut reader: ReadHalf<BoxedIo>,
+    mut writer: WriteHalf<BoxedIo>,
+    channel: &ChannelCrypto,
+    intro: &crypto::Intro,
+    commands: &mut mpsc::UnboundedReceiver<ViewerCommand>,
+) -> Result<(ReadHalf<BoxedIo>, WriteHalf<BoxedIo>, ServerMsg), OpenFailure> {
+    let read_channel = channel.clone();
+    let mut task = tokio::spawn(async move {
+        let result = read_json_message(&mut reader, &read_channel).await;
+        (reader, result)
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(70);
+    loop {
+        tokio::select! {
+            result = &mut task => {
+                let (reader, result) = result.map_err(|err| {
+                    OpenFailure::Failed(format!("The access request stopped unexpectedly: {err}"))
+                })?;
+                let decision = result.map_err(OpenFailure::Failed)?;
+                return Ok((reader, writer, decision));
+            }
+            command = commands.recv() => {
+                match command {
+                    Some(ViewerCommand::PasswordProof(password)) => {
+                        let proof = BASE64.encode(crypto::password_proof(&password, intro));
+                        let message = ClientMsg::PasswordProof { proof };
+                        write_client_message(&mut writer, channel, &message)
+                            .await
+                            .map_err(OpenFailure::Failed)?;
+                    }
+                    Some(ViewerCommand::Message(_)) => {}
+                    None => {
+                        task.abort();
+                        return Err(OpenFailure::Failed("Connection canceled".to_string()));
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                task.abort();
+                return Err(OpenFailure::Failed(
+                    "The target did not answer the access request in time".to_string(),
+                ));
+            }
+        }
+    }
+}
+
 /// Resolve and open a normal encrypted host connection, including password or
 /// approval authentication and the host greeting. Shared by the live viewer
 /// and sessionless commands such as remote update.
@@ -289,54 +402,99 @@ async fn open_viewer_connection(
     target: &str,
     password: &str,
     config: &EguiConfig,
-    mut on_approval_code: impl FnMut(String),
-) -> Result<ViewerConnection, String> {
-    let (io, _peer_label) = resolve_and_connect(target, config).await?;
+    on_approval_code: &mut impl FnMut(String),
+    resume_token: Option<&str>,
+    commands: Option<&mut mpsc::UnboundedReceiver<ViewerCommand>>,
+) -> Result<ViewerConnection, OpenFailure> {
+    let (io, _peer_label) = resolve_and_connect(target, config)
+        .await
+        .map_err(OpenFailure::Failed)?;
     let (mut reader, mut writer) = tokio::io::split(io);
 
     let intro = timeout(Duration::from_secs(8), crypto::read_intro(&mut reader))
         .await
-        .map_err(|_| "Remote device did not answer in time".to_string())?
-        .map_err(|err| format!("Remote device intro failed: {err}"))?;
+        .map_err(|_| OpenFailure::Failed("Remote device did not answer in time".to_string()))?
+        .map_err(|err| OpenFailure::Failed(format!("Remote device intro failed: {err}")))?;
 
-    let key = if password.is_empty() {
+    let key = if let Some(token) = resume_token
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        match timeout(
+            Duration::from_secs(12),
+            crypto::resume_viewer_finish(&mut reader, &mut writer, &intro, token),
+        )
+        .await
+        {
+            Ok(Ok(key)) => key,
+            Ok(Err(crypto::CryptoError::Authentication)) => {
+                return Err(OpenFailure::ResumeRejected)
+            }
+            Ok(Err(err)) => {
+                return Err(OpenFailure::Failed(format!(
+                    "Could not resume the remote session: {err}"
+                )));
+            }
+            Err(_) => {
+                return Err(OpenFailure::Failed("Session resume timed out".to_string()));
+            }
+        }
+    } else if password.is_empty() {
         let keys = timeout(
             Duration::from_secs(12),
             crypto::approval_viewer_finish(&mut reader, &mut writer, &intro),
         )
         .await
-        .map_err(|_| "Approval key exchange timed out".to_string())?
-        .map_err(|err| format!("Could not establish the approval channel: {err}"))?;
+        .map_err(|_| OpenFailure::Failed("Approval key exchange timed out".to_string()))?
+        .map_err(|err| {
+            OpenFailure::Failed(format!("Could not establish the approval channel: {err}"))
+        })?;
         let channel = ChannelCrypto::new(&keys.key);
         on_approval_code(keys.code.clone());
         let request = ClientMsg::RequestAccess {
             name: util::sanitize_label(&util::hostname(), 64),
             password_proof: None,
         };
-        write_client_message(&mut writer, &channel, &request).await?;
-        let decision = timeout(
-            Duration::from_secs(70),
-            read_json_message(&mut reader, &channel),
-        )
-        .await
-        .map_err(|_| "The target did not answer the access request in time".to_string())??;
+        write_client_message(&mut writer, &channel, &request)
+            .await
+            .map_err(OpenFailure::Failed)?;
+        let decision = if let Some(commands) = commands {
+            let (reader_back, writer_back, decision) =
+                wait_for_approval(reader, writer, &channel, &intro, commands).await?;
+            reader = reader_back;
+            writer = writer_back;
+            decision
+        } else {
+            let decision = timeout(
+                Duration::from_secs(70),
+                read_json_message(&mut reader, &channel),
+            )
+            .await
+            .map_err(|_| {
+                OpenFailure::Failed(
+                    "The target did not answer the access request in time".to_string(),
+                )
+            })?
+            .map_err(OpenFailure::Failed)?;
+            decision
+        };
         match decision {
             ServerMsg::AccessDecision { accepted: true, .. } => {}
             ServerMsg::AccessDecision {
                 accepted: false,
                 reason,
             } => {
-                return Err(if reason.is_empty() {
+                return Err(OpenFailure::Failed(if reason.is_empty() {
                     "The target machine declined the connection".to_string()
                 } else {
                     reason
-                });
+                }));
             }
             other => {
-                return Err(format!(
+                return Err(OpenFailure::Failed(format!(
                     "Remote device sent an unexpected response: {}",
                     server_message_label(&other)
-                ));
+                )));
             }
         }
         keys.key
@@ -346,8 +504,12 @@ async fn open_viewer_connection(
             crypto::password_viewer_finish(&mut writer, password, &intro),
         )
         .await
-        .map_err(|_| "Authentication timed out".to_string())?
-        .map_err(|err| format!("Could not authenticate with the remote device: {err}"))?
+        .map_err(|_| OpenFailure::Failed("Authentication timed out".to_string()))?
+        .map_err(|err| {
+            OpenFailure::Failed(format!(
+                "Could not authenticate with the remote device: {err}"
+            ))
+        })?
     };
 
     let channel = ChannelCrypto::new(&key);
@@ -356,7 +518,8 @@ async fn open_viewer_connection(
         read_json_message(&mut reader, &channel),
     )
     .await
-    .map_err(|_| "Remote device did not send a greeting in time".to_string())??;
+    .map_err(|_| OpenFailure::Failed("Remote device did not send a greeting in time".to_string()))?
+    .map_err(OpenFailure::Failed)?;
     let hello = match hello_msg {
         ServerMsg::Hello {
             host_id,
@@ -368,6 +531,7 @@ async fn open_viewer_connection(
             input_enabled,
             host_version,
             shell,
+            resume_token,
             ..
         } => ViewerHello {
             host_id: if host_id.is_empty() {
@@ -383,12 +547,13 @@ async fn open_viewer_connection(
             host_version,
             input_enabled,
             shell,
+            resume_token,
         },
         other => {
-            return Err(format!(
+            return Err(OpenFailure::Failed(format!(
                 "Remote device sent an unexpected greeting: {}",
                 server_message_label(&other)
-            ));
+            )));
         }
     };
 
@@ -397,6 +562,85 @@ async fn open_viewer_connection(
         writer,
         channel,
         hello,
+    })
+}
+
+/// Resolve a host and confirm that it answers as an rDesk host without
+/// authenticating. Used to fill in a pending connection tab before asking for
+/// a password or approval.
+pub async fn contact(target: &str, config: &EguiConfig) -> Result<ContactInfo, String> {
+    let raw = util::sanitize_target(target)
+        .ok_or_else(|| "Enter a valid device ID or address".to_string())?;
+    if let Some(rest) = raw.strip_prefix("relay:") {
+        let id = util::normalize_id(rest.trim())
+            .ok_or_else(|| "A relay target must be a 9-digit device ID".to_string())?;
+        let relay_cfg = config
+            .relay()
+            .ok_or_else(|| "No relay server is configured on this device".to_string())?;
+        timeout(Duration::from_secs(8), relay::probe(&relay_cfg, &id))
+            .await
+            .map_err(|_| "The relay did not answer in time".to_string())??;
+        return Ok(ContactInfo {
+            host_id: id.clone(),
+            hostname: String::new(),
+            address: format!("relay:{id}"),
+        });
+    }
+
+    if let Some(id) = util::normalize_id(&raw) {
+        let peers = discovery::discover(2200, config.discovery_port, Some(&config.id))
+            .await
+            .unwrap_or_default();
+        if let Some(peer) = peers.into_iter().find(|peer| peer.id == id) {
+            let addr = format!("{}:{}", peer.ip, peer.port);
+            let mut stream = timeout(Duration::from_secs(5), TcpStream::connect(&addr))
+                .await
+                .map_err(|_| "The host did not answer in time".to_string())?
+                .map_err(|err| format!("Could not connect to {addr}: {err}"))?;
+            let _ = stream.set_nodelay(true);
+            timeout(Duration::from_secs(6), crypto::read_intro(&mut stream))
+                .await
+                .map_err(|_| "The device did not answer the contact request in time".to_string())?
+                .map_err(|err| format!("The device did not respond as an rDesk host: {err}"))?;
+            return Ok(ContactInfo {
+                host_id: peer.id,
+                hostname: peer.hostname,
+                address: addr,
+            });
+        }
+        if let Some(relay_cfg) = config.relay() {
+            timeout(Duration::from_secs(8), relay::probe(&relay_cfg, &id))
+                .await
+                .map_err(|_| "The relay did not answer in time".to_string())??;
+            return Ok(ContactInfo {
+                host_id: id.clone(),
+                hostname: String::new(),
+                address: format!("relay:{id}"),
+            });
+        }
+        return Err(
+            "No host with that ID answered on the LAN and no relay is configured".to_string(),
+        );
+    }
+
+    let addr = if raw.contains(':') {
+        raw.clone()
+    } else {
+        format!("{raw}:{}", config.host_port)
+    };
+    let mut stream = timeout(Duration::from_secs(6), TcpStream::connect(&addr))
+        .await
+        .map_err(|_| "The host did not answer in time".to_string())?
+        .map_err(|err| format!("Could not connect to {addr}: {err}"))?;
+    let _ = stream.set_nodelay(true);
+    timeout(Duration::from_secs(6), crypto::read_intro(&mut stream))
+        .await
+        .map_err(|_| "The device did not answer the contact request in time".to_string())?
+        .map_err(|err| format!("The device did not respond as an rDesk host: {err}"))?;
+    Ok(ContactInfo {
+        host_id: String::new(),
+        hostname: String::new(),
+        address: addr,
     })
 }
 
@@ -422,7 +666,9 @@ pub async fn remote_update(
         mut writer,
         channel,
         ..
-    } = open_viewer_connection(target, password, config, &mut on_approval_code).await?;
+    } = open_viewer_connection(target, password, config, &mut on_approval_code, None, None)
+        .await
+        .map_err(OpenFailure::message)?;
     write_client_message(&mut writer, &channel, &ClientMsg::RemoteUpdate).await?;
     let reply = timeout(
         Duration::from_secs(20),

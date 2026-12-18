@@ -103,6 +103,84 @@ enum HomeTab {
     Relay,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum TabId {
+    Session(u64),
+    Pending(u64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingPhase {
+    Contacting,
+    Password,
+    Connecting,
+    Error,
+}
+
+enum PendingAction {
+    None,
+    Close,
+    RetryContact,
+    ConnectPassword,
+    AskApproval,
+    UsePassword,
+}
+
+enum ViewerAction {
+    None,
+    Close,
+}
+
+struct TabAction {
+    select: bool,
+    close: bool,
+}
+
+const RECONNECT_DELAYS_SECS: [u64; 9] = [1, 2, 3, 5, 8, 13, 21, 30, 30];
+
+struct PendingSession {
+    id: u64,
+    target: String,
+    hostname: String,
+    host_id: String,
+    address: String,
+    password: String,
+    connect_password: String,
+    phase: PendingPhase,
+    error: Option<String>,
+    approval_code: Option<String>,
+    show_password: bool,
+    handle: Option<ViewerHandle>,
+    rx: Option<mpsc::UnboundedReceiver<ViewerEvent>>,
+    contact_rx: Option<mpsc::UnboundedReceiver<Result<viewer::ContactInfo, String>>>,
+}
+
+struct ViewerSession {
+    id: u64,
+    target: String,
+    password: String,
+    resume_token: String,
+    handle: Option<ViewerHandle>,
+    rx: Option<mpsc::UnboundedReceiver<ViewerEvent>>,
+    status: String,
+    error: Option<String>,
+    hello: Option<ViewerHello>,
+    connected: bool,
+    input_enabled: bool,
+    approval_code: Option<String>,
+    stats: ViewerStats,
+    texture: Option<egui::TextureHandle>,
+    frame_size: Option<(u32, u32)>,
+    pending_frame: Option<Vec<u8>>,
+    displays: Vec<rdesk_core::protocol::DisplayInfo>,
+    selected_display: Option<usize>,
+    pressed_keys: HashMap<String, (String, String, Mods)>,
+    pressed_buttons: HashSet<MouseButton>,
+    reconnecting: bool,
+    reconnect_attempts: usize,
+    reconnect_after: Option<Instant>,
+}
+
 enum UpdateTaskEvent {
     ApprovalCode {
         id: String,
@@ -172,24 +250,12 @@ pub struct RdeskApp {
 
     target: String,
     password: String,
-    viewer_handle: Option<ViewerHandle>,
-    viewer_rx: Option<mpsc::UnboundedReceiver<ViewerEvent>>,
-    viewer_active: bool,
-    viewer_target: String,
-    viewer_status: String,
-    viewer_error: Option<String>,
-    viewer_hello: Option<ViewerHello>,
-    viewer_connected: bool,
-    viewer_input_enabled: bool,
+    sessions: Vec<ViewerSession>,
+    pending_sessions: Vec<PendingSession>,
+    active_tab: Option<TabId>,
+    next_session_id: u64,
+    next_pending_id: u64,
     viewer_view_only: bool,
-    viewer_approval_code: Option<String>,
-    viewer_stats: ViewerStats,
-    viewer_texture: Option<egui::TextureHandle>,
-    viewer_frame_size: Option<(u32, u32)>,
-    viewer_pending_frame: Option<Vec<u8>>,
-    viewer_displays: Vec<rdesk_core::protocol::DisplayInfo>,
-    viewer_selected_display: Option<usize>,
-    viewer_pressed_keys: HashMap<String, (String, String, Mods)>,
 
     addr_label: String,
     addr_target: String,
@@ -241,24 +307,12 @@ impl RdeskApp {
             logs: Vec::new(),
             target: String::new(),
             password: String::new(),
-            viewer_handle: None,
-            viewer_rx: None,
-            viewer_active: false,
-            viewer_target: String::new(),
-            viewer_status: String::new(),
-            viewer_error: None,
-            viewer_hello: None,
-            viewer_connected: false,
-            viewer_input_enabled: true,
+            sessions: Vec::new(),
+            pending_sessions: Vec::new(),
+            active_tab: None,
+            next_session_id: 1,
+            next_pending_id: 1,
             viewer_view_only: false,
-            viewer_approval_code: None,
-            viewer_stats: ViewerStats::default(),
-            viewer_texture: None,
-            viewer_frame_size: None,
-            viewer_pending_frame: None,
-            viewer_displays: Vec::new(),
-            viewer_selected_display: None,
-            viewer_pressed_keys: HashMap::new(),
             addr_label: String::new(),
             addr_target: String::new(),
             addr_notes: String::new(),
@@ -366,48 +420,195 @@ impl RdeskApp {
         self.host_relay = false;
     }
 
+    fn open_connection(
+        &mut self,
+        target: String,
+        hostname: Option<String>,
+        host_id: Option<String>,
+        initial_password: Option<String>,
+    ) {
+        let target = target.trim().to_string();
+        if target.is_empty() {
+            self.toast("Enter a device ID or address", true);
+            return;
+        }
+        let id = self.next_pending_id;
+        self.next_pending_id += 1;
+        let host_id = host_id
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| target_host_id(&target));
+        self.pending_sessions.push(PendingSession {
+            id,
+            target,
+            hostname: hostname.unwrap_or_default(),
+            host_id,
+            address: String::new(),
+            password: initial_password.unwrap_or_default(),
+            connect_password: String::new(),
+            phase: PendingPhase::Contacting,
+            error: None,
+            approval_code: None,
+            show_password: false,
+            handle: None,
+            rx: None,
+            contact_rx: None,
+        });
+        self.page = Page::Home;
+        self.active_tab = Some(TabId::Pending(id));
+        self.contact_pending(id);
+    }
+
     fn start_viewer(&mut self) {
         let target = self.target.trim().to_string();
         if target.is_empty() {
             self.toast("Enter a device ID or address", true);
             return;
         }
-        self.stop_viewer();
         let password = self.password.clone();
-        let cfg = self.config.clone();
-        let (handle, rx) = viewer::start(target.clone(), password, cfg);
-        self.viewer_handle = Some(handle);
-        self.viewer_rx = Some(rx);
-        self.viewer_active = true;
-        self.viewer_target = target;
-        self.viewer_status = "Contacting device…".to_string();
-        self.viewer_error = None;
-        self.viewer_hello = None;
-        self.viewer_connected = false;
-        self.viewer_input_enabled = true;
-        self.viewer_approval_code = None;
-        self.viewer_stats = ViewerStats::default();
-        self.viewer_texture = None;
-        self.viewer_frame_size = None;
-        self.viewer_pending_frame = None;
-        self.viewer_displays.clear();
-        self.viewer_selected_display = None;
-        self.viewer_pressed_keys.clear();
+        self.target.clear();
+        self.password.clear();
+        self.open_connection(
+            target,
+            None,
+            None,
+            if password.is_empty() {
+                None
+            } else {
+                Some(password)
+            },
+        );
     }
 
-    fn stop_viewer(&mut self) {
-        if let Some(mut handle) = self.viewer_handle.take() {
+    fn contact_pending(&mut self, id: u64) {
+        let Some(index) = self
+            .pending_sessions
+            .iter()
+            .position(|pending| pending.id == id)
+        else {
+            return;
+        };
+        if let Some(mut handle) = self.pending_sessions[index].handle.take() {
             handle.stop();
         }
-        self.viewer_rx = None;
-        self.viewer_active = false;
-        self.viewer_connected = false;
-        self.viewer_texture = None;
-        self.viewer_frame_size = None;
-        self.viewer_pending_frame = None;
-        self.viewer_displays.clear();
-        self.viewer_selected_display = None;
-        self.viewer_pressed_keys.clear();
+        self.pending_sessions[index].rx = None;
+        self.pending_sessions[index].phase = PendingPhase::Contacting;
+        self.pending_sessions[index].error = None;
+        self.pending_sessions[index].approval_code = None;
+        self.pending_sessions[index].address.clear();
+        let target = self.pending_sessions[index].target.clone();
+        let config = self.config.clone();
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.pending_sessions[index].contact_rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(viewer::contact(&target, &config)),
+                Err(err) => Err(format!("Could not start the contact request: {err}")),
+            };
+            let _ = tx.send(result);
+        });
+    }
+
+    fn start_pending_connect(&mut self, id: u64, use_password: bool) {
+        let Some(index) = self
+            .pending_sessions
+            .iter()
+            .position(|pending| pending.id == id)
+        else {
+            return;
+        };
+        if let Some(mut handle) = self.pending_sessions[index].handle.take() {
+            handle.stop();
+        }
+        let password = if use_password {
+            self.pending_sessions[index].password.clone()
+        } else {
+            String::new()
+        };
+        self.pending_sessions[index].connect_password = password.clone();
+        self.pending_sessions[index].phase = PendingPhase::Connecting;
+        self.pending_sessions[index].error = None;
+        self.pending_sessions[index].approval_code = None;
+        self.pending_sessions[index].rx = None;
+        let target = self.pending_sessions[index].target.clone();
+        let config = self.config.clone();
+        let (handle, rx) = viewer::start(target, password, config, None);
+        self.pending_sessions[index].handle = Some(handle);
+        self.pending_sessions[index].rx = Some(rx);
+        self.active_tab = Some(TabId::Pending(id));
+    }
+
+    fn send_pending_password_proof(&mut self, id: u64) {
+        let Some(pending) = self
+            .pending_sessions
+            .iter_mut()
+            .find(|pending| pending.id == id)
+        else {
+            return;
+        };
+        if pending.password.is_empty() {
+            self.toast("Enter the device password first", true);
+            return;
+        }
+        pending.connect_password = pending.password.clone();
+        let password = pending.password.clone();
+        if let Some(handle) = pending.handle.as_ref() {
+            handle.send_password_proof(password);
+            self.toast("Password sent — waiting for the host", false);
+        }
+    }
+
+    fn close_pending(&mut self, id: u64) {
+        let Some(index) = self
+            .pending_sessions
+            .iter()
+            .position(|pending| pending.id == id)
+        else {
+            return;
+        };
+        let mut pending = self.pending_sessions.remove(index);
+        if let Some(mut handle) = pending.handle.take() {
+            handle.stop();
+        }
+        if self.active_tab == Some(TabId::Pending(id)) {
+            self.select_fallback_tab();
+        }
+    }
+
+    fn close_session(&mut self, id: u64) {
+        let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
+            return;
+        };
+        let mut session = self.sessions.remove(index);
+        if let Some(mut handle) = session.handle.take() {
+            handle.stop();
+        }
+        if self.active_tab == Some(TabId::Session(id)) {
+            self.select_fallback_tab();
+        }
+    }
+
+    fn select_fallback_tab(&mut self) {
+        if let Some(session) = self.sessions.last() {
+            self.active_tab = Some(TabId::Session(session.id));
+        } else if let Some(pending) = self.pending_sessions.last() {
+            self.active_tab = Some(TabId::Pending(pending.id));
+        } else {
+            self.active_tab = None;
+            self.page = Page::Home;
+        }
+    }
+
+    fn active_tab_exists(&self) -> bool {
+        match self.active_tab {
+            Some(TabId::Session(id)) => self.sessions.iter().any(|session| session.id == id),
+            Some(TabId::Pending(id)) => {
+                self.pending_sessions.iter().any(|pending| pending.id == id)
+            }
+            None => false,
+        }
     }
 
     fn process_host_events(&mut self) {
@@ -485,86 +686,442 @@ impl RdeskApp {
         }
     }
 
-    fn process_viewer_events(&mut self) {
-        let mut events = Vec::new();
-        if let Some(rx) = self.viewer_rx.as_mut() {
-            while let Ok(event) = rx.try_recv() {
-                events.push(event);
+    fn process_pending_events(&mut self) {
+        let ids: Vec<u64> = self
+            .pending_sessions
+            .iter()
+            .map(|pending| pending.id)
+            .collect();
+        for id in ids {
+            let Some(index) = self
+                .pending_sessions
+                .iter()
+                .position(|pending| pending.id == id)
+            else {
+                continue;
+            };
+            let contact_result = match self.pending_sessions[index].contact_rx.as_mut() {
+                Some(rx) => match rx.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                        Some(Err("The contact request stopped unexpectedly".to_string()))
+                    }
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => None,
+                },
+                None => None,
+            };
+            if let Some(result) = contact_result {
+                let mut connect_with_password = false;
+                {
+                    let pending = &mut self.pending_sessions[index];
+                    pending.contact_rx = None;
+                    match result {
+                        Ok(info) => {
+                            if !info.hostname.trim().is_empty() {
+                                pending.hostname = info.hostname;
+                            }
+                            if !info.host_id.trim().is_empty() {
+                                pending.host_id = info.host_id;
+                            }
+                            pending.address = info.address;
+                            pending.error = None;
+                            if pending.password.trim().is_empty() {
+                                pending.phase = PendingPhase::Password;
+                            } else {
+                                connect_with_password = true;
+                            }
+                        }
+                        Err(err) => {
+                            pending.phase = PendingPhase::Error;
+                            pending.error = Some(err);
+                        }
+                    }
+                }
+                if connect_with_password {
+                    self.start_pending_connect(id, true);
+                }
+                continue;
+            }
+
+            let mut event = None;
+            let mut disconnected = false;
+            if let Some(rx) = self.pending_sessions[index].rx.as_mut() {
+                match rx.try_recv() {
+                    Ok(next) => event = Some(next),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                    }
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+                }
+            }
+            if disconnected {
+                self.pending_sessions[index].rx = None;
+                event = Some(ViewerEvent::Closed("Connection ended".to_string()));
+            }
+            if let Some(event) = event {
+                self.apply_pending_event(id, event);
             }
         }
-        for event in events {
-            match event {
-                ViewerEvent::ApprovalCode(code) => {
-                    self.viewer_approval_code = Some(code);
-                    self.viewer_status = "Waiting for the target machine to accept…".to_string();
+    }
+
+    fn apply_pending_event(&mut self, id: u64, event: ViewerEvent) {
+        let Some(index) = self
+            .pending_sessions
+            .iter()
+            .position(|pending| pending.id == id)
+        else {
+            return;
+        };
+        match event {
+            ViewerEvent::ApprovalCode(code) => {
+                let pending = &mut self.pending_sessions[index];
+                pending.approval_code = Some(code);
+                pending.error = None;
+            }
+            ViewerEvent::Hello(hello) => {
+                let pending = self.pending_sessions.remove(index);
+                let target = if pending.target.is_empty() {
+                    hello.host_id.clone()
+                } else {
+                    pending.target.clone()
+                };
+                let host_id = if hello.host_id.is_empty() {
+                    pending.host_id.clone()
+                } else {
+                    hello.host_id.clone()
+                };
+                if !host_id.is_empty() && host_id != self.config.id {
+                    config::remember_recent(&mut self.config, &target, &hello.hostname, &host_id);
                 }
-                ViewerEvent::Hello(hello) => {
-                    self.viewer_connected = true;
-                    self.viewer_status = "Connected — waiting for frames".to_string();
-                    self.viewer_error = None;
-                    self.viewer_approval_code = None;
-                    self.viewer_input_enabled = hello.input_enabled;
-                    self.viewer_stats = ViewerStats {
+                let session_id = self.next_session_id;
+                self.next_session_id += 1;
+                self.sessions.push(ViewerSession {
+                    id: session_id,
+                    target,
+                    password: pending.connect_password,
+                    resume_token: hello.resume_token.clone(),
+                    handle: pending.handle,
+                    rx: pending.rx,
+                    status: "Connected — waiting for frames".to_string(),
+                    error: None,
+                    hello: Some(hello.clone()),
+                    connected: true,
+                    input_enabled: hello.input_enabled,
+                    approval_code: None,
+                    stats: ViewerStats {
+                        fps: 0.0,
+                        kbps: 0.0,
+                        width: hello.width,
+                        height: hello.height,
+                    },
+                    texture: None,
+                    frame_size: Some((hello.width, hello.height)),
+                    pending_frame: None,
+                    displays: Vec::new(),
+                    selected_display: None,
+                    pressed_keys: HashMap::new(),
+                    pressed_buttons: HashSet::new(),
+                    reconnecting: false,
+                    reconnect_attempts: 0,
+                    reconnect_after: None,
+                });
+                self.active_tab = Some(TabId::Session(session_id));
+                self.toast(format!("Connected to {}", hello.hostname), false);
+            }
+            ViewerEvent::Error(message) => {
+                let pending = &mut self.pending_sessions[index];
+                pending.error = Some(message.clone());
+                pending.phase = PendingPhase::Error;
+                pending.approval_code = None;
+                pending.rx = None;
+                if let Some(mut handle) = pending.handle.take() {
+                    handle.stop();
+                }
+                self.toast(message, true);
+            }
+            ViewerEvent::Closed(reason) => {
+                let pending = &mut self.pending_sessions[index];
+                if pending.phase == PendingPhase::Connecting {
+                    pending.phase = PendingPhase::Error;
+                    pending.error = Some(reason);
+                    pending.approval_code = None;
+                    pending.rx = None;
+                    if let Some(mut handle) = pending.handle.take() {
+                        handle.stop();
+                    }
+                }
+            }
+            ViewerEvent::InputState(_)
+            | ViewerEvent::Stats { .. }
+            | ViewerEvent::Displays(_, _)
+            | ViewerEvent::Info(_)
+            | ViewerEvent::Frame(_) => {}
+        }
+    }
+
+    fn process_session_events(&mut self) {
+        let ids: Vec<u64> = self.sessions.iter().map(|session| session.id).collect();
+        for id in ids {
+            for _ in 0..4 {
+                let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
+                    break;
+                };
+                let mut event = None;
+                let mut disconnected = false;
+                if let Some(rx) = self.sessions[index].rx.as_mut() {
+                    match rx.try_recv() {
+                        Ok(next) => event = Some(next),
+                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                        }
+                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                    }
+                }
+                if disconnected {
+                    self.sessions[index].rx = None;
+                    event = Some(ViewerEvent::Closed("Connection ended".to_string()));
+                }
+                let Some(event) = event else {
+                    break;
+                };
+                let is_terminal = matches!(event, ViewerEvent::Closed(_));
+                if !self.apply_session_event(id, event) {
+                    self.close_session(id);
+                    break;
+                }
+                if is_terminal {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn apply_session_event(&mut self, id: u64, event: ViewerEvent) -> bool {
+        let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
+            return false;
+        };
+        match event {
+            ViewerEvent::ApprovalCode(code) => {
+                let session = &mut self.sessions[index];
+                session.approval_code = Some(code);
+                session.error = None;
+                session.status = "Waiting for the target machine to accept…".to_string();
+                true
+            }
+            ViewerEvent::Hello(hello) => {
+                let was_reconnecting = self.sessions[index].reconnecting;
+                let target = self.sessions[index].target.clone();
+                let host_id = if hello.host_id.is_empty() {
+                    target.clone()
+                } else {
+                    hello.host_id.clone()
+                };
+                let hostname = hello.hostname.clone();
+                {
+                    let session = &mut self.sessions[index];
+                    session.connected = true;
+                    session.reconnecting = false;
+                    session.reconnect_attempts = 0;
+                    session.reconnect_after = None;
+                    session.status = "Connected — waiting for frames".to_string();
+                    session.error = None;
+                    session.approval_code = None;
+                    session.input_enabled = hello.input_enabled;
+                    session.resume_token = hello.resume_token.clone();
+                    session.stats = ViewerStats {
                         fps: 0.0,
                         kbps: 0.0,
                         width: hello.width,
                         height: hello.height,
                     };
-                    self.viewer_frame_size = Some((hello.width, hello.height));
-                    let target = if self.viewer_target.is_empty() {
-                        hello.host_id.clone()
-                    } else {
-                        self.viewer_target.clone()
-                    };
-                    config::remember_recent(
-                        &mut self.config,
-                        &target,
-                        &hello.hostname,
-                        &hello.host_id,
-                    );
-                    self.viewer_target = target;
-                    self.viewer_hello = Some(hello);
+                    session.frame_size = Some((hello.width, hello.height));
+                    session.hello = Some(hello);
                 }
-                ViewerEvent::Frame(bytes) => {
-                    self.viewer_pending_frame = Some(bytes);
+                if !host_id.is_empty() && host_id != self.config.id {
+                    config::remember_recent(&mut self.config, &target, &hostname, &host_id);
                 }
-                ViewerEvent::Stats {
+                if was_reconnecting {
+                    self.toast(format!("Reconnected to {hostname}"), false);
+                }
+                true
+            }
+            ViewerEvent::Frame(bytes) => {
+                self.sessions[index].pending_frame = Some(bytes);
+                true
+            }
+            ViewerEvent::Stats {
+                fps,
+                kbps,
+                width,
+                height,
+                input_enabled,
+            } => {
+                let session = &mut self.sessions[index];
+                session.stats = ViewerStats {
                     fps,
                     kbps,
                     width,
                     height,
-                    input_enabled,
-                } => {
-                    self.viewer_stats = ViewerStats {
-                        fps,
-                        kbps,
-                        width,
-                        height,
-                    };
-                    self.viewer_input_enabled = input_enabled;
+                };
+                session.input_enabled = input_enabled;
+                true
+            }
+            ViewerEvent::InputState(enabled) => {
+                self.sessions[index].input_enabled = enabled;
+                true
+            }
+            ViewerEvent::Displays(displays, selected) => {
+                let session = &mut self.sessions[index];
+                session.displays = displays;
+                session.selected_display = Some(selected);
+                true
+            }
+            ViewerEvent::Info(message) => {
+                self.sessions[index].status = message;
+                true
+            }
+            ViewerEvent::Error(message) => {
+                let in_reconnect_attempt = {
+                    let session = &mut self.sessions[index];
+                    session.error = Some(message.clone());
+                    session.status = message.clone();
+                    session.reconnecting && !session.connected && session.reconnect_after.is_none()
+                };
+                self.toast(message, true);
+                if in_reconnect_attempt {
+                    self.fail_reconnect_attempt(id);
                 }
-                ViewerEvent::InputState(enabled) => self.viewer_input_enabled = enabled,
-                ViewerEvent::Displays(displays, selected) => {
-                    self.viewer_displays = displays;
-                    self.viewer_selected_display = Some(selected);
-                }
-                ViewerEvent::Info(message) => {
-                    self.viewer_status = message;
-                }
-                ViewerEvent::Error(message) => {
-                    self.viewer_error = Some(message.clone());
-                    self.viewer_status = message.clone();
-                    self.toast(message, true);
-                }
-                ViewerEvent::Closed(reason) => {
-                    self.viewer_connected = false;
-                    self.viewer_approval_code = None;
-                    self.viewer_status = reason.clone();
-                    if !self.viewer_target.is_empty() {
-                        self.toast(format!("Session ended: {reason}"), false);
+                true
+            }
+            ViewerEvent::Closed(reason) => {
+                let connected = self.sessions[index].connected;
+                let reconnecting = self.sessions[index].reconnecting;
+                let scheduled = self.sessions[index].reconnect_after.is_some();
+                if connected {
+                    if reason == "Disconnected" {
+                        self.toast(
+                            format!("Session ended: {}", self.sessions[index].target),
+                            false,
+                        );
+                        return false;
                     }
+                    self.begin_reconnect(id);
+                    true
+                } else if reconnecting && !scheduled {
+                    self.fail_reconnect_attempt(id);
+                    true
+                } else if reconnecting && scheduled {
+                    self.sessions[index].rx = None;
+                    true
+                } else {
+                    false
                 }
             }
+        }
+    }
+
+    fn begin_reconnect(&mut self, id: u64) {
+        let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
+            return;
+        };
+        if self.sessions[index].reconnecting {
+            return;
+        }
+        let label;
+        {
+            let session = &mut self.sessions[index];
+            if let Some(mut handle) = session.handle.take() {
+                handle.stop();
+            }
+            session.rx = None;
+            session.connected = false;
+            session.reconnecting = true;
+            session.reconnect_attempts = 0;
+            session.reconnect_after =
+                Some(Instant::now() + Duration::from_secs(RECONNECT_DELAYS_SECS[0]));
+            session.approval_code = None;
+            session.input_enabled = false;
+            session.pressed_keys.clear();
+            session.error = None;
+            session.status = "Connection lost — reconnecting…".to_string();
+            label = session
+                .hello
+                .as_ref()
+                .map(|hello| hello.hostname.clone())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| session.target.clone());
+        }
+        self.toast(format!("Connection lost — reconnecting to {label}…"), false);
+    }
+
+    fn fail_reconnect_attempt(&mut self, id: u64) {
+        let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
+            return;
+        };
+        let mut remove = false;
+        let mut message = String::new();
+        {
+            let session = &mut self.sessions[index];
+            if let Some(mut handle) = session.handle.take() {
+                handle.stop();
+            }
+            session.rx = None;
+            if session.reconnect_attempts >= RECONNECT_DELAYS_SECS.len() {
+                remove = true;
+                let label = session
+                    .hello
+                    .as_ref()
+                    .map(|hello| hello.hostname.clone())
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| session.target.clone());
+                message = format!("Could not reconnect to {label}.");
+            } else {
+                let delay = RECONNECT_DELAYS_SECS[session.reconnect_attempts];
+                session.reconnect_after = Some(Instant::now() + Duration::from_secs(delay));
+                session.status = "Connection lost — reconnecting…".to_string();
+            }
+        }
+        if remove {
+            self.toast(message, true);
+            self.close_session(id);
+        }
+    }
+
+    fn process_reconnects(&mut self) {
+        let now = Instant::now();
+        let due: Vec<u64> = self
+            .sessions
+            .iter()
+            .filter(|session| {
+                session.reconnecting
+                    && session
+                        .reconnect_after
+                        .is_some_and(|attempt_at| attempt_at <= now)
+            })
+            .map(|session| session.id)
+            .collect();
+        for id in due {
+            let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
+                continue;
+            };
+            let target = self.sessions[index].target.clone();
+            let password = self.sessions[index].password.clone();
+            let token = self.sessions[index].resume_token.trim().to_string();
+            let resume = if token.is_empty() { None } else { Some(token) };
+            let config = self.config.clone();
+            let (handle, rx) = viewer::start(target, password, config, resume);
+            let session = &mut self.sessions[index];
+            session.handle = Some(handle);
+            session.rx = Some(rx);
+            session.reconnect_after = None;
+            session.reconnect_attempts += 1;
+            session.connected = false;
+            session.reconnecting = true;
+            session.status = "Reconnecting…".to_string();
+            session.error = None;
+            session.approval_code = None;
+            session.input_enabled = false;
+            session.pressed_keys.clear();
         }
     }
 
@@ -814,6 +1371,11 @@ impl RdeskApp {
                 egui::Key::V => {
                     self.viewer_view_only = !self.viewer_view_only;
                     let next = self.viewer_view_only;
+                    if next {
+                        for session in &mut self.sessions {
+                            release_session_input(session);
+                        }
+                    }
                     self.toast(
                         if next {
                             "View-only mode enabled for all sessions"
@@ -828,6 +1390,7 @@ impl RdeskApp {
                     if self.remote_update_enabled {
                         self.page = Page::Home;
                         self.home_tab = HomeTab::Relay;
+                        self.active_tab = None;
                         self.refresh_relay_devices();
                         self.toast(
                             "Remote update mode enabled — Relay tab visible with Update buttons for older hosts",
@@ -964,26 +1527,31 @@ impl RdeskApp {
         );
     }
 
-    fn decode_pending_frame(&mut self, ctx: &egui::Context) {
-        let Some(bytes) = self.viewer_pending_frame.take() else {
-            return;
-        };
-        let Ok(image) = image::load_from_memory(&bytes) else {
-            return;
-        };
-        let rgba = image.to_rgba8();
-        let (width, height) = rgba.dimensions();
-        let color = egui::ColorImage::from_rgba_unmultiplied(
-            [width as usize, height as usize],
-            rgba.as_raw(),
-        );
-        if let Some(texture) = self.viewer_texture.as_mut() {
-            texture.set(color, egui::TextureOptions::LINEAR);
-        } else {
-            self.viewer_texture =
-                Some(ctx.load_texture("rdesk-remote-frame", color, egui::TextureOptions::LINEAR));
+    fn decode_pending_frames(&mut self, ctx: &egui::Context) {
+        for session in &mut self.sessions {
+            let Some(bytes) = session.pending_frame.take() else {
+                continue;
+            };
+            let Ok(image) = image::load_from_memory(&bytes) else {
+                continue;
+            };
+            let rgba = image.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [width as usize, height as usize],
+                rgba.as_raw(),
+            );
+            if let Some(texture) = session.texture.as_mut() {
+                texture.set(color, egui::TextureOptions::LINEAR);
+            } else {
+                session.texture = Some(ctx.load_texture(
+                    format!("rdesk-remote-frame-{}", session.id),
+                    color,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            session.frame_size = Some((width, height));
         }
-        self.viewer_frame_size = Some((width, height));
     }
 
     fn update_viewer_title(&mut self, ctx: &egui::Context) {
@@ -995,15 +1563,6 @@ impl RdeskApp {
             } else {
                 "rDesk".to_string()
             }));
-        }
-    }
-
-    fn send_input(&self, message: ClientMsg) {
-        if !self.viewer_active || self.viewer_view_only || !self.viewer_input_enabled {
-            return;
-        }
-        if let Some(handle) = self.viewer_handle.as_ref() {
-            handle.send(message);
         }
     }
 
@@ -1024,13 +1583,25 @@ impl RdeskApp {
         ui.add_space(22.0);
         ui.label(RichText::new("WORKSPACE").size(9.5).color(MUTED).strong());
         ui.add_space(4.0);
-        if nav_button(ui, "Remote Control", self.page == Page::Home) {
+        let showing_page = self.active_tab.is_none();
+        if nav_button(
+            ui,
+            "Remote Control",
+            showing_page && self.page == Page::Home,
+        ) {
+            self.active_tab = None;
             self.page = Page::Home;
         }
-        if nav_button(ui, "Address Book", self.page == Page::Address) {
+        if nav_button(
+            ui,
+            "Address Book",
+            showing_page && self.page == Page::Address,
+        ) {
+            self.active_tab = None;
             self.page = Page::Address;
         }
-        if nav_button(ui, "Settings", self.page == Page::Settings) {
+        if nav_button(ui, "Settings", showing_page && self.page == Page::Settings) {
+            self.active_tab = None;
             self.page = Page::Settings;
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -1458,8 +2029,17 @@ impl RdeskApp {
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Connect").clicked() {
-                                self.target = entry.target.clone();
-                                self.start_viewer();
+                                let host_id = if entry.host_id.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(entry.host_id.clone())
+                                };
+                                self.open_connection(
+                                    entry.target.clone(),
+                                    Some(entry.label.clone()),
+                                    host_id,
+                                    None,
+                                );
                             }
                         });
                     });
@@ -1490,8 +2070,17 @@ impl RdeskApp {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.small_button("Connect").clicked() {
-                        self.target = entry.target.clone();
-                        self.start_viewer();
+                        let hostname = if entry.label.trim().is_empty() {
+                            None
+                        } else {
+                            Some(entry.label.clone())
+                        };
+                        let host_id = if entry.host_id.trim().is_empty() {
+                            None
+                        } else {
+                            Some(entry.host_id.clone())
+                        };
+                        self.open_connection(entry.target.clone(), hostname, host_id, None);
                     }
                 });
             });
@@ -1650,8 +2239,7 @@ impl RdeskApp {
                 self.request_remote_update(&device, false);
             }
             if connect {
-                self.target = id;
-                self.start_viewer();
+                self.open_connection(id.clone(), Some(name), Some(id), None);
             }
         }
         if let Some(err) = self.relay_error.clone() {
@@ -1775,8 +2363,17 @@ impl RdeskApp {
                                         self.toast("Removed from the address book", false);
                                     }
                                     if ui.add(egui::Button::new("Connect").fill(ACCENT)).clicked() {
-                                        self.target = entry.target.clone();
-                                        self.start_viewer();
+                                        let host_id = if entry.host_id.trim().is_empty() {
+                                            None
+                                        } else {
+                                            Some(entry.host_id.clone())
+                                        };
+                                        self.open_connection(
+                                            entry.target.clone(),
+                                            Some(entry.label.clone()),
+                                            host_id,
+                                            None,
+                                        );
                                     }
                                 });
                             });
@@ -1933,345 +2530,372 @@ impl RdeskApp {
             });
     }
 
-    fn draw_viewer(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        egui::Panel::top("viewer-toolbar")
-            .frame(
-                egui::Frame::new()
-                    .fill(if self.viewer_view_only {
-                        AMBER_BG
-                    } else {
-                        SIDEBAR
-                    })
-                    .inner_margin(Margin::symmetric(14, 8)),
-            )
+    fn session_tabs_bar(&mut self, ui: &mut Ui) {
+        let mut select: Option<TabId> = None;
+        let mut close: Option<TabId> = None;
+        let mut new_session = false;
+        egui::Frame::new()
+            .fill(SIDEBAR)
+            .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("← Disconnect").clicked() {
-                        self.stop_viewer();
-                        return;
-                    }
-                    if let Some(hello) = &self.viewer_hello {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {}",
-                                hello.hostname,
-                                format_id(&hello.host_id)
-                            ))
-                            .strong()
-                            .color(if self.viewer_view_only {
-                                AMBER_TEXT
-                            } else {
-                                TEXT
-                            }),
-                        );
-                    } else {
-                        ui.label(RichText::new(&self.viewer_target).strong().color(TEXT));
-                    }
-                    if self.viewer_connected {
-                        let stats = if self.viewer_stats.width > 0 && self.viewer_stats.height > 0 {
-                            format!(
-                                "{}×{} · {} fps · {} Mbps",
-                                self.viewer_stats.width,
-                                self.viewer_stats.height,
-                                self.viewer_stats.fps.round(),
-                                self.viewer_stats.kbps / 1000.0
-                            )
-                        } else {
-                            format!(
-                                "{} fps · {} Mbps",
-                                self.viewer_stats.fps.round(),
-                                self.viewer_stats.kbps / 1000.0
-                            )
-                        };
-                        ui.label(
-                            RichText::new(stats)
-                                .size(10.5)
-                                .color(if self.viewer_view_only {
-                                    AMBER_TEXT
+                egui::ScrollArea::horizontal()
+                    .id_salt("session-tabs-scroll")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for session in &self.sessions {
+                                let title = session
+                                    .hello
+                                    .as_ref()
+                                    .map(|hello| hello.hostname.clone())
+                                    .filter(|name| !name.trim().is_empty())
+                                    .unwrap_or_else(|| session.target.clone());
+                                let title = if session.reconnecting {
+                                    format!("{title} · reconnecting")
                                 } else {
-                                    MUTED
-                                }),
-                        );
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let view_only_color = if self.viewer_view_only {
-                            AMBER_TEXT
-                        } else {
-                            TEXT
-                        };
-                        ui.checkbox(
-                            &mut self.viewer_view_only,
-                            RichText::new("View only").strong().color(view_only_color),
-                        );
-                        if self.viewer_displays.len() > 1 {
-                            let selected = self.viewer_selected_display.unwrap_or(0);
-                            let text = self
-                                .viewer_displays
-                                .iter()
-                                .find(|display| display.index == selected)
-                                .map(display_label)
-                                .unwrap_or_else(|| "Display".to_string());
-                            egui::ComboBox::from_id_salt("viewer-display")
-                                .selected_text(text)
-                                .width(190.0)
-                                .show_ui(ui, |ui| {
-                                    let mut chosen = selected;
-                                    for display in &self.viewer_displays {
-                                        ui.selectable_value(
-                                            &mut chosen,
-                                            display.index,
-                                            display_label(display),
-                                        );
-                                    }
-                                    if chosen != selected {
-                                        self.viewer_selected_display = Some(chosen);
-                                        if !self.viewer_view_only {
-                                            self.send_input(ClientMsg::SelectDisplay {
-                                                index: chosen,
-                                            });
-                                        }
-                                    }
-                                });
-                        }
+                                    title
+                                };
+                                let tab_id = TabId::Session(session.id);
+                                let active = self.active_tab == Some(tab_id);
+                                let action = session_tab_widget(ui, tab_id, &title, active);
+                                if action.close {
+                                    close = Some(tab_id);
+                                } else if action.select {
+                                    select = Some(tab_id);
+                                }
+                            }
+                            for pending in &self.pending_sessions {
+                                let title = if pending.hostname.trim().is_empty() {
+                                    pending.target.clone()
+                                } else {
+                                    pending.hostname.clone()
+                                };
+                                let tab_id = TabId::Pending(pending.id);
+                                let active = self.active_tab == Some(tab_id);
+                                let action = session_tab_widget(ui, tab_id, &title, active);
+                                if action.close {
+                                    close = Some(tab_id);
+                                } else if action.select {
+                                    select = Some(tab_id);
+                                }
+                            }
+                            let add = egui::Button::new(
+                                RichText::new("+").size(15.0).strong().color(TEXT_SOFT),
+                            )
+                            .fill(PANEL)
+                            .stroke(Stroke::new(1.0, BORDER))
+                            .min_size(egui::vec2(28.0, 26.0));
+                            if ui.add(add).on_hover_text("New session").clicked() {
+                                new_session = true;
+                            }
+                        });
                     });
-                });
             });
-
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(if self.viewer_view_only {
-                        Color32::from_rgb(28, 19, 5)
-                    } else {
-                        Color32::from_rgb(8, 10, 14)
-                    })
-                    .inner_margin(Margin::same(0)),
-            )
-            .show(ui, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-                if response.clicked() || response.drag_started() {
-                    response.request_focus();
-                }
-                let focused = response.has_focus();
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 0.0, Color32::from_rgb(8, 10, 14));
-
-                let remote_dims = self
-                    .viewer_frame_size
-                    .or_else(|| self.viewer_hello.as_ref().map(|hello| (hello.width, hello.height)))
-                    .unwrap_or((16, 9));
-                let fit_rect = fit_rect(rect, remote_dims.0 as f32, remote_dims.1 as f32);
-
-                if let Some(texture) = &self.viewer_texture {
-                    painter.image(
-                        texture.id(),
-                        fit_rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                } else {
-                    let message = if let Some(error) = &self.viewer_error {
-                        error.clone()
-                    } else if let Some(code) = &self.viewer_approval_code {
-                        format!(
-                            "Waiting for approval on the target machine\nCompare code {} with the target\n{}\n{}",
-                            format_code(code),
-                            self.viewer_status,
-                            "Leave the password blank and click Accept on the host."
-                        )
-                    } else {
-                        self.viewer_status.clone()
-                    };
-                    painter.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        message,
-                        egui::FontId::proportional(14.0),
-                        if self.viewer_error.is_some() { RED } else { TEXT_SOFT },
-                    );
-                }
-
-                if self.viewer_view_only {
-                    painter.rect_stroke(
-                        rect,
-                        CornerRadius::ZERO,
-                        Stroke::new(3.0, AMBER),
-                        StrokeKind::Inside,
-                    );
-                    let banner = egui::Rect::from_min_max(
-                        egui::pos2(rect.left() + 12.0, rect.top() + 10.0),
-                        egui::pos2(rect.right() - 12.0, rect.top() + 58.0),
-                    );
-                    painter.rect_filled(banner, CornerRadius::same(11), AMBER_BG);
-                    painter.rect_stroke(
-                        banner,
-                        CornerRadius::same(11),
-                        Stroke::new(2.0, AMBER),
-                        StrokeKind::Inside,
-                    );
-                    painter.text(
-                        banner.center(),
-                        Align2::CENTER_CENTER,
-                        "VIEW ONLY MODE — Input is not being sent to the remote host",
-                        egui::FontId::proportional(14.0),
-                        AMBER_TEXT,
-                    );
-                } else if self.viewer_connected {
-                    painter.text(
-                        egui::pos2(rect.right() - 14.0, rect.bottom() - 14.0),
-                        Align2::RIGHT_BOTTOM,
-                        "Full control",
-                        egui::FontId::proportional(11.0),
-                        GREEN,
-                    );
-                }
-
-                if !self.viewer_connected {
-                    let button_rect = egui::Rect::from_center_size(
-                        egui::pos2(rect.center().x, rect.center().y + 54.0),
-                        egui::vec2(130.0, 30.0),
-                    );
-                    let button = ui.interact(
-                        button_rect,
-                        ui.make_persistent_id("viewer-back"),
-                        Sense::click(),
-                    );
-                    if button.clicked() {
-                        self.stop_viewer();
-                        return;
-                    }
-                    painter.rect_filled(button_rect, CornerRadius::same(8), PANEL_RAISED);
-                    painter.rect_stroke(
-                        button_rect,
-                        CornerRadius::same(8),
-                        Stroke::new(1.0, BORDER),
-                        StrokeKind::Inside,
-                    );
-                    painter.text(
-                        button_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "Back to Home",
-                        egui::FontId::proportional(12.0),
-                        TEXT,
-                    );
-                } else if !self.viewer_view_only && self.viewer_input_enabled && !focused {
-                    painter.text(
-                        egui::pos2(rect.center().x, rect.top() + 22.0),
-                        Align2::CENTER_CENTER,
-                        "Click the remote screen to send keyboard and mouse input",
-                        egui::FontId::proportional(12.0),
-                        TEXT_SOFT,
-                    );
-                }
-
-                if self.viewer_connected {
-                    self.handle_viewer_input(ctx, fit_rect, focused);
-                }
-            });
+        if let Some(tab_id) = close {
+            match tab_id {
+                TabId::Session(id) => self.close_session(id),
+                TabId::Pending(id) => self.close_pending(id),
+            }
+        } else if let Some(tab_id) = select {
+            self.active_tab = Some(tab_id);
+        }
+        if new_session {
+            self.active_tab = None;
+            self.page = Page::Home;
+        }
     }
 
-    fn handle_viewer_input(&mut self, ctx: &egui::Context, fit_rect: egui::Rect, focused: bool) {
-        if self.viewer_view_only || !self.viewer_input_enabled {
+    fn draw_pending_page(&mut self, ui: &mut Ui, id: u64) {
+        let Some(index) = self
+            .pending_sessions
+            .iter()
+            .position(|pending| pending.id == id)
+        else {
             return;
-        }
-        let events = ctx.input(|input| input.events.clone());
-        let pointer_pos = ctx.input(|input| input.pointer.hover_pos());
-        let mut messages = Vec::new();
-        for event in events {
-            match event {
-                egui::Event::PointerMoved(pos) => {
-                    if fit_rect.contains(pos) {
-                        let (x, y) = normalize_pointer(pos, fit_rect);
-                        messages.push(ClientMsg::Pointer { x, y });
-                    }
-                }
-                egui::Event::PointerButton {
-                    pos,
-                    button,
-                    pressed,
-                    ..
-                } => {
-                    if fit_rect.contains(pos) {
-                        let (x, y) = normalize_pointer(pos, fit_rect);
-                        let button = match button {
-                            egui::PointerButton::Primary => MouseButton::Left,
-                            egui::PointerButton::Secondary => MouseButton::Right,
-                            egui::PointerButton::Middle => MouseButton::Middle,
-                            egui::PointerButton::Extra1 => MouseButton::Back,
-                            egui::PointerButton::Extra2 => MouseButton::Forward,
-                        };
-                        messages.push(ClientMsg::Button {
-                            button,
-                            down: pressed,
-                            x,
-                            y,
-                        });
-                    }
-                }
-                egui::Event::MouseWheel { delta, .. } => {
-                    if pointer_pos.is_some_and(|pos| fit_rect.contains(pos)) {
-                        messages.push(ClientMsg::Wheel {
-                            dx: delta.x,
-                            dy: delta.y,
-                        });
-                    }
-                }
-                egui::Event::Text(text) if focused => {
-                    if !text.is_empty() {
-                        messages.push(ClientMsg::TypeText { text });
-                    }
-                }
-                egui::Event::Paste(text) if focused => {
-                    if !text.is_empty() {
-                        messages.push(ClientMsg::TypeText { text });
-                    }
-                }
-                egui::Event::Key {
-                    key,
-                    physical_key,
-                    pressed,
-                    repeat,
-                    modifiers,
-                    ..
-                } if focused => {
-                    let chosen = physical_key.unwrap_or(key);
-                    let mapping = viewer::key_mapping(chosen);
-                    if let Some((code, key_name)) = mapping {
-                        let printable =
-                            code.starts_with("Key") || code.starts_with("Digit") || code == "Space";
-                        let shortcut = modifiers.ctrl || modifiers.alt || modifiers.mac_cmd;
-                        if !printable || shortcut || !pressed {
-                            if printable && !shortcut && pressed {
-                                continue;
-                            }
-                            if printable && !shortcut && !repeat {
-                                continue;
-                            }
-                            let mods = viewer::modifiers(modifiers);
-                            if pressed {
-                                self.viewer_pressed_keys
-                                    .insert(code.clone(), (code.clone(), key_name.clone(), mods));
-                            } else {
-                                self.viewer_pressed_keys.remove(&code);
-                            }
-                            let repeated = repeat && (printable || code.starts_with("F"));
-                            messages.push(ClientMsg::Key {
-                                code,
-                                key: key_name,
-                                down: pressed,
-                                mods,
-                                repeat: repeated,
+        };
+        let preset = self.config.viewer_preset.clone();
+        let mut action = PendingAction::None;
+        {
+            let pending = &mut self.pending_sessions[index];
+            egui::Frame::new()
+                .fill(BG)
+                .inner_margin(Margin::symmetric(24, 20))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.vertical_centered(|ui| {
+                                egui::Frame::new()
+                                    .fill(PANEL)
+                                    .stroke(Stroke::new(1.0, BORDER))
+                                    .corner_radius(CornerRadius::same(13))
+                                    .inner_margin(Margin::same(18))
+                                    .show(ui, |ui| {
+                                        ui.set_width(540.0);
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new("CONNECTING")
+                                                        .size(9.5)
+                                                        .color(ACCENT)
+                                                        .strong(),
+                                                );
+                                                let title = if pending.hostname.trim().is_empty() {
+                                                    pending.target.clone()
+                                                } else {
+                                                    pending.hostname.clone()
+                                                };
+                                                ui.label(
+                                                    RichText::new(title)
+                                                        .size(20.0)
+                                                        .strong()
+                                                        .color(TEXT),
+                                                );
+                                            });
+                                        });
+                                        ui.add_space(8.0);
+                                        egui::Grid::new("pending-facts")
+                                            .num_columns(2)
+                                            .spacing([16.0, 6.0])
+                                            .show(ui, |ui| {
+                                                ui.label(RichText::new("Device").size(10.5).color(MUTED));
+                                                ui.label(
+                                                    RichText::new(if pending.hostname.trim().is_empty() {
+                                                        "Resolving…".to_string()
+                                                    } else {
+                                                        pending.hostname.clone()
+                                                    })
+                                                    .size(11.5)
+                                                    .color(TEXT_SOFT),
+                                                );
+                                                ui.end_row();
+                                                ui.label(RichText::new("Device ID").size(10.5).color(MUTED));
+                                                ui.label(
+                                                    RichText::new(if pending.host_id.trim().is_empty() {
+                                                        "—".to_string()
+                                                    } else {
+                                                        format_id(&pending.host_id)
+                                                    })
+                                                    .size(11.5)
+                                                    .monospace()
+                                                    .color(TEXT_SOFT),
+                                                );
+                                                ui.end_row();
+                                                ui.label(RichText::new("Target").size(10.5).color(MUTED));
+                                                ui.label(
+                                                    RichText::new(&pending.target)
+                                                        .size(11.5)
+                                                        .color(TEXT_SOFT),
+                                                );
+                                                ui.end_row();
+                                                ui.label(RichText::new("Address").size(10.5).color(MUTED));
+                                                ui.label(
+                                                    RichText::new(if pending.address.trim().is_empty() {
+                                                        "Resolving…".to_string()
+                                                    } else {
+                                                        pending.address.clone()
+                                                    })
+                                                    .size(11.5)
+                                                    .color(TEXT_SOFT),
+                                                );
+                                                ui.end_row();
+                                                ui.label(RichText::new("Quality").size(10.5).color(MUTED));
+                                                ui.label(
+                                                    RichText::new(preset.clone())
+                                                        .size(11.5)
+                                                        .color(TEXT_SOFT),
+                                                );
+                                                ui.end_row();
+                                                ui.label(RichText::new("Status").size(10.5).color(MUTED));
+                                                let approval_pending = pending.phase == PendingPhase::Connecting
+                                                    && pending.approval_code.is_some();
+                                                let status = match pending.phase {
+                                                    PendingPhase::Contacting => "Contacting device…",
+                                                    PendingPhase::Password => "Device reached — enter the password",
+                                                    PendingPhase::Connecting if approval_pending => {
+                                                        "Waiting for the target to accept…"
+                                                    }
+                                                    PendingPhase::Connecting => "Authenticating…",
+                                                    PendingPhase::Error => "Connection failed",
+                                                };
+                                                ui.label(
+                                                    RichText::new(status).size(11.5).color(TEXT_SOFT),
+                                                );
+                                                ui.end_row();
+                                            });
+                                        if pending.phase == PendingPhase::Error {
+                                            if let Some(error) = pending.error.as_ref() {
+                                                ui.add_space(6.0);
+                                                ui.label(RichText::new(error).size(11.0).color(RED));
+                                            }
+                                        }
+                                        if pending.phase == PendingPhase::Contacting {
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                RichText::new(format!("Contacting {}…", pending.target))
+                                                    .size(11.0)
+                                                    .color(MUTED),
+                                            );
+                                        }
+                                        let approval_pending = pending.phase == PendingPhase::Connecting
+                                            && pending.approval_code.is_some();
+                                        if approval_pending {
+                                            ui.add_space(8.0);
+                                            if let Some(code) = pending.approval_code.as_ref() {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Waiting for the target to accept — compare code {} with the host, or use the device password below.",
+                                                        format_code(code)
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(AMBER_TEXT),
+                                                );
+                                            }
+                                        }
+                                        let can_enter_password = matches!(
+                                            pending.phase,
+                                            PendingPhase::Password | PendingPhase::Error
+                                        ) || approval_pending;
+                                        if can_enter_password {
+                                            ui.add_space(6.0);
+                                            ui.label(RichText::new("Device password").size(10.5).color(MUTED));
+                                            ui.horizontal(|ui| {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut pending.password)
+                                                        .password(!pending.show_password)
+                                                        .hint_text("Enter the device password to connect directly")
+                                                        .desired_width(f32::INFINITY),
+                                                );
+                                                if ui
+                                                    .small_button(if pending.show_password {
+                                                        "Hide"
+                                                    } else {
+                                                        "Show"
+                                                    })
+                                                    .clicked()
+                                                {
+                                                    pending.show_password = !pending.show_password;
+                                                }
+                                            });
+                                            ui.label(
+                                                RichText::new(
+                                                    "With the host password the host accepts straight away — no approval prompt on the target.",
+                                                )
+                                                .size(10.0)
+                                                .color(MUTED),
+                                            );
+                                        }
+                                        ui.add_space(10.0);
+                                        ui.horizontal(|ui| {
+                                            if pending.phase == PendingPhase::Error
+                                                && pending.address.trim().is_empty()
+                                            {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Try again").strong(),
+                                                        )
+                                                        .fill(ACCENT),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action = PendingAction::RetryContact;
+                                                }
+                                            } else if can_enter_password && !approval_pending {
+                                                let password_ready =
+                                                    !pending.password.trim().is_empty();
+                                                if ui
+                                                    .add_enabled(
+                                                        password_ready,
+                                                        egui::Button::new(
+                                                            RichText::new("Connect with password")
+                                                                .strong(),
+                                                        )
+                                                        .fill(ACCENT),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action = PendingAction::ConnectPassword;
+                                                }
+                                                if ui.button("Ask target to accept").clicked() {
+                                                    action = PendingAction::AskApproval;
+                                                }
+                                            } else if approval_pending {
+                                                let password_ready =
+                                                    !pending.password.trim().is_empty();
+                                                if ui
+                                                    .add_enabled(
+                                                        password_ready,
+                                                        egui::Button::new(
+                                                            RichText::new("Use password").strong(),
+                                                        )
+                                                        .fill(ACCENT),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action = PendingAction::UsePassword;
+                                                }
+                                            }
+                                            if pending.phase == PendingPhase::Connecting
+                                                && !approval_pending
+                                            {
+                                                ui.label(
+                                                    RichText::new("Connecting…")
+                                                        .size(11.0)
+                                                        .color(MUTED),
+                                                );
+                                            }
+                                            if ui.button("Cancel").clicked() {
+                                                action = PendingAction::Close;
+                                            }
+                                        });
+                                    });
                             });
-                        }
-                    }
-                }
-                _ => {}
-            }
+                        });
+                });
         }
-        if let Some(handle) = self.viewer_handle.as_ref() {
-            for message in messages {
-                handle.send(message);
+        match action {
+            PendingAction::None => {}
+            PendingAction::Close => self.close_pending(id),
+            PendingAction::RetryContact => self.contact_pending(id),
+            PendingAction::ConnectPassword => self.start_pending_connect(id, true),
+            PendingAction::AskApproval => self.start_pending_connect(id, false),
+            PendingAction::UsePassword => self.send_pending_password_proof(id),
+        }
+    }
+
+    fn central_area(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        if !self.sessions.is_empty() || !self.pending_sessions.is_empty() {
+            self.session_tabs_bar(ui);
+        }
+        if self.active_tab.is_some() && !self.active_tab_exists() {
+            self.select_fallback_tab();
+        }
+        match self.active_tab {
+            Some(TabId::Session(id)) => {
+                if let Some(index) = self.sessions.iter().position(|session| session.id == id) {
+                    let action = draw_viewer_session(
+                        ui,
+                        ctx,
+                        &mut self.sessions[index],
+                        &mut self.viewer_view_only,
+                    );
+                    if matches!(action, ViewerAction::Close) {
+                        self.close_session(id);
+                    }
+                } else {
+                    self.select_fallback_tab();
+                }
+            }
+            Some(TabId::Pending(id)) => self.draw_pending_page(ui, id),
+            None => {
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(Margin::symmetric(24, 20))
+                    .show(ui, |ui| match self.page {
+                        Page::Home => self.home_page(ui),
+                        Page::Address => self.address_page(ui),
+                        Page::Settings => self.settings_page(ui),
+                    });
             }
         }
     }
@@ -2364,7 +2988,9 @@ impl eframe::App for RdeskApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.process_host_events();
-        self.process_viewer_events();
+        self.process_pending_events();
+        self.process_session_events();
+        self.process_reconnects();
         self.process_background_events();
         self.handle_hidden_hotkeys(&ctx);
         if self.remote_update_enabled
@@ -2378,36 +3004,31 @@ impl eframe::App for RdeskApp {
         {
             self.refresh_relay_devices();
         }
-        self.decode_pending_frame(&ctx);
+        self.decode_pending_frames(&ctx);
         self.update_viewer_title(&ctx);
-        if self.viewer_active {
-            self.draw_viewer(ui, &ctx);
-        } else {
-            egui::Panel::left("rdesk-sidebar")
-                .exact_size(224.0)
-                .resizable(false)
-                .frame(
-                    egui::Frame::new()
-                        .fill(SIDEBAR)
-                        .inner_margin(Margin::symmetric(14, 16)),
-                )
-                .show(ui, |ui| self.sidebar(ui));
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .fill(BG)
-                        .inner_margin(Margin::symmetric(24, 20)),
-                )
-                .show(ui, |ui| match self.page {
-                    Page::Home => self.home_page(ui),
-                    Page::Address => self.address_page(ui),
-                    Page::Settings => self.settings_page(ui),
-                });
+        if self.active_tab.is_some() && !self.active_tab_exists() {
+            self.select_fallback_tab();
         }
+
+        egui::Panel::left("rdesk-sidebar")
+            .exact_size(224.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(SIDEBAR)
+                    .inner_margin(Margin::symmetric(14, 16)),
+            )
+            .show(ui, |ui| self.sidebar(ui));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(0)))
+            .show(ui, |ui| self.central_area(ui, &ctx));
         self.approval_modal(&ctx);
         self.master_password_modal(&ctx);
         self.toasts(&ctx);
-        if self.host_handle.is_some() || self.viewer_active {
+        if self.host_handle.is_some()
+            || !self.sessions.is_empty()
+            || !self.pending_sessions.is_empty()
+        {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if self.remote_update_enabled
             || self.relay_loading
@@ -2416,6 +3037,471 @@ impl eframe::App for RdeskApp {
             || !self.toasts.is_empty()
         {
             ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+}
+
+impl ViewerSession {
+    fn send_input(&self, message: ClientMsg, view_only: bool) {
+        if view_only || !self.connected || self.reconnecting || !self.input_enabled {
+            return;
+        }
+        if let Some(handle) = self.handle.as_ref() {
+            handle.send(message);
+        }
+    }
+}
+
+fn release_session_input(session: &mut ViewerSession) {
+    if let Some(handle) = session.handle.as_ref() {
+        for (code, (_, key, mods)) in session.pressed_keys.drain() {
+            handle.send(ClientMsg::Key {
+                code,
+                key,
+                down: false,
+                mods,
+                repeat: false,
+            });
+        }
+        for button in session.pressed_buttons.drain() {
+            handle.send(ClientMsg::Button {
+                button,
+                down: false,
+                x: 0.5,
+                y: 0.5,
+            });
+        }
+    }
+}
+
+fn session_tab_widget(ui: &mut Ui, tab_id: TabId, title: &str, active: bool) -> TabAction {
+    let shown = if title.chars().count() > 28 {
+        format!("{}…", title.chars().take(27).collect::<String>())
+    } else {
+        title.to_string()
+    };
+    let font = egui::FontId::proportional(11.5);
+    let text_color = if active { TEXT } else { TEXT_SOFT };
+    let galley = ui.painter().layout_no_wrap(shown, font, text_color);
+    let width = (18.0 + galley.size().x + 28.0).max(86.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
+    let close_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 12.0, rect.center().y),
+        egui::vec2(17.0, 17.0),
+    );
+    let close_response = ui.interact(
+        close_rect,
+        ui.make_persistent_id(("session-tab-close", tab_id)),
+        Sense::click(),
+    );
+    let painter = ui.painter_at(rect);
+    let fill = if active {
+        Color32::from_rgb(26, 65, 116)
+    } else {
+        PANEL
+    };
+    let stroke = if active {
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(60, 145, 255, 110))
+    } else {
+        Stroke::new(1.0, BORDER)
+    };
+    painter.rect(
+        rect,
+        CornerRadius::same(7),
+        fill,
+        stroke,
+        StrokeKind::Inside,
+    );
+    let text_pos = egui::pos2(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0);
+    painter.galley(text_pos, galley, text_color);
+    painter.text(
+        close_rect.center(),
+        Align2::CENTER_CENTER,
+        "×",
+        egui::FontId::proportional(12.0),
+        if close_response.hovered() {
+            TEXT
+        } else {
+            MUTED
+        },
+    );
+    let close = close_response.clicked() || response.middle_clicked();
+    let select = response.clicked() && !close_response.clicked() && !response.middle_clicked();
+    TabAction { select, close }
+}
+
+fn draw_viewer_session(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    session: &mut ViewerSession,
+    view_only: &mut bool,
+) -> ViewerAction {
+    let mut action = ViewerAction::None;
+    let mut chosen_display = None;
+    egui::Frame::new()
+        .fill(if *view_only { AMBER_BG } else { SIDEBAR })
+        .inner_margin(Margin::symmetric(14, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("← Disconnect").clicked() {
+                    action = ViewerAction::Close;
+                }
+                if let Some(hello) = &session.hello {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {}",
+                            hello.hostname,
+                            format_id(&hello.host_id)
+                        ))
+                        .strong()
+                        .color(if *view_only { AMBER_TEXT } else { TEXT }),
+                    );
+                } else {
+                    ui.label(RichText::new(&session.target).strong().color(TEXT));
+                }
+                if session.connected && !session.reconnecting {
+                    let stats = if session.stats.width > 0 && session.stats.height > 0 {
+                        format!(
+                            "{}×{} · {} fps · {} Mbps",
+                            session.stats.width,
+                            session.stats.height,
+                            session.stats.fps.round(),
+                            session.stats.kbps / 1000.0
+                        )
+                    } else {
+                        format!(
+                            "{} fps · {} Mbps",
+                            session.stats.fps.round(),
+                            session.stats.kbps / 1000.0
+                        )
+                    };
+                    ui.label(RichText::new(stats).size(10.5).color(if *view_only {
+                        AMBER_TEXT
+                    } else {
+                        MUTED
+                    }));
+                } else if session.reconnecting {
+                    ui.label(RichText::new("Reconnecting…").size(10.5).color(AMBER_TEXT));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let view_only_color = if *view_only { AMBER_TEXT } else { TEXT };
+                    if ui
+                        .checkbox(
+                            view_only,
+                            RichText::new("View only").strong().color(view_only_color),
+                        )
+                        .changed()
+                        && *view_only
+                    {
+                        release_session_input(session);
+                    }
+                    if session.displays.len() > 1 {
+                        let selected = session.selected_display.unwrap_or(0);
+                        let text = session
+                            .displays
+                            .iter()
+                            .find(|display| display.index == selected)
+                            .map(display_label)
+                            .unwrap_or_else(|| "Display".to_string());
+                        egui::ComboBox::from_id_salt(("viewer-display", session.id))
+                            .selected_text(text)
+                            .width(190.0)
+                            .show_ui(ui, |ui| {
+                                let mut chosen = selected;
+                                for display in &session.displays {
+                                    ui.selectable_value(
+                                        &mut chosen,
+                                        display.index,
+                                        display_label(display),
+                                    );
+                                }
+                                if chosen != selected {
+                                    chosen_display = Some(chosen);
+                                }
+                            });
+                    }
+                });
+            });
+        });
+    if let Some(chosen) = chosen_display {
+        session.selected_display = Some(chosen);
+        session.send_input(ClientMsg::SelectDisplay { index: chosen }, *view_only);
+    }
+
+    egui::Frame::new()
+        .fill(if *view_only {
+            Color32::from_rgb(28, 19, 5)
+        } else {
+            Color32::from_rgb(8, 10, 14)
+        })
+        .inner_margin(Margin::same(0))
+        .show(ui, |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+            if response.clicked() || response.drag_started() {
+                response.request_focus();
+            }
+            let focused = response.has_focus();
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, Color32::from_rgb(8, 10, 14));
+
+            let remote_dims = session
+                .frame_size
+                .or_else(|| session.hello.as_ref().map(|hello| (hello.width, hello.height)))
+                .unwrap_or((16, 9));
+            let fit_rect = fit_rect(rect, remote_dims.0 as f32, remote_dims.1 as f32);
+
+            if let Some(texture) = &session.texture {
+                painter.image(
+                    texture.id(),
+                    fit_rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+
+            if session.reconnecting {
+                painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 150));
+                let message = if let Some(code) = session.approval_code.as_ref() {
+                    format!(
+                        "Reconnecting…\nWaiting for approval on the host — compare code {}",
+                        format_code(code)
+                    )
+                } else {
+                    "Connection lost — reconnecting…".to_string()
+                };
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    message,
+                    egui::FontId::proportional(14.0),
+                    TEXT_SOFT,
+                );
+            } else if session.texture.is_none() {
+                let message = if let Some(error) = &session.error {
+                    error.clone()
+                } else if let Some(code) = &session.approval_code {
+                    format!(
+                        "Waiting for approval on the target machine\nCompare code {} with the target\n{}\n{}",
+                        format_code(code),
+                        session.status,
+                        "Leave the password blank and click Accept on the host."
+                    )
+                } else {
+                    session.status.clone()
+                };
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    message,
+                    egui::FontId::proportional(14.0),
+                    if session.error.is_some() { RED } else { TEXT_SOFT },
+                );
+            }
+
+            if *view_only {
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::ZERO,
+                    Stroke::new(3.0, AMBER),
+                    StrokeKind::Inside,
+                );
+                let banner = egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 12.0, rect.top() + 10.0),
+                    egui::pos2(rect.right() - 12.0, rect.top() + 58.0),
+                );
+                painter.rect_filled(banner, CornerRadius::same(11), AMBER_BG);
+                painter.rect_stroke(
+                    banner,
+                    CornerRadius::same(11),
+                    Stroke::new(2.0, AMBER),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    banner.center(),
+                    Align2::CENTER_CENTER,
+                    "VIEW ONLY MODE — Input is not being sent to the remote host",
+                    egui::FontId::proportional(14.0),
+                    AMBER_TEXT,
+                );
+            } else if session.connected && !session.reconnecting {
+                painter.text(
+                    egui::pos2(rect.right() - 14.0, rect.bottom() - 14.0),
+                    Align2::RIGHT_BOTTOM,
+                    "Full control",
+                    egui::FontId::proportional(11.0),
+                    GREEN,
+                );
+            }
+
+            if !session.connected && !session.reconnecting {
+                let button_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.center().y + 54.0),
+                    egui::vec2(130.0, 30.0),
+                );
+                let button = ui.interact(
+                    button_rect,
+                    ui.make_persistent_id(("viewer-close", session.id)),
+                    Sense::click(),
+                );
+                if button.clicked() {
+                    action = ViewerAction::Close;
+                }
+                painter.rect_filled(button_rect, CornerRadius::same(8), PANEL_RAISED);
+                painter.rect_stroke(
+                    button_rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0, BORDER),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    button_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Close tab",
+                    egui::FontId::proportional(12.0),
+                    TEXT,
+                );
+            } else if session.connected
+                && !session.reconnecting
+                && !*view_only
+                && session.input_enabled
+                && !focused
+            {
+                painter.text(
+                    egui::pos2(rect.center().x, rect.top() + 22.0),
+                    Align2::CENTER_CENTER,
+                    "Click the remote screen to send keyboard and mouse input",
+                    egui::FontId::proportional(12.0),
+                    TEXT_SOFT,
+                );
+            }
+
+            if session.connected && !session.reconnecting {
+                handle_viewer_input_session(ctx, fit_rect, focused, session, *view_only);
+            }
+        });
+    action
+}
+
+fn handle_viewer_input_session(
+    ctx: &egui::Context,
+    fit_rect: egui::Rect,
+    focused: bool,
+    session: &mut ViewerSession,
+    view_only: bool,
+) {
+    if view_only || !session.input_enabled || !session.connected || session.reconnecting {
+        return;
+    }
+    let events = ctx.input(|input| input.events.clone());
+    let pointer_pos = ctx.input(|input| input.pointer.hover_pos());
+    let mut messages = Vec::new();
+    for event in events {
+        match event {
+            egui::Event::PointerMoved(pos) => {
+                if fit_rect.contains(pos) {
+                    let (x, y) = normalize_pointer(pos, fit_rect);
+                    messages.push(ClientMsg::Pointer { x, y });
+                }
+            }
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                ..
+            } => {
+                let button = match button {
+                    egui::PointerButton::Primary => MouseButton::Left,
+                    egui::PointerButton::Secondary => MouseButton::Right,
+                    egui::PointerButton::Middle => MouseButton::Middle,
+                    egui::PointerButton::Extra1 => MouseButton::Back,
+                    egui::PointerButton::Extra2 => MouseButton::Forward,
+                };
+                if pressed {
+                    if fit_rect.contains(pos) {
+                        let (x, y) = normalize_pointer(pos, fit_rect);
+                        session.pressed_buttons.insert(button);
+                        messages.push(ClientMsg::Button {
+                            button,
+                            down: true,
+                            x,
+                            y,
+                        });
+                    }
+                } else if session.pressed_buttons.remove(&button) {
+                    let (x, y) = normalize_pointer(pos, fit_rect);
+                    messages.push(ClientMsg::Button {
+                        button,
+                        down: false,
+                        x,
+                        y,
+                    });
+                }
+            }
+            egui::Event::MouseWheel { delta, .. } => {
+                if pointer_pos.is_some_and(|pos| fit_rect.contains(pos)) {
+                    messages.push(ClientMsg::Wheel {
+                        dx: delta.x,
+                        dy: delta.y,
+                    });
+                }
+            }
+            egui::Event::Text(text) if focused => {
+                if !text.is_empty() {
+                    messages.push(ClientMsg::TypeText { text });
+                }
+            }
+            egui::Event::Paste(text) if focused => {
+                if !text.is_empty() {
+                    messages.push(ClientMsg::TypeText { text });
+                }
+            }
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed,
+                repeat,
+                modifiers,
+                ..
+            } if focused => {
+                let chosen = physical_key.unwrap_or(key);
+                let mapping = viewer::key_mapping(chosen);
+                if let Some((code, key_name)) = mapping {
+                    let printable =
+                        code.starts_with("Key") || code.starts_with("Digit") || code == "Space";
+                    let shortcut = modifiers.ctrl || modifiers.alt || modifiers.mac_cmd;
+                    if !printable || shortcut || !pressed {
+                        if printable && !shortcut && pressed {
+                            continue;
+                        }
+                        if printable && !shortcut && !repeat {
+                            continue;
+                        }
+                        let mods = viewer::modifiers(modifiers);
+                        if pressed {
+                            session
+                                .pressed_keys
+                                .insert(code.clone(), (code.clone(), key_name.clone(), mods));
+                        } else {
+                            session.pressed_keys.remove(&code);
+                        }
+                        let repeated = repeat && (printable || code.starts_with("F"));
+                        messages.push(ClientMsg::Key {
+                            code,
+                            key: key_name,
+                            down: pressed,
+                            mods,
+                            repeat: repeated,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(handle) = session.handle.as_ref() {
+        for message in messages {
+            handle.send(message);
         }
     }
 }
@@ -2495,6 +3581,12 @@ fn logo(ui: &mut Ui, size: f32) {
         size * 0.08,
         Color32::WHITE,
     );
+}
+
+fn target_host_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let candidate = trimmed.strip_prefix("relay:").unwrap_or(trimmed);
+    util::normalize_id(candidate).unwrap_or_default()
 }
 
 fn format_id(id: &str) -> String {
