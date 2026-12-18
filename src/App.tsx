@@ -1338,7 +1338,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${viewOnly ? "view-only-mode" : ""}`}>
       <Sidebar
         page={viewerActive ? null : page}
         running={status.running}

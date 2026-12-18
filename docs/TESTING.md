@@ -89,8 +89,8 @@ testing is recommended for latency/input evaluation.
      streaming, and turning it off restores control,
    - full control shows the floating **Full control** box in the lower-right corner of the
      remote desktop; view-only shows the full-width amber **VIEW ONLY MODE — input is not
-     being sent to the remote host** banner at the top of the remote view and an amber
-     outline around it,
+     being sent to the remote host** banner, an amber outline around the remote view, and
+     amber UI chrome,
    - while the host desktop is being controlled, the host shows its floating **Remote
      control active** connection window with the peer label; clicks pass through it and it
      hides when the session ends,

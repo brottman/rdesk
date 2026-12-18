@@ -200,6 +200,48 @@ code,
   background: var(--bg);
 }
 
+/* View-only mode repaints the app chrome amber so it is unmistakable. */
+.app-shell.view-only-mode {
+  --accent: #cf850f;
+  --accent-soft: rgba(207, 133, 15, 0.14);
+  --accent-glow: rgba(207, 133, 15, 0.3);
+  --accent-text: #985806;
+  --accent-text-strong: #7d4500;
+}
+
+:root[data-theme="dark"] .app-shell.view-only-mode {
+  --accent: #f0a63a;
+  --accent-soft: rgba(240, 166, 58, 0.16);
+  --accent-glow: rgba(240, 166, 58, 0.32);
+  --accent-text: #ffc56b;
+  --accent-text-strong: #ffd28a;
+}
+
+.app-shell.view-only-mode .nav-item.active {
+  background: linear-gradient(90deg, rgba(207, 133, 15, 0.22), rgba(207, 133, 15, 0.07));
+  border-color: rgba(207, 133, 15, 0.34);
+}
+
+.app-shell.view-only-mode .nav-item.active::after {
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent-glow);
+}
+
+.app-shell.view-only-mode .button.primary {
+  background: linear-gradient(180deg, #e39a2e, #c27608);
+  border-color: rgba(255, 195, 100, 0.55);
+  box-shadow:
+    0 8px 22px rgba(170, 95, 0, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.app-shell.view-only-mode .button.primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #f0a943, #d48612);
+  box-shadow:
+    0 10px 26px rgba(190, 105, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
 /* ------------------------------------------------------------------ */
 /* Sidebar                                                             */
 /* ------------------------------------------------------------------ */
@@ -3614,6 +3656,59 @@ body.viewer-maximized .session-tabs {
   font-size: 9px;
   font-weight: 650;
   letter-spacing: 0.02em;
+}
+
+.viewer.is-view-only {
+  background: #120e07;
+}
+
+.viewer.is-view-only .viewer-stage {
+  background:
+    radial-gradient(circle at 50% 44%, rgba(80, 52, 15, 0.45), transparent 60%),
+    radial-gradient(circle at 50% 50%, #171106, #0b0804 75%);
+}
+
+.viewer.is-view-only .viewer-statusbar {
+  background: #2a1b06;
+  border-top-color: #7d5316;
+  color: #ffdfa6;
+}
+
+.viewer.is-view-only .viewer-viewonly-pill {
+  border-color: rgba(255, 185, 75, 0.55);
+  background: rgba(255, 185, 75, 0.2);
+  color: #ffd080;
+}
+
+.viewer.is-view-only .viewer-menu-button {
+  border-color: rgba(255, 185, 75, 0.42);
+  background: rgba(255, 185, 75, 0.12);
+  color: #ffe0a8;
+}
+
+.viewer.is-view-only .viewer-menu-button svg {
+  color: #ffc56b;
+}
+
+.viewer.is-view-only .viewer-menu-button:hover,
+.viewer.is-view-only .viewer-menu-button.active {
+  border-color: rgba(255, 196, 92, 0.7);
+  background: rgba(255, 185, 75, 0.22);
+  color: #fff2d6;
+}
+
+.viewer.is-view-only .viewer-menu {
+  border-color: rgba(255, 185, 75, 0.42);
+  background: #241805;
+  color: #ffebc7;
+}
+
+.viewer.is-view-only .viewer-menu-item {
+  color: #ffe6b8;
+}
+
+.viewer.is-view-only .viewer-menu-item:hover {
+  background: rgba(255, 185, 75, 0.14);
 }
 
 .view-only-badge {

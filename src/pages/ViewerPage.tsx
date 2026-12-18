@@ -3016,7 +3016,7 @@ export function ViewerPage({
     <div
       className={`viewer ${fullscreen ? "is-fullscreen" : ""} ${
         toolMode ? "tool-only" : ""
-      }`}
+      } ${viewOnly ? "is-view-only" : ""}`}
       ref={rootRef}
       onDragEnter={(event) => {
         if (!Array.from(event.dataTransfer.types).includes("Files")) return;
