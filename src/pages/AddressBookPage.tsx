@@ -165,8 +165,12 @@ export function AddressBookPage({
                     <div className="address-title">
                       <strong>{entry.label}</strong>
                       {saved && (
-                        <span className="saved-pill">
-                          <KeyRound size={11} /> Password
+                        <span
+                          className="saved-key"
+                          title="Saved password for this host"
+                          aria-label="Saved password for this host"
+                        >
+                          <KeyRound size={12} />
                         </span>
                       )}
                     </div>

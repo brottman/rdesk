@@ -2191,6 +2191,14 @@ code,
   transition: opacity 140ms ease;
 }
 
+.saved-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--green-text);
+}
+
 .saved-pill {
   display: inline-flex;
   align-items: center;
