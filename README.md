@@ -395,10 +395,14 @@ proxy when it is reachable from the internet.
 The pure-Rust eframe/egui shell is a separate workspace crate:
 
 ```bash
-npm run egui                    # cargo run --manifest-path src-tauri/Cargo.toml -p rdesk-egui
-nix build .#rdesk-egui          # Linux package
-npm run build:egui-appimage     # standalone AppImage at ~/rDesk-egui.AppImage
+npm run egui                     # cargo run --manifest-path src-tauri/Cargo.toml -p rdesk-egui
+nix build .#rdesk-egui           # Linux package
+./scripts/build-egui-appimage.sh # standalone AppImage at ~/rDesk-egui.AppImage
 ```
+
+The egui AppImage script builds through `nix build .#rdesk-egui`, supports
+`--skip-build` and `--out`, and mirrors the AppImage scripts in the other egui
+projects. `npm run build:egui-appimage` invokes the same script.
 
 It provides the host card, LAN/relay viewer, password and approval flow, remote
 screen rendering with mouse/keyboard input, view-only mode, address book, and
@@ -431,6 +435,8 @@ nix build .#rdesk
 npm run build:appimage
 # or build the egui rewrite as ~/rDesk-egui.AppImage
 npm run build:egui-appimage
+# same script, with options for prebuilt output or a custom output path
+./scripts/build-egui-appimage.sh --skip-build --out /path/to/rDesk-egui.AppImage
 ```
 
 The Linux binary needs GTK 3 and WebKitGTK 4.1. With Nix, `nix develop` provides the

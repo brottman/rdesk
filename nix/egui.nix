@@ -86,6 +86,15 @@ rustPlatform.buildRustPackage {
     runHook postInstall
   '';
 
+  postInstall = ''
+    install -Dm644 ${../app-icon.png} $out/share/icons/hicolor/1024x1024/apps/rdesk.png
+    install -Dm644 "${../src-tauri/icons}/128x128@2x.png" $out/share/icons/hicolor/256x256/apps/rdesk.png
+    install -Dm644 ${../src-tauri/icons/128x128.png} $out/share/icons/hicolor/128x128/apps/rdesk.png
+    install -Dm644 ${../src-tauri/icons/64x64.png} $out/share/icons/hicolor/64x64/apps/rdesk.png
+    install -Dm644 ${../src-tauri/icons/32x32.png} $out/share/icons/hicolor/32x32/apps/rdesk.png
+    install -Dm644 ${./rdesk-egui.desktop} $out/share/applications/rdesk-egui.desktop
+  '';
+
   postFixup = ''
     wrapProgram "$out/bin/rdesk-egui" \
       --set XKB_CONFIG_ROOT "${xkeyboard-config}/share/X11/xkb" \
