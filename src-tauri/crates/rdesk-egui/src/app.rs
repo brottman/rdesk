@@ -1910,16 +1910,44 @@ impl RdeskApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                self.page_header(
-                    ui,
-                    "Remote control",
-                    "Your desktop, within reach.",
-                    "Securely view and control another machine on your LAN or self-hosted relay.",
-                );
-                ui.columns(2, |columns| {
-                    self.device_card(&mut columns[0]);
-                    self.connect_card(&mut columns[1]);
+                let available = ui.available_width();
+                let gutter = if available >= 820.0 { 28.0 } else { 16.0 };
+                let left_total = if available >= 820.0 {
+                    384.0
+                } else {
+                    (available * 0.42).clamp(210.0, 330.0)
+                };
+                let left_content = (left_total - gutter).max(160.0);
+                let right_width = (available - left_total - gutter).max(160.0);
+                let row = ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left_content, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(left_content);
+                            self.device_card(ui);
+                        },
+                    );
+                    ui.add_space(gutter);
+                    ui.add_space(gutter);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(right_width, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(right_width);
+                            self.connect_card(ui);
+                        },
+                    );
                 });
+                let row_rect = row.response.rect;
+                let divider_x = row_rect.left() + left_total;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(divider_x, row_rect.top()),
+                        egui::pos2(divider_x, row_rect.bottom()),
+                    ],
+                    Stroke::new(1.0, theme_border()),
+                );
                 ui.add_space(14.0);
                 egui::CollapsingHeader::new(
                     RichText::new(format!("Host log ({})", self.logs.len()))
@@ -1953,7 +1981,7 @@ impl RdeskApp {
     }
 
     fn device_card(&mut self, ui: &mut Ui) {
-        card(ui, "THIS DEVICE", |ui| {
+        flat_section(ui, "THIS DEVICE", |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if self.host_connected {
@@ -2165,7 +2193,7 @@ impl RdeskApp {
     }
 
     fn connect_card(&mut self, ui: &mut Ui) {
-        card(ui, "NEW SESSION", |ui| {
+        flat_section(ui, "NEW SESSION", |ui| {
             ui.label(
                 RichText::new("Connect to a remote device")
                     .size(22.0)
@@ -2657,166 +2685,238 @@ impl RdeskApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                self.page_header(
-                    ui,
-                    "Preferences",
-                    "Settings",
-                    "Manage this device's identity, network listener, and streaming defaults.",
-                );
-                card(ui, "IDENTITY & SECURITY", |ui| {
-                    ui.label(RichText::new("Device ID").size(11.0).color(theme_muted()));
-                    ui.horizontal(|ui| {
+                let mut save = false;
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
                         ui.label(
-                            RichText::new(format_id(&self.config.id))
-                                .size(17.0)
-                                .monospace()
-                                .color(theme_id_color()),
-                        );
-                        if ui.small_button("Generate new ID").clicked() && !self.host_running {
-                            self.config.id = util::generate_id();
-                            self.save_config();
-                            self.toast("Device ID generated", false);
-                        }
-                    });
-                    ui.label(
-                        RichText::new("Host password")
-                            .size(11.0)
-                            .color(theme_muted()),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.config.password)
-                                .password(true)
-                                .desired_width(260.0),
-                        );
-                        if ui.small_button("Generate").clicked() {
-                            self.config.password = util::generate_password();
-                            self.save_config();
-                            self.toast("A new host password was generated", false);
-                        }
-                    });
-                    ui.checkbox(
-                        &mut self.config.allow_multiple_viewers,
-                        "Allow up to four viewers (extra viewers join view-only)",
-                    );
-                });
-                ui.add_space(10.0);
-                card(ui, "NETWORK", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Host port").size(11.0).color(theme_muted()));
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.host_port).range(1024..=65535),
+                            RichText::new("PREFERENCES")
+                                .size(10.5)
+                                .color(theme_accent())
+                                .strong(),
                         );
                         ui.label(
-                            RichText::new("Discovery port")
-                                .size(11.0)
-                                .color(theme_muted()),
+                            RichText::new("Settings")
+                                .size(27.0)
+                                .strong()
+                                .color(theme_text()),
                         );
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.discovery_port)
-                                .range(1024..=65535),
+                        ui.label(
+                            RichText::new(
+                                "Manage this device's identity, network listener, and streaming defaults.",
+                            )
+                            .size(12.5)
+                            .color(theme_muted()),
                         );
                     });
-                    ui.label(RichText::new("Relay URL").size(11.0).color(theme_muted()));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.config.relay_url)
-                            .hint_text("wss://relay.example.com")
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.label(
-                        RichText::new("Relay secret")
-                            .size(11.0)
-                            .color(theme_muted()),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.config.relay_secret)
-                            .password(true)
-                            .hint_text("Shared RELAY_SECRET (at least 16 characters)")
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "Local address: {}:{} · Host name: {}",
-                            self.local_ip, self.config.host_port, self.hostname
-                        ))
-                        .size(10.5)
-                        .monospace()
-                        .color(theme_muted()),
-                    );
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Save changes").strong().color(Color32::WHITE),
+                                )
+                                .fill(theme_accent()),
+                            )
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                    });
                 });
-                ui.add_space(10.0);
-                card(ui, "DISPLAY & STREAMING", |ui| {
-                    ui.label(
-                        RichText::new("Default display")
-                            .size(11.0)
-                            .color(theme_muted()),
-                    );
-                    let current = self
-                        .monitors
-                        .iter()
-                        .find(|monitor| monitor.index == self.config.monitor_index)
-                        .or_else(|| self.monitors.first());
-                    let current_text = current
-                        .map(monitor_label)
-                        .unwrap_or_else(|| "Primary display".to_string());
-                    egui::ComboBox::from_id_salt("settings-monitor")
-                        .selected_text(current_text)
-                        .width(300.0)
-                        .show_ui(ui, |ui| {
-                            if self.monitors.is_empty() {
-                                ui.selectable_value(
-                                    &mut self.config.monitor_index,
-                                    0,
-                                    "Primary display",
-                                );
-                            }
-                            for monitor in &self.monitors {
-                                ui.selectable_value(
-                                    &mut self.config.monitor_index,
-                                    monitor.index,
-                                    monitor_label(monitor),
-                                );
-                            }
-                        });
-                    ui.label(
-                        RichText::new("Viewer quality preset")
-                            .size(11.0)
-                            .color(theme_muted()),
-                    );
-                    egui::ComboBox::from_id_salt("settings-quality")
-                        .selected_text(self.config.viewer_preset.clone())
-                        .width(220.0)
-                        .show_ui(ui, |ui| {
-                            for value in ["speed", "balanced", "quality"] {
-                                ui.selectable_value(
-                                    &mut self.config.viewer_preset,
-                                    value.to_string(),
-                                    value,
-                                );
-                            }
-                        });
-                });
-                ui.add_space(10.0);
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("Save settings").strong())
-                            .fill(theme_accent()),
-                    )
-                    .clicked()
-                {
-                    self.config = self.config.clone().validate();
-                    if let Some(handle) = self.host_handle.as_ref() {
-                        handle.set_password(self.config.password.clone());
-                        handle.set_master_password(if self.config.master_password.is_empty() {
-                            None
-                        } else {
-                            Some(self.config.master_password.clone())
-                        });
-                    }
-                    self.save_config();
-                    self.toast("Settings saved", false);
+                ui.add_space(18.0);
+                let available = ui.available_width();
+                if available >= 620.0 {
+                    let gap = 18.0;
+                    let col_width = ((available - gap) / 2.0).max(240.0);
+                    let right_width = (available - col_width - gap).max(220.0);
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(col_width, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(col_width);
+                                self.settings_identity(ui);
+                                ui.add_space(14.0);
+                                self.settings_network(ui);
+                            },
+                        );
+                        ui.add_space(gap);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(right_width, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(right_width);
+                                self.settings_display(ui);
+                            },
+                        );
+                    });
+                } else {
+                    self.settings_identity(ui);
+                    ui.add_space(12.0);
+                    self.settings_network(ui);
+                    ui.add_space(12.0);
+                    self.settings_display(ui);
+                }
+                if save {
+                    self.save_settings();
                 }
             });
+    }
+
+    fn settings_identity(&mut self, ui: &mut Ui) {
+        card(ui, "IDENTITY & SECURITY", |ui| {
+            ui.label(RichText::new("Device ID").size(11.0).color(theme_muted()));
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format_id(&self.config.id))
+                        .size(17.0)
+                        .monospace()
+                        .color(theme_id_color()),
+                );
+                if ui.small_button("Generate new ID").clicked() && !self.host_running {
+                    self.config.id = util::generate_id();
+                    self.save_config();
+                    self.toast("Device ID generated", false);
+                }
+            });
+            ui.label(
+                RichText::new("Host password")
+                    .size(11.0)
+                    .color(theme_muted()),
+            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.config.password)
+                        .password(true)
+                        .desired_width(220.0),
+                );
+                if ui.small_button("Generate").clicked() {
+                    self.config.password = util::generate_password();
+                    self.save_config();
+                    self.toast("A new host password was generated", false);
+                }
+            });
+            ui.checkbox(
+                &mut self.config.allow_multiple_viewers,
+                "Allow up to four viewers (extra viewers join view-only)",
+            );
+        });
+    }
+
+    fn settings_network(&mut self, ui: &mut Ui) {
+        card(ui, "NETWORK", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Host port").size(11.0).color(theme_muted()));
+                ui.add(egui::DragValue::new(&mut self.config.host_port).range(1024..=65535));
+                ui.label(
+                    RichText::new("Discovery port")
+                        .size(11.0)
+                        .color(theme_muted()),
+                );
+                ui.add(egui::DragValue::new(&mut self.config.discovery_port).range(1024..=65535));
+            });
+            ui.label(RichText::new("Relay URL").size(11.0).color(theme_muted()));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.config.relay_url)
+                    .hint_text("wss://relay.example.com")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.label(
+                RichText::new("Relay secret")
+                    .size(11.0)
+                    .color(theme_muted()),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.config.relay_secret)
+                    .password(true)
+                    .hint_text("Shared RELAY_SECRET (at least 16 characters)")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "Local address: {}:{} · Host name: {}",
+                    self.local_ip, self.config.host_port, self.hostname
+                ))
+                .size(10.5)
+                .monospace()
+                .color(theme_muted()),
+            );
+        });
+    }
+
+    fn settings_display(&mut self, ui: &mut Ui) {
+        card(ui, "DISPLAY & STREAMING", |ui| {
+            ui.label(RichText::new("Theme").size(11.0).color(theme_muted()));
+            let mut dark = is_dark_mode();
+            egui::ComboBox::from_id_salt("settings-theme")
+                .selected_text(if dark { "Dark" } else { "Soft light" })
+                .width(240.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut dark, true, "Dark");
+                    ui.selectable_value(&mut dark, false, "Soft light");
+                });
+            if dark != is_dark_mode() {
+                self.toggle_theme(ui.ctx());
+            }
+            ui.label(
+                RichText::new("Default display")
+                    .size(11.0)
+                    .color(theme_muted()),
+            );
+            let current = self
+                .monitors
+                .iter()
+                .find(|monitor| monitor.index == self.config.monitor_index)
+                .or_else(|| self.monitors.first());
+            let current_text = current
+                .map(monitor_label)
+                .unwrap_or_else(|| "Primary display".to_string());
+            egui::ComboBox::from_id_salt("settings-monitor")
+                .selected_text(current_text)
+                .width(300.0)
+                .show_ui(ui, |ui| {
+                    if self.monitors.is_empty() {
+                        ui.selectable_value(&mut self.config.monitor_index, 0, "Primary display");
+                    }
+                    for monitor in &self.monitors {
+                        ui.selectable_value(
+                            &mut self.config.monitor_index,
+                            monitor.index,
+                            monitor_label(monitor),
+                        );
+                    }
+                });
+            ui.label(
+                RichText::new("Viewer quality preset")
+                    .size(11.0)
+                    .color(theme_muted()),
+            );
+            egui::ComboBox::from_id_salt("settings-quality")
+                .selected_text(self.config.viewer_preset.clone())
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for value in ["speed", "balanced", "quality"] {
+                        ui.selectable_value(
+                            &mut self.config.viewer_preset,
+                            value.to_string(),
+                            value,
+                        );
+                    }
+                });
+        });
+    }
+
+    fn save_settings(&mut self) {
+        self.config = self.config.clone().validate();
+        if let Some(handle) = self.host_handle.as_ref() {
+            handle.set_password(self.config.password.clone());
+            handle.set_master_password(if self.config.master_password.is_empty() {
+                None
+            } else {
+                Some(self.config.master_password.clone())
+            });
+        }
+        self.save_config();
+        self.toast("Settings saved", false);
     }
 
     fn session_tabs_bar(&mut self, ui: &mut Ui) {
@@ -3848,6 +3948,17 @@ fn card(ui: &mut Ui, kicker: &str, add: impl FnOnce(&mut Ui)) {
             ui.add_space(2.0);
             add(ui);
         });
+}
+
+fn flat_section(ui: &mut Ui, kicker: &str, add: impl FnOnce(&mut Ui)) {
+    ui.label(
+        RichText::new(kicker)
+            .size(9.5)
+            .strong()
+            .color(theme_muted()),
+    );
+    ui.add_space(4.0);
+    add(ui);
 }
 
 fn tab_button(ui: &mut Ui, label: &str, active: bool) -> bool {
