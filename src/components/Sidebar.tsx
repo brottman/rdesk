@@ -81,6 +81,8 @@ export function Sidebar({
                 if (item.page) onNavigate(item.page);
               }}
               aria-current={active ? "page" : undefined}
+              aria-label={item.label}
+              title={item.label}
             >
               <Icon size={19} strokeWidth={active ? 2.2 : 1.8} />
               {/* Both labels are in the DOM; CSS shows one per breakpoint, so

@@ -762,7 +762,8 @@ code,
 /* The home page has no header block, so it starts with its cards. */
 .home-page {
   padding-top: 26px;
-  height: 100%;
+  height: auto;
+  min-height: 100%;
 }
 
 .eyebrow-row {
@@ -3973,6 +3974,19 @@ body.viewer-maximized .session-tabs {
     flex-basis: 78px;
     padding: 22px 11px 13px;
   }
+  .page {
+    padding: 24px 20px 18px;
+  }
+  .home-grid {
+    grid-template-columns: 320px minmax(0, 1fr);
+    gap: 18px;
+  }
+  .home-page .device-card {
+    padding-right: 20px;
+  }
+  .home-page .connect-card {
+    padding-left: 20px;
+  }
   .brand {
     padding: 0 0 23px;
     justify-content: center;
@@ -4010,33 +4024,27 @@ body.viewer-maximized .session-tabs {
   }
 }
 
-@media (max-width: 980px) {
-  .page {
-    padding: 25px 22px 18px;
-  }
+@media (max-width: 860px) {
   .home-grid {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 auto;
+    min-height: auto;
+    gap: 18px;
   }
-  .home-page .device-card {
-    padding: 0 0 20px 0;
+  .home-page .card.device-card {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    padding: 0 0 18px 0;
+    overflow: visible;
   }
   .home-page .connect-card {
+    flex: 0 0 auto;
+    min-height: auto;
     border-left: none;
     border-top: 1px solid var(--border);
-    padding: 20px 0 0 0;
-  }
-  .device-card {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    column-gap: 24px;
-  }
-  .card-topline,
-  .device-footer,
-  .device-card .divider {
-    grid-column: 1 / -1;
-  }
-  .device-options {
-    margin-top: 0;
+    padding: 18px 0 0 0;
   }
   .page-header h1 {
     font-size: 25px;
@@ -4057,8 +4065,7 @@ body.viewer-maximized .session-tabs {
 }
 
 @media (max-width: 760px) {
-  .home-grid,
-  .device-card {
+  .home-grid {
     display: flex;
     flex-direction: column;
   }
