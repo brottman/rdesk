@@ -3103,18 +3103,13 @@ export function ViewerPage({
             </div>
           )}
 
-        {phase === "live" &&
-          !ended &&
-          !reconnecting &&
-          viewOnly &&
-          frameReady && (
-            <div className="view-only-badge" role="status">
-              <EyeOff size={15} />
-              <span>
-                <strong>View only</strong> · input is not sent to the host
-              </span>
-            </div>
-          )}
+        {phase === "live" && !ended && !reconnecting && viewOnly && (
+          <div className="view-only-badge" role="status">
+            <EyeOff size={18} />
+            <strong>View only mode</strong>
+            <span>Input is not being sent to the remote host</span>
+          </div>
+        )}
 
         {filesOpen && !ended && (
           <div
