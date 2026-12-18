@@ -277,8 +277,8 @@ export function SettingsPage({
         <div className="info-banner">
           <LockKeyhole size={16} />
           <span>
-            Remote control is running. Ports, display selection, and input policy are
-            locked until you stop hosting.
+            Remote control is running. Ports and the default display are locked until
+            you stop hosting.
           </span>
         </div>
       )}
@@ -287,9 +287,9 @@ export function SettingsPage({
         <div className="info-banner">
           <Server size={16} />
           <span>
-            Host settings are saved by the rDesk Windows service. Password, display, and
-            input changes apply to new sessions; port, display, or relay changes need a
-            service restart, and the app will ask before restarting it.
+            Host settings are saved by the rDesk Windows service. Password changes apply
+            to new sessions; port, display, or relay changes need a service restart, and
+            the app will ask before restarting it.
           </span>
         </div>
       )}
@@ -626,9 +626,9 @@ export function SettingsPage({
           <div className="stream-note">
             <Monitor size={16} />
             <span>
-              Hosts use Windows Graphics Capture and encode JPEG frames on the capture
-              thread. While hosting, viewers can resize the shared display to fit their
-              own window; the mode you had is restored when they disconnect.
+              Hosts capture the selected display and stream JPEG crops or hardware
+              H.264. The default display is only the starting display — viewers can
+              switch monitors, including All displays, from their Controls menu.
             </span>
           </div>
         </section>
@@ -640,7 +640,7 @@ export function SettingsPage({
             </div>
             <div>
               <h2>Saved machines</h2>
-              <p>Remote passwords saved for this Windows user, encrypted with DPAPI.</p>
+              <p>Remote passwords saved on this machine, encrypted at rest.</p>
             </div>
           </div>
 
@@ -712,8 +712,8 @@ export function SettingsPage({
 
           <p className="settings-hint">
             <LockKeyhole size={14} />
-            Saved passwords can only be decrypted by this Windows user on this machine. They
-            are not synced or uploaded. Forgetting one removes it immediately.
+            Saved passwords are encrypted for this user on this machine. They are not
+            synced or uploaded. Forgetting one removes it immediately.
           </p>
           <p className="settings-hint">
             <ShieldCheck size={14} />
@@ -740,7 +740,11 @@ export function SettingsPage({
             </div>
             <div>
               <span>Platform</span>
-              <strong>Windows host MVP</strong>
+              <strong>
+                {local
+                  ? `${local.platform.charAt(0).toUpperCase()}${local.platform.slice(1)}`
+                  : "Desktop"}
+              </strong>
             </div>
           </div>
 
@@ -750,8 +754,8 @@ export function SettingsPage({
               <strong>LAN and self-hosted relay</strong>
               <span>
                 Use your local network or a relay you run yourself. There is no hosted
-                service, NAT traversal/hole punching, audio, or clipboard
-                sync. UAC secure desktop is not captured.
+                service, NAT traversal/hole punching, or audio. The portable host cannot
+                capture UAC secure desktop; the installed Windows service can.
               </span>
             </div>
           </div>
@@ -783,7 +787,7 @@ export function SettingsPage({
 
       <footer className="settings-footer">
         <span>
-          <LockKeyhole size={13} /> Settings are stored locally for your Windows user.
+          <LockKeyhole size={13} /> Settings are stored locally on this machine.
         </span>
         <button className="button primary" onClick={() => void save()} disabled={!dirty || saving}>
           <Save size={16} />

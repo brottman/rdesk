@@ -984,7 +984,7 @@ export function HomePage({
             {passwordError && <p className="password-error">{passwordError}</p>}
             <p className="hint">
               {serviceMode
-                ? "Changing the password here updates the Windows service. Input policy is managed in Settings."
+                ? "Changing the password here updates the Windows service."
                 : running
                   ? "New connections use the current password. Active sessions stay connected."
                   : "Optional fallback for password access. The normal flow is an on-device approval."}

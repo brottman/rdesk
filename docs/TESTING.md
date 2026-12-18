@@ -83,19 +83,18 @@ testing is recommended for latency/input evaluation.
    - remote screen updates,
    - host cursor is visible,
    - clicking and typing works after focusing the remote screen,
-   - the app-wide **Ctrl+Alt+V** hotkey toggles **View only (all sessions)** before any
-     session is open and while sessions are open: every session switches together and new
-     sessions inherit the mode; it stops mouse, keyboard, wheel, and clipboard input while
-     frames keep streaming, and turning it off restores control,
+   - the viewer's **View only (all sessions)** switch in **Controls** toggles view-only
+     for every open session; every session switches together and new sessions inherit the
+     mode; it stops mouse, keyboard, wheel, and clipboard input while frames keep
+     streaming, and turning it off restores control,
    - full control shows the floating **Full control** box in the lower-right corner of the
      remote desktop; view-only draws nothing over the remote desktop,
    - moving the mouse or typing while view-only sends nothing to the host,
-   - with a relay host on an older version, **Ctrl+Alt+R** enables remote update mode,
-     which reveals/focuses the **Relay** tab on Home and shows an **Update** button only
-     there over the host's card; clicking it talks directly to the host service without
-     opening a session and sends the immediate update request (the host reports success
-     or why it cannot self-update), and pressing Ctrl+Alt+R again disables update mode
-     and hides the Relay tab,
+   - with a relay host on an older version, enabling remote update mode reveals/focuses
+     the **Relay** tab on Home and shows an **Update** button only there over the host's
+     card; clicking it talks directly to the host service without opening a session and
+     sends the immediate update request (the host reports success or why it cannot
+     self-update), and disabling update mode hides the Relay tab,
    - Speed/Balanced/Quality changes update the stream,
    - disconnecting returns to home and the host returns to listening.
 7. Check latency by moving a window on the host and observing the viewer.

@@ -181,7 +181,7 @@ streams full frames encoded as JPEG or FFmpeg hardware H.264.
 
 ## Non-goals for the first service release
 
-- Clipboard, audio, chat (unchanged: not implemented).
+- Audio and chat (not implemented).
 - More than one host session at a time.
 - RDP sessions / RDS multi-session remoting. The active console session is the
   target. Fast user switching is handled by following the console session, not by

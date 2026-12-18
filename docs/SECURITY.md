@@ -103,7 +103,7 @@ on devices you own or are explicitly authorized to access.
 - Start hosting only when you intend to accept a session.
 - Compare the verification code on the host prompt with the viewer before accepting.
 - Deny unexpected connection requests. The prompt identifies the requesting IP/name.
-- Use **Ctrl+Alt+V** on the viewer when you only need to observe.
+- Use the viewer's **View only (all sessions)** switch when you only need to observe.
 - Use the direct `IP:port` route on a trusted LAN or over a VPN.
 - For internet sessions, run your own relay behind Caddy/nginx with a long random
   `RELAY_SECRET`, and use `wss://`. Do not expose the relay's plain WebSocket port.

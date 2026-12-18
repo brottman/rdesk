@@ -3921,7 +3921,7 @@ export function ViewerPage({
                 <div className="viewer-menu" role="menu">
                   <div
                     className="viewer-menu-row"
-                    title="Toggle view-only for every session (Ctrl+Alt+V)"
+                    title="Toggle view-only for every session"
                   >
                     <span>View only (all sessions)</span>
                     <Switch
