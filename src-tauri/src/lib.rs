@@ -119,6 +119,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::set_tray_status,
+            commands::set_window_title,
             commands::set_connection_indicator,
             commands::get_connection_indicator,
             commands::get_config,

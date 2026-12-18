@@ -84,10 +84,11 @@ lock/sign-in screen and follow the active desktop session.
   every open session and for sessions opened later. In full control a floating
   indicator sits in the lower-right corner of the remote desktop; in view-only a
   full-width amber **VIEW ONLY MODE — input is not being sent to the remote host**
-  warning bar spans the top of the remote view, an amber outline frames it, and
-  the surrounding UI chrome turns amber to make the mode unmistakable. The host
-  always accepts primary-viewer control; secondary viewers on a multi-viewer host
-  remain view-only.
+  warning bar spans the top of the remote view, an amber outline frames it, the
+  window title changes to **rDesk — View Only**, and the surrounding UI chrome
+  turns amber to make the mode unmistakable. The host always accepts
+  primary-viewer control; secondary viewers on a multi-viewer host remain
+  view-only.
 - **Host connection window**: while a full-control remote session is active, the
   host desktop shows a small always-on-top rDesk window identifying the connected
   peer. It ignores mouse clicks so it never blocks local work or remote input, and

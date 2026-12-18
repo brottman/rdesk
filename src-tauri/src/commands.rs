@@ -63,6 +63,19 @@ pub struct TrayStatusUpdate {
 }
 
 #[tauri::command]
+pub fn set_window_title(app: AppHandle, title: String) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .set_title(&title)
+            .map_err(|err| format!("could not set the window title: {err}"))?;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = (app, title);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn set_tray_status(app: AppHandle, update: TrayStatusUpdate) -> Result<(), String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     crate::tray::update(&app, &update);

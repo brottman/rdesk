@@ -28,6 +28,7 @@ import type {
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
   saveConfig: (config: AppConfig) => invoke<SaveConfigResult>("save_config", { config }),
+  setWindowTitle: (title: string) => invoke<void>("set_window_title", { title }),
   setTrayStatus: (update: TrayStatusUpdate) =>
     invoke<void>("set_tray_status", { update }),
   setConnectionIndicator: (visible: boolean, peer: string | null) =>

@@ -217,6 +217,13 @@ export default function App() {
       .catch(() => undefined);
   }, [config, local?.serviceMode, status]);
 
+  // Reflect view-only mode in the native title bar and document title.
+  useEffect(() => {
+    const title = viewOnly ? "rDesk — View Only" : "rDesk";
+    document.title = title;
+    void api.setWindowTitle(title).catch(() => undefined);
+  }, [viewOnly]);
+
   // Show the floating host notification while a full-control remote session
   // is active. Width/height require an actual capture stream, so sessionless
   // CLI/files connections do not trigger it.
