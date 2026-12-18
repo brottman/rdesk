@@ -1791,19 +1791,21 @@ impl RdeskApp {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            logo(ui, 34.0);
+            logo(ui, 36.0);
+            ui.add_space(3.0);
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new("rDesk")
-                        .size(18.0)
+                        .size(17.5)
                         .strong()
                         .color(theme_text()),
                 );
+                ui.add_space(1.0);
                 ui.label(
                     RichText::new("REMOTE DESKTOP")
-                        .size(9.0)
+                        .size(9.5)
                         .color(theme_muted())
                         .strong(),
                 );
@@ -1816,99 +1818,151 @@ impl RdeskApp {
             });
         });
         ui.add_space(22.0);
-        ui.label(
-            RichText::new("WORKSPACE")
-                .size(9.5)
-                .color(theme_muted())
-                .strong(),
-        );
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("WORKSPACE")
+                    .size(10.0)
+                    .color(theme_muted())
+                    .strong(),
+            );
+        });
         ui.add_space(4.0);
         let showing_page = self.active_tab.is_none();
-        if nav_button(
+        if sidebar_nav_item(
             ui,
+            NavIcon::Monitor,
             "Remote Control",
             showing_page && self.page == Page::Home,
         ) {
             self.active_tab = None;
             self.page = Page::Home;
         }
-        if nav_button(
+        ui.add_space(4.0);
+        if sidebar_nav_item(ui, NavIcon::Folder, "File Transfer", false) {
+            if self.sessions.is_empty() {
+                self.toast("Connect to a device before transferring files.", false);
+            } else {
+                self.toast("File transfer is not available in the egui app yet.", false);
+            }
+        }
+        ui.add_space(4.0);
+        if sidebar_nav_item(
             ui,
+            NavIcon::BookUser,
             "Address Book",
             showing_page && self.page == Page::Address,
         ) {
             self.active_tab = None;
             self.page = Page::Address;
         }
-        if nav_button(ui, "Settings", showing_page && self.page == Page::Settings) {
+        ui.add_space(4.0);
+        if sidebar_nav_item(
+            ui,
+            NavIcon::Settings,
+            "Settings",
+            showing_page && self.page == Page::Settings,
+        ) {
             self.active_tab = None;
             self.page = Page::Settings;
         }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(format!("rDesk v{}", rdesk_core::APP_VERSION))
-                    .size(10.0)
-                    .color(theme_muted()),
+        let spacer = (ui.available_height() - 204.0).max(0.0);
+        ui.add_space(spacer);
+        if sidebar_update_link(ui) {
+            self.toast(
+                "Updates are installed with the AppImage build script or your package manager.",
+                false,
             );
-            ui.label(
-                RichText::new(if self.config.relay_url.is_empty() {
-                    "LAN only"
-                } else if self.host_relay {
-                    "LAN + relay"
+        }
+        ui.add_space(2.0);
+        self.sidebar_host_card(ui);
+    }
+
+    fn sidebar_host_card(&mut self, ui: &mut Ui) {
+        let connected = self.host_connected;
+        let running = self.host_running;
+        let relay_configured = !self.config.relay_url.trim().is_empty();
+        let relay = self.host_relay;
+        let relay_label = if !relay_configured {
+            "LAN only"
+        } else if relay {
+            "LAN + relay"
+        } else {
+            "LAN · relay offline"
+        };
+        let message = if connected {
+            format!(
+                "{} is connected to this device.",
+                self.host_peer.as_deref().unwrap_or("A viewer")
+            )
+        } else if running {
+            format!(
+                "Listening for encrypted {} sessions.",
+                if relay_configured {
+                    "LAN and relay"
                 } else {
-                    "LAN · relay offline"
-                })
-                .size(10.0)
-                .color(theme_muted()),
-            );
-            ui.add_space(4.0);
-            egui::Frame::new()
-                .fill(theme_panel())
-                .stroke(Stroke::new(1.0, theme_border()))
-                .corner_radius(CornerRadius::same(11))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        status_dot(
-                            ui,
-                            if self.host_connected {
-                                theme_amber()
-                            } else if self.host_running {
-                                theme_green()
-                            } else {
-                                theme_muted()
-                            },
-                        );
+                    "LAN"
+                }
+            )
+        } else {
+            "Start remote control to accept connections.".to_string()
+        };
+        let border = if connected {
+            Stroke::new(1.0, theme_amber())
+        } else {
+            Stroke::new(1.0, theme_border())
+        };
+        egui::Frame::new()
+            .fill(theme_panel())
+            .stroke(border)
+            .corner_radius(CornerRadius::same(13))
+            .inner_margin(Margin::same(13))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    status_dot(
+                        ui,
+                        if connected {
+                            theme_amber()
+                        } else if running {
+                            theme_green()
+                        } else {
+                            theme_muted()
+                        },
+                    );
+                    ui.label(
+                        RichText::new(if connected {
+                            "Session active"
+                        } else if running {
+                            "Host online"
+                        } else {
+                            "Host offline"
+                        })
+                        .size(12.0)
+                        .strong()
+                        .color(theme_text()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(17.0, 15.0), Sense::hover());
+                        draw_wifi_icon(&ui.painter_at(rect), rect.center(), theme_muted());
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(message).size(11.0).color(theme_muted()));
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(relay_label).size(10.0).color(theme_muted()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(if self.host_connected {
-                                "Session active"
-                            } else if self.host_running {
-                                "Host online"
-                            } else {
-                                "Host offline"
-                            })
-                            .size(12.5)
-                            .strong()
-                            .color(theme_text()),
+                            RichText::new(format!("v{}", rdesk_core::APP_VERSION))
+                                .size(10.0)
+                                .color(theme_muted()),
                         );
                     });
-                    ui.label(
-                        RichText::new(if self.host_connected {
-                            format!(
-                                "{} is connected to this device.",
-                                self.host_peer.as_deref().unwrap_or("A viewer")
-                            )
-                        } else if self.host_running {
-                            "Listening for encrypted sessions.".to_string()
-                        } else {
-                            "Start remote control to accept connections.".to_string()
-                        })
-                        .size(10.5)
-                        .color(theme_muted()),
-                    );
                 });
-        });
+            });
     }
 
     fn page_header(&self, ui: &mut Ui, kicker: &str, title: &str, subtitle: &str) {
@@ -3423,12 +3477,12 @@ impl eframe::App for RdeskApp {
         }
 
         egui::Panel::left("rdesk-sidebar")
-            .exact_size(224.0)
+            .exact_size(234.0)
             .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(theme_sidebar())
-                    .inner_margin(Margin::symmetric(14, 16)),
+                    .inner_margin(Margin::symmetric(15, 15)),
             )
             .show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default()
@@ -4309,24 +4363,196 @@ fn tab_button(ui: &mut Ui, label: &str, active: bool) -> bool {
     ui.add(button).clicked()
 }
 
-fn nav_button(ui: &mut Ui, label: &str, active: bool) -> bool {
-    let button = egui::Button::new(RichText::new(label).size(13.0).strong().color(if active {
-        theme_text()
-    } else {
-        theme_text_soft()
-    }))
-    .fill(if active {
+#[derive(Clone, Copy)]
+enum NavIcon {
+    Monitor,
+    Folder,
+    BookUser,
+    Settings,
+}
+
+fn sidebar_nav_item(ui: &mut Ui, icon: NavIcon, label: &str, active: bool) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::click());
+    let hovered = response.hovered();
+    let fill = if active {
         theme_nav_active()
+    } else if hovered {
+        theme_hover_bg()
     } else {
         Color32::TRANSPARENT
-    })
-    .stroke(if active {
+    };
+    let stroke = if active {
         Stroke::new(1.0, theme_nav_stroke())
     } else {
         Stroke::NONE
-    })
-    .min_size(egui::vec2(ui.available_width(), 34.0));
-    ui.add(button).clicked()
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        CornerRadius::same(10),
+        fill,
+        stroke,
+        StrokeKind::Inside,
+    );
+    let icon_center = egui::pos2(rect.left() + 20.5, rect.center().y);
+    let icon_color = if active {
+        theme_id_color()
+    } else if hovered {
+        theme_text_soft()
+    } else {
+        theme_muted()
+    };
+    draw_nav_icon(&painter, icon, icon_center, icon_color);
+    painter.text(
+        egui::pos2(rect.left() + 40.5, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.5),
+        if active || hovered {
+            theme_text()
+        } else {
+            theme_text_soft()
+        },
+    );
+    if active {
+        let bar = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 13.0, rect.center().y),
+            egui::vec2(3.0, 17.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(2), theme_accent());
+    }
+    response.clicked()
+}
+
+fn draw_nav_icon(painter: &egui::Painter, icon: NavIcon, center: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.45, color);
+    match icon {
+        NavIcon::Monitor => {
+            let screen = egui::Rect::from_center_size(
+                center + egui::vec2(0.0, -2.2),
+                egui::vec2(16.0, 11.0),
+            );
+            painter.rect_stroke(screen, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.line_segment(
+                [center + egui::vec2(0.0, 3.3), center + egui::vec2(0.0, 6.5)],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    center + egui::vec2(-4.5, 6.5),
+                    center + egui::vec2(4.5, 6.5),
+                ],
+                stroke,
+            );
+        }
+        NavIcon::Folder => {
+            let body =
+                egui::Rect::from_center_size(center + egui::vec2(0.0, 0.8), egui::vec2(16.5, 11.5));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.add(egui::Shape::line(
+                vec![
+                    center + egui::vec2(-8.2, -4.9),
+                    center + egui::vec2(-8.2, -7.2),
+                    center + egui::vec2(-3.2, -7.2),
+                    center + egui::vec2(-1.8, -4.9),
+                ],
+                stroke,
+            ));
+        }
+        NavIcon::BookUser => {
+            let book = egui::Rect::from_center_size(center, egui::vec2(14.5, 17.0));
+            painter.rect_stroke(book, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    egui::pos2(book.left() + 3.8, book.top()),
+                    egui::pos2(book.left() + 3.8, book.bottom()),
+                ],
+                Stroke::new(1.2, color),
+            );
+            painter.add(egui::Shape::line(
+                vec![
+                    center + egui::vec2(0.5, 1.0),
+                    center + egui::vec2(4.5, 2.4),
+                    center + egui::vec2(0.5, 3.8),
+                ],
+                Stroke::new(1.2, color),
+            ));
+            painter.line_segment(
+                [center + egui::vec2(0.5, 1.0), center + egui::vec2(0.5, 3.8)],
+                Stroke::new(1.2, color),
+            );
+        }
+        NavIcon::Settings => {
+            painter.circle_stroke(center, 5.6, stroke);
+            painter.circle_filled(center, 2.0, color);
+            for index in 0..8 {
+                let angle = index as f32 * std::f32::consts::FRAC_PI_4;
+                let direction = egui::vec2(angle.cos(), angle.sin());
+                painter.line_segment([center + direction * 6.6, center + direction * 8.6], stroke);
+            }
+        }
+    }
+}
+
+fn draw_wifi_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let dot = center + egui::vec2(0.0, 5.0);
+    painter.circle_filled(dot, 1.3, color);
+    for radius in [4.0_f32, 7.0, 10.0] {
+        let points: Vec<egui::Pos2> = (0..=10)
+            .map(|step| {
+                let angle = -std::f32::consts::PI * 0.75
+                    + (std::f32::consts::PI * 0.5) * (step as f32 / 10.0);
+                dot + egui::vec2(angle.cos(), angle.sin()) * radius
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, Stroke::new(1.35, color)));
+    }
+}
+
+fn draw_refresh_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.45, color);
+    let radius = 6.0;
+    let start = 0.65_f32;
+    let end = 5.45_f32;
+    let points: Vec<egui::Pos2> = (0..=18)
+        .map(|step| {
+            let angle = start + (end - start) * (step as f32 / 18.0);
+            center + egui::vec2(angle.cos(), angle.sin()) * radius
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, stroke));
+    let tip = center + egui::vec2(end.cos(), end.sin()) * radius;
+    let tangent = egui::vec2(-end.sin(), end.cos());
+    let normal = egui::vec2(end.cos(), end.sin());
+    painter.line_segment([tip, tip - tangent * 3.2 + normal * 2.2], stroke);
+    painter.line_segment([tip, tip - tangent * 3.2 - normal * 2.2], stroke);
+}
+
+fn sidebar_update_link(ui: &mut Ui) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 36.0), Sense::click());
+    let hovered = response.hovered();
+    let painter = ui.painter_at(rect);
+    if hovered {
+        painter.rect_filled(rect, CornerRadius::same(8), theme_hover_bg());
+    }
+    let center = egui::pos2(rect.left() + 20.0, rect.center().y);
+    draw_refresh_icon(&painter, center, theme_accent());
+    painter.text(
+        egui::pos2(rect.left() + 37.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Check & install update",
+        egui::FontId::proportional(12.0),
+        if hovered {
+            theme_text()
+        } else {
+            theme_accent()
+        },
+    );
+    response
+        .on_hover_text("Check GitHub and install the newest rDesk release in one click")
+        .clicked()
 }
 
 fn status_dot(ui: &mut Ui, color: Color32) {
