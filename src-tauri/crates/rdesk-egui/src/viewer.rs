@@ -7,15 +7,16 @@
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::{interval, timeout};
 use tokio_util::sync::CancellationToken;
 
 use rdesk_core::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON};
+use rdesk_core::io::BoxedIo;
 use rdesk_core::protocol::{CaptureSettings, ClientMsg, DisplayInfo, Mods, ServerMsg};
-use rdesk_core::relay;
+use rdesk_core::relay::{self, RelayDevice};
 use rdesk_core::{discovery, util};
 
 use crate::config::EguiConfig;
@@ -141,106 +142,15 @@ async fn run_viewer(
     events: mpsc::UnboundedSender<ViewerEvent>,
     cancel: CancellationToken,
 ) -> Result<(), String> {
-    let (io, peer_label) = resolve_and_connect(target, config).await?;
-    let (mut reader, mut writer) = tokio::io::split(io);
-
-    let intro = timeout(Duration::from_secs(8), crypto::read_intro(&mut reader))
-        .await
-        .map_err(|_| "Remote device did not answer in time".to_string())?
-        .map_err(|err| format!("Remote device intro failed: {err}"))?;
-
-    let key = if password.is_empty() {
-        let keys = timeout(
-            Duration::from_secs(12),
-            crypto::approval_viewer_finish(&mut reader, &mut writer, &intro),
-        )
-        .await
-        .map_err(|_| "Approval key exchange timed out".to_string())?
-        .map_err(|err| format!("Could not establish the approval channel: {err}"))?;
-        let channel = ChannelCrypto::new(&keys.key);
-        let _ = events.send(ViewerEvent::ApprovalCode(keys.code.clone()));
-        let request = ClientMsg::RequestAccess {
-            name: util::sanitize_label(&util::hostname(), 64),
-            password_proof: None,
-        };
-        write_client_message(&mut writer, &channel, &request).await?;
-        let decision = timeout(
-            Duration::from_secs(70),
-            read_json_message(&mut reader, &channel),
-        )
-        .await
-        .map_err(|_| "The target did not answer the access request in time".to_string())??;
-        match decision {
-            ServerMsg::AccessDecision { accepted: true, .. } => {}
-            ServerMsg::AccessDecision {
-                accepted: false,
-                reason,
-            } => {
-                return Err(if reason.is_empty() {
-                    "The target machine declined the connection".to_string()
-                } else {
-                    reason
-                });
-            }
-            other => {
-                return Err(format!(
-                    "Remote device sent an unexpected response: {}",
-                    server_message_label(&other)
-                ));
-            }
-        }
-        keys.key
-    } else {
-        timeout(
-            Duration::from_secs(12),
-            crypto::password_viewer_finish(&mut writer, password, &intro),
-        )
-        .await
-        .map_err(|_| "Authentication timed out".to_string())?
-        .map_err(|err| format!("Could not authenticate with the remote device: {err}"))?
-    };
-
-    let channel = ChannelCrypto::new(&key);
-    let hello_msg = timeout(
-        Duration::from_secs(8),
-        read_json_message(&mut reader, &channel),
-    )
-    .await
-    .map_err(|_| "Remote device did not send a greeting in time".to_string())??;
-    let hello = match hello_msg {
-        ServerMsg::Hello {
-            host_id,
-            hostname,
-            width,
-            height,
-            monitor,
-            session_id,
-            input_enabled,
-            host_version,
-            shell,
-            ..
-        } => ViewerHello {
-            host_id: if host_id.is_empty() {
-                target.to_string()
-            } else {
-                host_id
-            },
-            hostname,
-            width,
-            height,
-            monitor,
-            session_id,
-            host_version,
-            input_enabled,
-            shell,
-        },
-        other => {
-            return Err(format!(
-                "Remote device sent an unexpected greeting: {}",
-                server_message_label(&other)
-            ));
-        }
-    };
+    let ViewerConnection {
+        mut reader,
+        mut writer,
+        channel,
+        hello,
+    } = open_viewer_connection(target, password, config, |code| {
+        let _ = events.send(ViewerEvent::ApprovalCode(code));
+    })
+    .await?;
     let _ = events.send(ViewerEvent::Hello(hello.clone()));
     let _ = events.send(ViewerEvent::InputState(hello.input_enabled));
 
@@ -362,8 +272,181 @@ async fn run_viewer(
         _ = read_task => {}
         _ = write_task => {}
     }
-    let _ = peer_label;
     Ok(())
+}
+
+struct ViewerConnection {
+    reader: ReadHalf<BoxedIo>,
+    writer: WriteHalf<BoxedIo>,
+    channel: ChannelCrypto,
+    hello: ViewerHello,
+}
+
+/// Resolve and open a normal encrypted host connection, including password or
+/// approval authentication and the host greeting. Shared by the live viewer
+/// and sessionless commands such as remote update.
+async fn open_viewer_connection(
+    target: &str,
+    password: &str,
+    config: &EguiConfig,
+    mut on_approval_code: impl FnMut(String),
+) -> Result<ViewerConnection, String> {
+    let (io, _peer_label) = resolve_and_connect(target, config).await?;
+    let (mut reader, mut writer) = tokio::io::split(io);
+
+    let intro = timeout(Duration::from_secs(8), crypto::read_intro(&mut reader))
+        .await
+        .map_err(|_| "Remote device did not answer in time".to_string())?
+        .map_err(|err| format!("Remote device intro failed: {err}"))?;
+
+    let key = if password.is_empty() {
+        let keys = timeout(
+            Duration::from_secs(12),
+            crypto::approval_viewer_finish(&mut reader, &mut writer, &intro),
+        )
+        .await
+        .map_err(|_| "Approval key exchange timed out".to_string())?
+        .map_err(|err| format!("Could not establish the approval channel: {err}"))?;
+        let channel = ChannelCrypto::new(&keys.key);
+        on_approval_code(keys.code.clone());
+        let request = ClientMsg::RequestAccess {
+            name: util::sanitize_label(&util::hostname(), 64),
+            password_proof: None,
+        };
+        write_client_message(&mut writer, &channel, &request).await?;
+        let decision = timeout(
+            Duration::from_secs(70),
+            read_json_message(&mut reader, &channel),
+        )
+        .await
+        .map_err(|_| "The target did not answer the access request in time".to_string())??;
+        match decision {
+            ServerMsg::AccessDecision { accepted: true, .. } => {}
+            ServerMsg::AccessDecision {
+                accepted: false,
+                reason,
+            } => {
+                return Err(if reason.is_empty() {
+                    "The target machine declined the connection".to_string()
+                } else {
+                    reason
+                });
+            }
+            other => {
+                return Err(format!(
+                    "Remote device sent an unexpected response: {}",
+                    server_message_label(&other)
+                ));
+            }
+        }
+        keys.key
+    } else {
+        timeout(
+            Duration::from_secs(12),
+            crypto::password_viewer_finish(&mut writer, password, &intro),
+        )
+        .await
+        .map_err(|_| "Authentication timed out".to_string())?
+        .map_err(|err| format!("Could not authenticate with the remote device: {err}"))?
+    };
+
+    let channel = ChannelCrypto::new(&key);
+    let hello_msg = timeout(
+        Duration::from_secs(8),
+        read_json_message(&mut reader, &channel),
+    )
+    .await
+    .map_err(|_| "Remote device did not send a greeting in time".to_string())??;
+    let hello = match hello_msg {
+        ServerMsg::Hello {
+            host_id,
+            hostname,
+            width,
+            height,
+            monitor,
+            session_id,
+            input_enabled,
+            host_version,
+            shell,
+            ..
+        } => ViewerHello {
+            host_id: if host_id.is_empty() {
+                target.to_string()
+            } else {
+                host_id
+            },
+            hostname,
+            width,
+            height,
+            monitor,
+            session_id,
+            host_version,
+            input_enabled,
+            shell,
+        },
+        other => {
+            return Err(format!(
+                "Remote device sent an unexpected greeting: {}",
+                server_message_label(&other)
+            ));
+        }
+    };
+
+    Ok(ViewerConnection {
+        reader,
+        writer,
+        channel,
+        hello,
+    })
+}
+
+/// List hosts currently registered with the relay configured in settings.
+pub async fn list_relay_devices(config: &EguiConfig) -> Result<Vec<RelayDevice>, String> {
+    let relay_cfg = config
+        .relay()
+        .ok_or_else(|| "No relay server is configured on this device".to_string())?;
+    relay::list_devices(&relay_cfg).await
+}
+
+/// Ask a host to update immediately without opening a screen session. The
+/// normal handshake authenticates the request, then `RemoteUpdate` is sent
+/// instead of `Start`; the host answers with `UpdateResult` and closes.
+pub async fn remote_update(
+    target: &str,
+    password: &str,
+    config: &EguiConfig,
+    mut on_approval_code: impl FnMut(String),
+) -> Result<String, String> {
+    let ViewerConnection {
+        mut reader,
+        mut writer,
+        channel,
+        ..
+    } = open_viewer_connection(target, password, config, &mut on_approval_code).await?;
+    write_client_message(&mut writer, &channel, &ClientMsg::RemoteUpdate).await?;
+    let reply = timeout(
+        Duration::from_secs(20),
+        read_json_message(&mut reader, &channel),
+    )
+    .await
+    .map_err(|_| "The host did not answer the update request in time".to_string())?
+    .map_err(|err| format!("Could not read the update answer: {err}"))?;
+    match reply {
+        ServerMsg::UpdateResult { ok: true, message } => Ok(if message.is_empty() {
+            "Host update started".to_string()
+        } else {
+            message
+        }),
+        ServerMsg::UpdateResult { ok: false, message } => Err(if message.is_empty() {
+            "The host refused the update request".to_string()
+        } else {
+            message
+        }),
+        other => Err(format!(
+            "The host sent an unexpected reply: {}",
+            server_message_label(&other)
+        )),
+    }
 }
 
 async fn resolve_and_connect(

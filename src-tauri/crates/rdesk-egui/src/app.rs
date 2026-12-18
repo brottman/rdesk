@@ -1,6 +1,6 @@
 //! Native egui UI for the pure-Rust rDesk app.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 use rdesk_core::capture::{self, Monitor};
 use rdesk_core::events::HostStatusUpdate;
 use rdesk_core::protocol::{ClientMsg, Mods, MouseButton};
+use rdesk_core::relay::RelayDevice;
 use rdesk_core::util;
 
 use crate::config::{self, AddressEntry, EguiConfig};
@@ -95,6 +96,24 @@ enum Page {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HomeTab {
+    Saved,
+    Recent,
+    Relay,
+}
+
+enum UpdateTaskEvent {
+    ApprovalCode {
+        id: String,
+        code: String,
+    },
+    Done {
+        id: String,
+        result: Result<String, String>,
+    },
+}
+
 struct PendingApproval {
     request_id: String,
     peer: String,
@@ -121,6 +140,18 @@ struct ViewerStats {
 pub struct RdeskApp {
     config: EguiConfig,
     page: Page,
+    home_tab: HomeTab,
+    remote_update_enabled: bool,
+    relay_devices: Vec<RelayDevice>,
+    relay_loading: bool,
+    relay_error: Option<String>,
+    relay_rx: Option<mpsc::UnboundedReceiver<Result<Vec<RelayDevice>, String>>>,
+    relay_last_refresh: Option<Instant>,
+    update_tx: mpsc::UnboundedSender<UpdateTaskEvent>,
+    update_rx: mpsc::UnboundedReceiver<UpdateTaskEvent>,
+    updating_hosts: HashSet<String>,
+    update_approval_codes: HashMap<String, String>,
+    bulk_update: Option<(usize, usize, usize)>,
     local_ip: String,
     hostname: String,
     monitors: Vec<Monitor>,
@@ -163,6 +194,10 @@ pub struct RdeskApp {
     addr_label: String,
     addr_target: String,
     addr_notes: String,
+    master_dialog_open: bool,
+    master_dialog_draft: String,
+    master_dialog_confirm: String,
+    master_dialog_error: Option<String>,
     toasts: Vec<Toast>,
     last_view_only_title: bool,
 }
@@ -171,10 +206,23 @@ impl RdeskApp {
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let config = config::load();
         let (host_tx, host_rx) = mpsc::unbounded_channel();
+        let (update_tx, update_rx) = mpsc::unbounded_channel();
         let monitors = capture::list_monitors().unwrap_or_default();
         Self {
             config,
             page: Page::Home,
+            home_tab: HomeTab::Saved,
+            remote_update_enabled: false,
+            relay_devices: Vec::new(),
+            relay_loading: false,
+            relay_error: None,
+            relay_rx: None,
+            relay_last_refresh: None,
+            update_tx,
+            update_rx,
+            updating_hosts: HashSet::new(),
+            update_approval_codes: HashMap::new(),
+            bulk_update: None,
             local_ip: util::local_ip(),
             hostname: util::hostname(),
             monitors,
@@ -214,6 +262,10 @@ impl RdeskApp {
             addr_label: String::new(),
             addr_target: String::new(),
             addr_notes: String::new(),
+            master_dialog_open: false,
+            master_dialog_draft: String::new(),
+            master_dialog_confirm: String::new(),
+            master_dialog_error: None,
             toasts: Vec::new(),
             last_view_only_title: false,
         }
@@ -333,7 +385,6 @@ impl RdeskApp {
         self.viewer_hello = None;
         self.viewer_connected = false;
         self.viewer_input_enabled = true;
-        self.viewer_view_only = false;
         self.viewer_approval_code = None;
         self.viewer_stats = ViewerStats::default();
         self.viewer_texture = None;
@@ -517,6 +568,402 @@ impl RdeskApp {
         }
     }
 
+    fn process_background_events(&mut self) {
+        if let Some(rx) = self.relay_rx.as_mut() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.relay_loading = false;
+                    self.relay_rx = None;
+                    match result {
+                        Ok(devices) => {
+                            self.relay_devices = devices;
+                            self.relay_error = None;
+                        }
+                        Err(err) => {
+                            self.relay_devices.clear();
+                            self.relay_error = Some(err);
+                        }
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    self.relay_loading = false;
+                    self.relay_rx = None;
+                    self.relay_error = Some("The relay request stopped unexpectedly".to_string());
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+            }
+        }
+
+        let mut updates = Vec::new();
+        while let Ok(event) = self.update_rx.try_recv() {
+            updates.push(event);
+        }
+        for event in updates {
+            match event {
+                UpdateTaskEvent::ApprovalCode { id, code } => {
+                    self.update_approval_codes.insert(id.clone(), code.clone());
+                    let label = self.relay_label(&id);
+                    self.toast(
+                        format!(
+                            "Approval code {} for {} — accept it on the host.",
+                            format_code(&code),
+                            label
+                        ),
+                        false,
+                    );
+                }
+                UpdateTaskEvent::Done { id, result } => {
+                    self.updating_hosts.remove(&id);
+                    self.update_approval_codes.remove(&id);
+                    let label = self.relay_label(&id);
+                    let succeeded = result.is_ok();
+                    if self.bulk_update.is_none() {
+                        match result {
+                            Ok(message) => self.toast(format!("{label}: {message}"), false),
+                            Err(err) => {
+                                self.toast(format!("Remote update failed for {label}: {err}"), true)
+                            }
+                        }
+                    } else if let Err(err) = &result {
+                        self.toast(format!("Remote update failed for {label}: {err}"), true);
+                    }
+                    let mut summary = None;
+                    if let Some((remaining, _total, successes)) = self.bulk_update.as_mut() {
+                        *remaining = remaining.saturating_sub(1);
+                        if succeeded {
+                            *successes += 1;
+                        }
+                        if *remaining == 0 {
+                            let (_, total, successes) =
+                                self.bulk_update.take().expect("bulk state");
+                            summary = Some((total, successes));
+                        }
+                    }
+                    if let Some((total, successes)) = summary {
+                        let failed = total.saturating_sub(successes);
+                        if failed == 0 {
+                            self.toast(
+                                format!(
+                                    "Update started on {successes} machine{}",
+                                    if successes == 1 { "" } else { "s" }
+                                ),
+                                false,
+                            );
+                        } else {
+                            self.toast(
+                                format!(
+                                    "Update started on {successes} machine{}; {failed} failed",
+                                    if successes == 1 { "" } else { "s" }
+                                ),
+                                true,
+                            );
+                        }
+                    }
+                    if succeeded && (self.bulk_update.is_none() || summary.is_some()) {
+                        self.refresh_relay_devices();
+                    }
+                }
+            }
+        }
+    }
+
+    fn relay_label(&self, id: &str) -> String {
+        self.relay_devices
+            .iter()
+            .find(|device| device.id == id)
+            .map(|device| {
+                if device.name.trim().is_empty() {
+                    format_id(&device.id)
+                } else {
+                    device.name.clone()
+                }
+            })
+            .unwrap_or_else(|| format_id(id))
+    }
+
+    fn refresh_relay_devices(&mut self) {
+        if self.relay_loading {
+            return;
+        }
+        if self.config.relay().is_none() {
+            self.relay_devices.clear();
+            self.relay_error =
+                Some("No relay server configured. Add one in Settings › Network.".to_string());
+            return;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.relay_rx = Some(rx);
+        self.relay_loading = true;
+        self.relay_error = None;
+        self.relay_last_refresh = Some(Instant::now());
+        let cfg = self.config.clone();
+        std::thread::spawn(move || {
+            let result = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(viewer::list_relay_devices(&cfg)),
+                Err(err) => Err(format!("Could not start the relay request: {err}")),
+            };
+            let _ = tx.send(result);
+        });
+    }
+
+    fn request_remote_update(&mut self, device: &RelayDevice, bulk: bool) {
+        let id = device.id.clone();
+        if id.is_empty() || self.updating_hosts.contains(&id) {
+            return;
+        }
+        let label = if device.name.trim().is_empty() {
+            format_id(&id)
+        } else {
+            device.name.clone()
+        };
+        let target = format!("relay:{id}");
+        let password = self.password.trim().to_string();
+        let cfg = self.config.clone();
+        self.updating_hosts.insert(id.clone());
+        self.update_approval_codes.remove(&id);
+        if !bulk {
+            self.toast(format!("Requesting immediate update for {label}…"), false);
+        }
+        let tx = self.update_tx.clone();
+        let task_id = id.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let result = match runtime {
+                Ok(runtime) => {
+                    let approval_tx = tx.clone();
+                    let approval_id = task_id.clone();
+                    runtime.block_on(viewer::remote_update(
+                        &target,
+                        &password,
+                        &cfg,
+                        move |code| {
+                            let _ = approval_tx.send(UpdateTaskEvent::ApprovalCode {
+                                id: approval_id.clone(),
+                                code,
+                            });
+                        },
+                    ))
+                }
+                Err(err) => Err(format!("Could not start the update request: {err}")),
+            };
+            let _ = tx.send(UpdateTaskEvent::Done {
+                id: task_id,
+                result,
+            });
+        });
+    }
+
+    fn update_all_relay_hosts(&mut self) {
+        let devices: Vec<RelayDevice> = self
+            .relay_devices
+            .iter()
+            .filter(|device| {
+                device.id != self.config.id
+                    && device_needs_update(device)
+                    && !self.updating_hosts.contains(&device.id)
+            })
+            .cloned()
+            .collect();
+        if devices.is_empty() {
+            return;
+        }
+        let total = devices.len();
+        self.bulk_update = Some((total, total, 0));
+        self.toast(
+            format!(
+                "Requesting immediate updates for {total} online machine{}…",
+                if total == 1 { "" } else { "s" }
+            ),
+            false,
+        );
+        for device in &devices {
+            self.request_remote_update(device, true);
+        }
+    }
+
+    fn handle_hidden_hotkeys(&mut self, ctx: &egui::Context) {
+        let events = ctx.input(|input| input.events.clone());
+        let mut keys = Vec::new();
+        for event in &events {
+            if let egui::Event::Key {
+                pressed: true,
+                repeat: false,
+                ..
+            } = event
+            {
+                if let Some(key) = hidden_hotkey_key(event) {
+                    keys.push(key);
+                }
+            }
+        }
+        if keys.is_empty() {
+            return;
+        }
+        ctx.input_mut(|input| {
+            input
+                .events
+                .retain(|event| hidden_hotkey_key(event).is_none());
+        });
+        for key in keys {
+            match key {
+                egui::Key::V => {
+                    self.viewer_view_only = !self.viewer_view_only;
+                    let next = self.viewer_view_only;
+                    self.toast(
+                        if next {
+                            "View-only mode enabled for all sessions"
+                        } else {
+                            "Full control enabled for all sessions"
+                        },
+                        false,
+                    );
+                }
+                egui::Key::R => {
+                    self.remote_update_enabled = !self.remote_update_enabled;
+                    if self.remote_update_enabled {
+                        self.page = Page::Home;
+                        self.home_tab = HomeTab::Relay;
+                        self.refresh_relay_devices();
+                        self.toast(
+                            "Remote update mode enabled — Relay tab visible with Update buttons for older hosts",
+                            false,
+                        );
+                    } else {
+                        if self.home_tab == HomeTab::Relay {
+                            self.home_tab = HomeTab::Saved;
+                        }
+                        self.toast("Remote update mode disabled", false);
+                    }
+                }
+                egui::Key::M => self.open_master_dialog(),
+                _ => {}
+            }
+        }
+    }
+
+    fn open_master_dialog(&mut self) {
+        self.master_dialog_draft.clear();
+        self.master_dialog_confirm.clear();
+        self.master_dialog_error = None;
+        self.master_dialog_open = true;
+    }
+
+    fn close_master_dialog(&mut self) {
+        self.master_dialog_open = false;
+        self.master_dialog_draft.clear();
+        self.master_dialog_confirm.clear();
+        self.master_dialog_error = None;
+    }
+
+    fn master_password_modal(&mut self, ctx: &egui::Context) {
+        if !self.master_dialog_open {
+            return;
+        }
+        let draft = &mut self.master_dialog_draft;
+        let confirm = &mut self.master_dialog_confirm;
+        let error = &mut self.master_dialog_error;
+        let mut cancel = false;
+        let mut submit = false;
+        egui::Window::new("Change master password")
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(
+                    RichText::new(
+                        "Enter a new hidden system master password for this computer. It is kept separate from the host password shown on Home and works as an alternate password for connections. Anyone who knows it can connect without an approval prompt. Active viewers stay connected.",
+                    )
+                    .size(11.5)
+                    .color(TEXT_SOFT),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("Master password").size(10.5).color(MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut *draft)
+                        .password(true)
+                        .hint_text("At least 12 characters")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(
+                    RichText::new("Confirm master password")
+                        .size(10.5)
+                        .color(MUTED),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut *confirm)
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+                if !draft.is_empty() && draft.len() < 12 {
+                    ui.label(
+                        RichText::new("Use at least 12 characters.")
+                            .size(10.5)
+                            .color(RED),
+                    );
+                }
+                if !confirm.is_empty() && *draft != *confirm {
+                    ui.label(
+                        RichText::new("Passwords do not match.")
+                            .size(10.5)
+                            .color(RED),
+                    );
+                }
+                if let Some(message) = error.as_ref() {
+                    ui.label(RichText::new(message).size(10.5).color(RED));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    let can_submit = draft.len() >= 12 && *draft == *confirm;
+                    if ui
+                        .add_enabled(
+                            can_submit,
+                            egui::Button::new(RichText::new("Change password").strong())
+                                .fill(ACCENT),
+                        )
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                });
+            });
+        if cancel {
+            self.close_master_dialog();
+            return;
+        }
+        if !submit {
+            return;
+        }
+        let draft = self.master_dialog_draft.clone();
+        let confirm = self.master_dialog_confirm.clone();
+        if draft.len() < 12 || draft.len() > 64 {
+            self.master_dialog_error = Some("Use 12 to 64 characters.".to_string());
+            return;
+        }
+        if draft != confirm {
+            self.master_dialog_error = Some("Passwords do not match.".to_string());
+            return;
+        }
+        self.config.master_password = draft.clone();
+        self.save_config();
+        if let Some(handle) = self.host_handle.as_ref() {
+            handle.set_master_password(if draft.is_empty() { None } else { Some(draft) });
+        }
+        self.close_master_dialog();
+        self.toast(
+            "Master password changed. The host password on Home was not changed.",
+            false,
+        );
+    }
+
     fn decode_pending_frame(&mut self, ctx: &egui::Context) {
         let Some(bytes) = self.viewer_pending_frame.take() else {
             return;
@@ -540,7 +987,7 @@ impl RdeskApp {
     }
 
     fn update_viewer_title(&mut self, ctx: &egui::Context) {
-        let wanted = self.viewer_active && self.viewer_view_only;
+        let wanted = self.viewer_view_only;
         if wanted != self.last_view_only_title {
             self.last_view_only_title = wanted;
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(if wanted {
@@ -949,69 +1396,66 @@ impl RdeskApp {
                 });
             });
             ui.separator();
-            ui.label(
-                RichText::new(format!(
-                    "Address book ({} saved)",
-                    self.config.address_book.len()
-                ))
-                .size(11.5)
-                .color(TEXT_SOFT)
-                .strong(),
-            );
-            if self.config.address_book.is_empty() {
-                ui.label(
-                    RichText::new(
-                        "No saved hosts yet. Add one in Address Book, or save a recent connection.",
-                    )
-                    .size(10.5)
-                    .color(MUTED),
-                );
-            } else {
-                let entries = self.config.address_book.clone();
-                for entry in entries {
-                    egui::Frame::new()
-                        .fill(PANEL_RAISED)
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(10, 8))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(&entry.label).size(12.0).strong().color(TEXT),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} · {}",
-                                            format_id(&entry.host_id),
-                                            entry.target
-                                        ))
-                                        .size(10.0)
-                                        .color(MUTED),
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.small_button("Connect").clicked() {
-                                        self.target = entry.target.clone();
-                                        self.start_viewer();
-                                    }
-                                });
-                            });
-                        });
+            let mut selected_tab = self.home_tab;
+            ui.horizontal(|ui| {
+                if tab_button(ui, "Saved", selected_tab == HomeTab::Saved) {
+                    selected_tab = HomeTab::Saved;
+                }
+                if tab_button(ui, "Recent", selected_tab == HomeTab::Recent) {
+                    selected_tab = HomeTab::Recent;
+                }
+                if self.remote_update_enabled
+                    && tab_button(ui, "Relay", selected_tab == HomeTab::Relay)
+                {
+                    selected_tab = HomeTab::Relay;
+                }
+            });
+            if selected_tab != self.home_tab {
+                self.home_tab = selected_tab;
+                if self.home_tab == HomeTab::Relay {
+                    self.refresh_relay_devices();
                 }
             }
-            if !self.config.recent.is_empty() {
-                ui.separator();
-                ui.label(RichText::new("Recent").size(11.5).color(TEXT_SOFT).strong());
-                let recent = self.config.recent.clone();
-                for entry in recent.into_iter().take(5) {
+            ui.add_space(4.0);
+            match self.home_tab {
+                HomeTab::Saved => self.saved_hosts_list(ui),
+                HomeTab::Recent => self.recent_hosts_list(ui),
+                HomeTab::Relay => self.relay_hosts_list(ui),
+            }
+        });
+    }
+
+    fn saved_hosts_list(&mut self, ui: &mut Ui) {
+        if self.config.address_book.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No saved hosts yet. Add one in Address Book, or save a recent connection.",
+                )
+                .size(10.5)
+                .color(MUTED),
+            );
+            return;
+        }
+        let entries = self.config.address_book.clone();
+        for entry in entries {
+            egui::Frame::new()
+                .fill(PANEL_RAISED)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let label = if entry.label.is_empty() {
-                            entry.target.clone()
-                        } else {
-                            entry.label.clone()
-                        };
-                        ui.label(RichText::new(label).size(11.5).color(TEXT_SOFT));
-                        ui.label(RichText::new(&entry.target).size(10.0).color(MUTED));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&entry.label).size(12.0).strong().color(TEXT));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {}",
+                                    format_id(&entry.host_id),
+                                    entry.target
+                                ))
+                                .size(10.0)
+                                .color(MUTED),
+                            );
+                        });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Connect").clicked() {
                                 self.target = entry.target.clone();
@@ -1019,9 +1463,204 @@ impl RdeskApp {
                             }
                         });
                     });
+                });
+        }
+    }
+
+    fn recent_hosts_list(&mut self, ui: &mut Ui) {
+        if self.config.recent.is_empty() {
+            ui.label(
+                RichText::new("No recent hosts yet. Devices you connect to appear here.")
+                    .size(10.5)
+                    .color(MUTED),
+            );
+            return;
+        }
+        let recent = self.config.recent.clone();
+        for entry in recent.into_iter().take(10) {
+            ui.horizontal(|ui| {
+                let label = if entry.label.is_empty() {
+                    entry.target.clone()
+                } else {
+                    entry.label.clone()
+                };
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(label).size(11.5).color(TEXT_SOFT));
+                    ui.label(RichText::new(&entry.target).size(10.0).color(MUTED));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Connect").clicked() {
+                        self.target = entry.target.clone();
+                        self.start_viewer();
+                    }
+                });
+            });
+        }
+    }
+
+    fn relay_hosts_list(&mut self, ui: &mut Ui) {
+        let devices: Vec<RelayDevice> = self
+            .relay_devices
+            .iter()
+            .filter(|device| device.id != self.config.id)
+            .cloned()
+            .collect();
+        let updateable = devices
+            .iter()
+            .filter(|device| device_needs_update(device))
+            .count();
+        let mut refresh = false;
+        let mut update_all = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("Relay hosts ({} online)", devices.len()))
+                    .size(11.5)
+                    .color(TEXT_SOFT)
+                    .strong(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !self.relay_loading,
+                        egui::Button::new(
+                            RichText::new(if self.relay_loading {
+                                "Refreshing…"
+                            } else {
+                                "Refresh"
+                            })
+                            .size(11.0),
+                        ),
+                    )
+                    .clicked()
+                {
+                    refresh = true;
                 }
-            }
+                let label = if self.bulk_update.is_some() {
+                    "Updating all…".to_string()
+                } else if updateable > 0 {
+                    format!("Update all ({updateable})")
+                } else {
+                    "Update all".to_string()
+                };
+                if ui
+                    .add_enabled(
+                        updateable > 0 && self.bulk_update.is_none(),
+                        egui::Button::new(RichText::new(label).size(11.0)),
+                    )
+                    .clicked()
+                {
+                    update_all = true;
+                }
+            });
         });
+        if refresh {
+            self.refresh_relay_devices();
+        }
+        if update_all {
+            self.update_all_relay_hosts();
+        }
+        ui.add_space(4.0);
+        if devices.is_empty() {
+            if let Some(err) = self.relay_error.clone() {
+                ui.label(RichText::new("Relay list unavailable").strong().color(TEXT));
+                ui.label(RichText::new(err).size(10.5).color(RED));
+            } else {
+                let title = if self.relay_loading {
+                    "Checking the relay…"
+                } else {
+                    "No other devices online"
+                };
+                let detail = if self.config.relay().is_some() {
+                    "Start remote control on another device that uses this relay."
+                } else {
+                    "No relay server configured. Add one in Settings › Network."
+                };
+                ui.label(RichText::new(title).strong().color(TEXT));
+                ui.label(RichText::new(detail).size(10.5).color(MUTED));
+            }
+            return;
+        }
+        for device in devices {
+            let id = device.id.clone();
+            let name = if device.name.trim().is_empty() {
+                "Unnamed device".to_string()
+            } else {
+                device.name.clone()
+            };
+            let needs_update = device_needs_update(&device);
+            let updating = self.updating_hosts.contains(&id);
+            let approval_code = self.update_approval_codes.get(&id).cloned();
+            let mut connect = false;
+            let mut update = false;
+            egui::Frame::new()
+                .fill(PANEL_RAISED)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&name).size(12.0).strong().color(TEXT));
+                            let version = if device.version.trim().is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · v{}", device.version.trim_start_matches('v'))
+                            };
+                            let mut detail = format!("{} · via relay{version}", format_id(&id));
+                            if device.busy {
+                                detail.push_str(" · In session");
+                            }
+                            ui.label(RichText::new(detail).size(10.0).color(MUTED));
+                            if let Some(code) = &approval_code {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Approval code {} — accept it on the host",
+                                        format_code(code)
+                                    ))
+                                    .size(10.0)
+                                    .color(AMBER_TEXT),
+                                );
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !device.busy,
+                                    egui::Button::new(RichText::new("Use").size(11.0)),
+                                )
+                                .clicked()
+                            {
+                                connect = true;
+                            }
+                            if needs_update || updating {
+                                let label = if updating { "Updating…" } else { "Update" };
+                                if ui
+                                    .add_enabled(
+                                        !updating,
+                                        egui::Button::new(RichText::new(label).size(11.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    update = true;
+                                }
+                            }
+                        });
+                    });
+                });
+            if update {
+                self.request_remote_update(&device, false);
+            }
+            if connect {
+                self.target = id;
+                self.start_viewer();
+            }
+        }
+        if let Some(err) = self.relay_error.clone() {
+            ui.label(
+                RichText::new(format!("Relay list unavailable: {err}"))
+                    .size(10.0)
+                    .color(RED),
+            );
+        }
     }
 
     fn address_page(&mut self, ui: &mut Ui) {
@@ -1185,25 +1824,6 @@ impl RdeskApp {
                             self.toast("A new host password was generated", false);
                         }
                     });
-                    ui.label(
-                        RichText::new("Hidden system master password")
-                            .size(11.0)
-                            .color(MUTED),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.config.master_password)
-                                .password(true)
-                                .desired_width(260.0),
-                        );
-                        ui.label(
-                            RichText::new(
-                                "Optional alternate password accepted alongside the host password.",
-                            )
-                            .size(10.0)
-                            .color(MUTED),
-                        );
-                    });
                     ui.checkbox(
                         &mut self.config.allow_multiple_viewers,
                         "Allow up to four viewers (extra viewers join view-only)",
@@ -1299,6 +1919,14 @@ impl RdeskApp {
                     .clicked()
                 {
                     self.config = self.config.clone().validate();
+                    if let Some(handle) = self.host_handle.as_ref() {
+                        handle.set_password(self.config.password.clone());
+                        handle.set_master_password(if self.config.master_password.is_empty() {
+                            None
+                        } else {
+                            Some(self.config.master_password.clone())
+                        });
+                    }
                     self.save_config();
                     self.toast("Settings saved", false);
                 }
@@ -1737,6 +2365,19 @@ impl eframe::App for RdeskApp {
         let ctx = ui.ctx().clone();
         self.process_host_events();
         self.process_viewer_events();
+        self.process_background_events();
+        self.handle_hidden_hotkeys(&ctx);
+        if self.remote_update_enabled
+            && self.page == Page::Home
+            && self.home_tab == HomeTab::Relay
+            && self.config.relay().is_some()
+            && !self.relay_loading
+            && self
+                .relay_last_refresh
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+        {
+            self.refresh_relay_devices();
+        }
         self.decode_pending_frame(&ctx);
         self.update_viewer_title(&ctx);
         if self.viewer_active {
@@ -1764,9 +2405,17 @@ impl eframe::App for RdeskApp {
                 });
         }
         self.approval_modal(&ctx);
+        self.master_password_modal(&ctx);
         self.toasts(&ctx);
         if self.host_handle.is_some() || self.viewer_active {
             ctx.request_repaint_after(Duration::from_millis(16));
+        } else if self.remote_update_enabled
+            || self.relay_loading
+            || !self.updating_hosts.is_empty()
+            || self.bulk_update.is_some()
+            || !self.toasts.is_empty()
+        {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
 }
@@ -1782,6 +2431,25 @@ fn card(ui: &mut Ui, kicker: &str, add: impl FnOnce(&mut Ui)) {
             ui.add_space(2.0);
             add(ui);
         });
+}
+
+fn tab_button(ui: &mut Ui, label: &str, active: bool) -> bool {
+    let button = egui::Button::new(RichText::new(label).size(11.5).strong().color(if active {
+        TEXT
+    } else {
+        TEXT_SOFT
+    }))
+    .fill(if active {
+        Color32::from_rgb(26, 65, 116)
+    } else {
+        PANEL_RAISED
+    })
+    .stroke(if active {
+        Stroke::new(1.0, ACCENT)
+    } else {
+        Stroke::new(1.0, BORDER)
+    });
+    ui.add(button).clicked()
 }
 
 fn nav_button(ui: &mut Ui, label: &str, active: bool) -> bool {
@@ -1848,6 +2516,54 @@ fn format_code(code: &str) -> String {
     }
 }
 
+fn hidden_hotkey_key(event: &egui::Event) -> Option<egui::Key> {
+    let egui::Event::Key {
+        key,
+        physical_key,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if !modifiers.ctrl || !modifiers.shift || !modifiers.alt || modifiers.mac_cmd {
+        return None;
+    }
+    let chosen = physical_key.unwrap_or(*key);
+    matches!(chosen, egui::Key::M | egui::Key::R | egui::Key::V).then_some(chosen)
+}
+
+fn parse_version(value: &str) -> Vec<u64> {
+    value
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .take(3)
+        .filter_map(|part| part.parse().ok())
+        .collect()
+}
+
+fn is_older_version(version: &str, current: &str) -> bool {
+    let left = parse_version(version);
+    let right = parse_version(current);
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    for index in 0..3 {
+        let a = left.get(index).copied().unwrap_or(0);
+        let b = right.get(index).copied().unwrap_or(0);
+        if a != b {
+            return a < b;
+        }
+    }
+    false
+}
+
+fn device_needs_update(device: &RelayDevice) -> bool {
+    !device.version.trim().is_empty() && is_older_version(&device.version, rdesk_core::APP_VERSION)
+}
+
 fn monitor_label(monitor: &Monitor) -> String {
     format!(
         "Display {}{} ({}×{})",
@@ -1884,4 +2600,61 @@ fn normalize_pointer(pos: egui::Pos2, rect: egui::Rect) -> (f32, f32) {
     let x = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
     let y = ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
     (x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn hidden_shortcuts_require_ctrl_shift_and_alt() {
+        let all = egui::Modifiers {
+            alt: true,
+            ctrl: true,
+            shift: true,
+            mac_cmd: false,
+            command: true,
+        };
+        assert_eq!(
+            hidden_hotkey_key(&key_event(egui::Key::R, all)),
+            Some(egui::Key::R)
+        );
+        assert_eq!(
+            hidden_hotkey_key(&key_event(egui::Key::M, all)),
+            Some(egui::Key::M)
+        );
+        assert_eq!(
+            hidden_hotkey_key(&key_event(egui::Key::V, all)),
+            Some(egui::Key::V)
+        );
+        let missing_shift = egui::Modifiers {
+            shift: false,
+            ..all
+        };
+        assert_eq!(
+            hidden_hotkey_key(&key_event(egui::Key::R, missing_shift)),
+            None
+        );
+        assert_eq!(hidden_hotkey_key(&key_event(egui::Key::A, all)), None);
+    }
+
+    #[test]
+    fn relay_update_compares_versions_numerically() {
+        assert!(is_older_version("0.4.9", "0.4.10"));
+        assert!(is_older_version("v0.4.43", "0.4.44"));
+        assert!(!is_older_version("0.4.44", "0.4.44"));
+        assert!(!is_older_version("0.5.0", "0.4.99"));
+        assert!(!is_older_version("", "0.4.44"));
+        assert!(parse_version("v1.2.3-beta").starts_with(&[1, 2, 3]));
+    }
 }

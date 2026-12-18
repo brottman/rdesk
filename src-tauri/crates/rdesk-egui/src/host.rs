@@ -55,6 +55,8 @@ pub struct HostLaunch {
 pub struct HostHandle {
     cancel: CancellationToken,
     thread: Option<JoinHandle<()>>,
+    password: Arc<Mutex<String>>,
+    master_password: Arc<Mutex<Option<String>>>,
 }
 
 impl HostHandle {
@@ -64,6 +66,10 @@ impl HostHandle {
     ) -> Result<(Self, u16), String> {
         let cancel = CancellationToken::new();
         let thread_cancel = cancel.clone();
+        let password = Arc::new(Mutex::new(launch.password.clone()));
+        let master_password = Arc::new(Mutex::new(launch.master_password.clone()));
+        let thread_password = password.clone();
+        let thread_master_password = master_password.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<u16, String>>(1);
         let thread = std::thread::Builder::new()
             .name("rdesk-host".to_string())
@@ -99,7 +105,15 @@ impl HostHandle {
                         }
                     };
                     let _ = ready_tx.send(Ok(port));
-                    run_host(launch, listener, thread_cancel, events).await;
+                    run_host(
+                        launch,
+                        listener,
+                        thread_cancel,
+                        events,
+                        thread_password,
+                        thread_master_password,
+                    )
+                    .await;
                 });
             })
             .map_err(|err| format!("could not start host thread: {err}"))?;
@@ -110,9 +124,23 @@ impl HostHandle {
             Self {
                 cancel,
                 thread: Some(thread),
+                password,
+                master_password,
             },
             port,
         ))
+    }
+
+    pub fn set_password(&self, password: String) {
+        if let Ok(mut current) = self.password.lock() {
+            *current = password;
+        }
+    }
+
+    pub fn set_master_password(&self, master_password: Option<String>) {
+        if let Ok(mut current) = self.master_password.lock() {
+            *current = master_password;
+        }
     }
 
     pub fn stop(&mut self) {
@@ -200,6 +228,8 @@ async fn run_host(
     listener: TcpListener,
     cancel: CancellationToken,
     event_tx: mpsc::UnboundedSender<HostEvent>,
+    password: Arc<Mutex<String>>,
+    master_password: Arc<Mutex<Option<String>>>,
 ) {
     let active: Arc<Mutex<Vec<ActiveSession>>> = Arc::new(Mutex::new(Vec::new()));
     let next_id = Arc::new(AtomicU64::new(1));
@@ -207,8 +237,6 @@ async fn run_host(
         tx: event_tx.clone(),
     });
 
-    let password = Arc::new(Mutex::new(launch.password.clone()));
-    let master_password = Arc::new(Mutex::new(launch.master_password.clone()));
     let allow_input = Arc::new(AtomicBool::new(launch.allow_input));
     let allow_multiple = Arc::new(AtomicBool::new(launch.allow_multiple));
 
