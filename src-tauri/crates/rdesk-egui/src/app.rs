@@ -1,6 +1,7 @@
 //! Native egui UI for the pure-Rust rDesk app.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -19,74 +20,264 @@ use crate::config::{self, AddressEntry, EguiConfig};
 use crate::host::{HostEvent, HostHandle, HostLaunch};
 use crate::viewer::{self, ViewerEvent, ViewerHandle, ViewerHello};
 
-const BG: Color32 = Color32::from_rgb(12, 15, 21);
-const SIDEBAR: Color32 = Color32::from_rgb(17, 21, 29);
-const PANEL: Color32 = Color32::from_rgb(23, 28, 38);
-const PANEL_RAISED: Color32 = Color32::from_rgb(30, 36, 48);
-const BORDER: Color32 = Color32::from_rgb(43, 51, 66);
-const TEXT: Color32 = Color32::from_rgb(239, 243, 250);
-const TEXT_SOFT: Color32 = Color32::from_rgb(190, 199, 214);
-const MUTED: Color32 = Color32::from_rgb(133, 145, 165);
-const ACCENT: Color32 = Color32::from_rgb(28, 132, 255);
-const GREEN: Color32 = Color32::from_rgb(73, 214, 163);
-const AMBER: Color32 = Color32::from_rgb(240, 166, 58);
-const AMBER_TEXT: Color32 = Color32::from_rgb(255, 213, 146);
-const AMBER_BG: Color32 = Color32::from_rgb(70, 43, 10);
-const RED: Color32 = Color32::from_rgb(240, 105, 115);
+static DARK_MODE: AtomicBool = AtomicBool::new(true);
 
-pub fn install_theme(ctx: &egui::Context) {
-    ctx.set_theme(egui::ThemePreference::Dark);
-    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BG;
-    visuals.window_fill = PANEL;
-    visuals.extreme_bg_color = Color32::from_rgb(13, 17, 24);
-    visuals.faint_bg_color = Color32::from_rgb(19, 24, 33);
-    visuals.code_bg_color = Color32::from_rgb(12, 16, 22);
-    visuals.window_stroke = Stroke::new(1.0, BORDER);
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: Color32,
+    sidebar: Color32,
+    panel: Color32,
+    panel_raised: Color32,
+    border: Color32,
+    text: Color32,
+    text_soft: Color32,
+    muted: Color32,
+    accent: Color32,
+    green: Color32,
+    amber: Color32,
+    amber_text: Color32,
+    amber_bg: Color32,
+    red: Color32,
+    extreme_bg: Color32,
+    faint_bg: Color32,
+    code_bg: Color32,
+    hyperlink: Color32,
+    hover_bg: Color32,
+    hover_border: Color32,
+    active_bg: Color32,
+    nav_active: Color32,
+    id_color: Color32,
+    toast_error_bg: Color32,
+    inset_bg: Color32,
+    view_only_surface: Color32,
+    remote_surface: Color32,
+}
+
+const DARK_PALETTE: Palette = Palette {
+    bg: Color32::from_rgb(12, 15, 21),
+    sidebar: Color32::from_rgb(17, 21, 29),
+    panel: Color32::from_rgb(23, 28, 38),
+    panel_raised: Color32::from_rgb(30, 36, 48),
+    border: Color32::from_rgb(43, 51, 66),
+    text: Color32::from_rgb(239, 243, 250),
+    text_soft: Color32::from_rgb(190, 199, 214),
+    muted: Color32::from_rgb(133, 145, 165),
+    accent: Color32::from_rgb(28, 132, 255),
+    green: Color32::from_rgb(73, 214, 163),
+    amber: Color32::from_rgb(240, 166, 58),
+    amber_text: Color32::from_rgb(255, 213, 146),
+    amber_bg: Color32::from_rgb(70, 43, 10),
+    red: Color32::from_rgb(240, 105, 115),
+    extreme_bg: Color32::from_rgb(13, 17, 24),
+    faint_bg: Color32::from_rgb(19, 24, 33),
+    code_bg: Color32::from_rgb(12, 16, 22),
+    hyperlink: Color32::from_rgb(110, 174, 255),
+    hover_bg: Color32::from_rgb(38, 46, 61),
+    hover_border: Color32::from_rgb(67, 80, 103),
+    active_bg: Color32::from_rgb(26, 78, 148),
+    nav_active: Color32::from_rgb(26, 65, 116),
+    id_color: Color32::from_rgb(57, 181, 240),
+    toast_error_bg: Color32::from_rgb(64, 24, 30),
+    inset_bg: Color32::from_rgb(17, 22, 30),
+    view_only_surface: Color32::from_rgb(28, 19, 5),
+    remote_surface: Color32::from_rgb(8, 10, 14),
+};
+
+const LIGHT_PALETTE: Palette = Palette {
+    bg: Color32::from_rgb(244, 246, 249),
+    sidebar: Color32::from_rgb(235, 239, 245),
+    panel: Color32::from_rgb(255, 255, 255),
+    panel_raised: Color32::from_rgb(242, 245, 249),
+    border: Color32::from_rgb(205, 213, 224),
+    text: Color32::from_rgb(23, 32, 44),
+    text_soft: Color32::from_rgb(52, 65, 82),
+    muted: Color32::from_rgb(102, 115, 134),
+    accent: Color32::from_rgb(23, 105, 224),
+    green: Color32::from_rgb(18, 128, 92),
+    amber: Color32::from_rgb(184, 107, 0),
+    amber_text: Color32::from_rgb(122, 69, 0),
+    amber_bg: Color32::from_rgb(255, 241, 214),
+    red: Color32::from_rgb(198, 47, 63),
+    extreme_bg: Color32::from_rgb(255, 255, 255),
+    faint_bg: Color32::from_rgb(246, 248, 251),
+    code_bg: Color32::from_rgb(238, 241, 246),
+    hyperlink: Color32::from_rgb(11, 95, 199),
+    hover_bg: Color32::from_rgb(228, 234, 243),
+    hover_border: Color32::from_rgb(159, 176, 198),
+    active_bg: Color32::from_rgb(207, 226, 255),
+    nav_active: Color32::from_rgb(216, 232, 255),
+    id_color: Color32::from_rgb(8, 112, 184),
+    toast_error_bg: Color32::from_rgb(251, 221, 225),
+    inset_bg: Color32::from_rgb(246, 248, 251),
+    view_only_surface: Color32::from_rgb(255, 247, 230),
+    remote_surface: Color32::from_rgb(8, 10, 14),
+};
+
+fn palette() -> Palette {
+    if DARK_MODE.load(Ordering::Relaxed) {
+        DARK_PALETTE
+    } else {
+        LIGHT_PALETTE
+    }
+}
+
+pub fn is_dark_mode() -> bool {
+    DARK_MODE.load(Ordering::Relaxed)
+}
+
+pub fn set_dark_mode(ctx: &egui::Context, dark: bool) {
+    DARK_MODE.store(dark, Ordering::Relaxed);
+    ctx.set_theme(if dark {
+        egui::ThemePreference::Dark
+    } else {
+        egui::ThemePreference::Light
+    });
+    ctx.request_repaint();
+}
+
+fn theme_bg() -> Color32 {
+    palette().bg
+}
+fn theme_sidebar() -> Color32 {
+    palette().sidebar
+}
+fn theme_panel() -> Color32 {
+    palette().panel
+}
+fn theme_panel_raised() -> Color32 {
+    palette().panel_raised
+}
+fn theme_border() -> Color32 {
+    palette().border
+}
+fn theme_text() -> Color32 {
+    palette().text
+}
+fn theme_text_soft() -> Color32 {
+    palette().text_soft
+}
+fn theme_muted() -> Color32 {
+    palette().muted
+}
+fn theme_accent() -> Color32 {
+    palette().accent
+}
+fn theme_green() -> Color32 {
+    palette().green
+}
+fn theme_amber() -> Color32 {
+    palette().amber
+}
+fn theme_amber_text() -> Color32 {
+    palette().amber_text
+}
+fn theme_amber_bg() -> Color32 {
+    palette().amber_bg
+}
+fn theme_red() -> Color32 {
+    palette().red
+}
+fn theme_hover_bg() -> Color32 {
+    palette().hover_bg
+}
+fn theme_hover_border() -> Color32 {
+    palette().hover_border
+}
+fn theme_nav_active() -> Color32 {
+    palette().nav_active
+}
+fn theme_id_color() -> Color32 {
+    palette().id_color
+}
+fn theme_toast_error_bg() -> Color32 {
+    palette().toast_error_bg
+}
+fn theme_inset_bg() -> Color32 {
+    palette().inset_bg
+}
+fn theme_view_only_surface() -> Color32 {
+    palette().view_only_surface
+}
+fn theme_remote_surface() -> Color32 {
+    palette().remote_surface
+}
+
+fn theme_nav_stroke() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgba_unmultiplied(60, 145, 255, 110)
+    } else {
+        Color32::from_rgba_unmultiplied(23, 105, 224, 145)
+    }
+}
+
+fn apply_theme_style(ctx: &egui::Context, theme: egui::Theme, p: Palette) {
+    let mut style = (*ctx.style_of(theme)).clone();
+    let dark = matches!(theme, egui::Theme::Dark);
+    let mut visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.panel_fill = p.bg;
+    visuals.window_fill = p.panel;
+    visuals.extreme_bg_color = p.extreme_bg;
+    visuals.faint_bg_color = p.faint_bg;
+    visuals.code_bg_color = p.code_bg;
+    visuals.window_stroke = Stroke::new(1.0, p.border);
     visuals.window_corner_radius = CornerRadius::same(14);
     visuals.menu_corner_radius = CornerRadius::same(9);
-    visuals.hyperlink_color = Color32::from_rgb(110, 174, 255);
-    visuals.error_fg_color = RED;
-    visuals.warn_fg_color = AMBER;
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(28, 132, 255, 100);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
-    visuals.weak_text_color = Some(MUTED);
+    visuals.hyperlink_color = p.hyperlink;
+    visuals.error_fg_color = p.red;
+    visuals.warn_fg_color = p.amber;
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
+        p.accent.r(),
+        p.accent.g(),
+        p.accent.b(),
+        if dark { 100 } else { 80 },
+    );
+    visuals.selection.stroke = Stroke::new(1.0, p.accent);
+    visuals.weak_text_color = Some(p.muted);
 
-    visuals.widgets.noninteractive.bg_fill = PANEL;
-    visuals.widgets.noninteractive.weak_bg_fill = PANEL;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_SOFT);
+    visuals.widgets.noninteractive.bg_fill = p.panel;
+    visuals.widgets.noninteractive.weak_bg_fill = p.panel;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_soft);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(9);
 
-    visuals.widgets.inactive.bg_fill = PANEL_RAISED;
-    visuals.widgets.inactive.weak_bg_fill = PANEL_RAISED;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_SOFT);
+    visuals.widgets.inactive.bg_fill = p.panel_raised;
+    visuals.widgets.inactive.weak_bg_fill = p.panel_raised;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_soft);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 46, 61);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(38, 46, 61);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(67, 80, 103));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
+    visuals.widgets.hovered.bg_fill = p.hover_bg;
+    visuals.widgets.hovered.weak_bg_fill = p.hover_bg;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.hover_border);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.active.bg_fill = Color32::from_rgb(26, 78, 148);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(26, 78, 148);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
+    visuals.widgets.active.bg_fill = p.active_bg;
+    visuals.widgets.active.weak_bg_fill = p.active_bg;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
     visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.open.bg_fill = PANEL_RAISED;
-    visuals.widgets.open.weak_bg_fill = PANEL_RAISED;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, BORDER);
+    visuals.widgets.open.bg_fill = p.panel_raised;
+    visuals.widgets.open.weak_bg_fill = p.panel_raised;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.border);
     visuals.widgets.open.corner_radius = CornerRadius::same(8);
 
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(11.0, 6.0);
     style.spacing.interact_size.y = 28.0;
-    ctx.set_style_of(egui::Theme::Dark, style);
+    ctx.set_style_of(theme, style);
+}
+
+pub fn install_theme(ctx: &egui::Context) {
+    apply_theme_style(ctx, egui::Theme::Dark, DARK_PALETTE);
+    apply_theme_style(ctx, egui::Theme::Light, LIGHT_PALETTE);
+    set_dark_mode(ctx, true);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -269,8 +460,9 @@ pub struct RdeskApp {
 }
 
 impl RdeskApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = config::load();
+        set_dark_mode(&cc.egui_ctx, config.theme != "light");
         let (host_tx, host_rx) = mpsc::unbounded_channel();
         let (update_tx, update_rx) = mpsc::unbounded_channel();
         let monitors = capture::list_monitors().unwrap_or_default();
@@ -338,6 +530,21 @@ impl RdeskApp {
         if let Err(err) = config::save(&self.config) {
             self.toast(err, true);
         }
+    }
+
+    fn toggle_theme(&mut self, ctx: &egui::Context) {
+        let dark = !is_dark_mode();
+        set_dark_mode(ctx, dark);
+        self.config.theme = if dark { "dark" } else { "light" }.to_string();
+        self.save_config();
+        self.toast(
+            if dark {
+                "Dark mode enabled"
+            } else {
+                "Light mode enabled"
+            },
+            false,
+        );
     }
 
     fn direct_address(&self) -> String {
@@ -1443,10 +1650,10 @@ impl RdeskApp {
                         "Enter a new hidden system master password for this computer. It is kept separate from the host password shown on Home and works as an alternate password for connections. Anyone who knows it can connect without an approval prompt. Active viewers stay connected.",
                     )
                     .size(11.5)
-                    .color(TEXT_SOFT),
+                    .color(theme_text_soft()),
                 );
                 ui.add_space(8.0);
-                ui.label(RichText::new("Master password").size(10.5).color(MUTED));
+                ui.label(RichText::new("Master password").size(10.5).color(theme_muted()));
                 ui.add(
                     egui::TextEdit::singleline(&mut *draft)
                         .password(true)
@@ -1456,7 +1663,7 @@ impl RdeskApp {
                 ui.label(
                     RichText::new("Confirm master password")
                         .size(10.5)
-                        .color(MUTED),
+                        .color(theme_muted()),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut *confirm)
@@ -1467,18 +1674,18 @@ impl RdeskApp {
                     ui.label(
                         RichText::new("Use at least 12 characters.")
                             .size(10.5)
-                            .color(RED),
+                            .color(theme_red()),
                     );
                 }
                 if !confirm.is_empty() && *draft != *confirm {
                     ui.label(
                         RichText::new("Passwords do not match.")
                             .size(10.5)
-                            .color(RED),
+                            .color(theme_red()),
                     );
                 }
                 if let Some(message) = error.as_ref() {
-                    ui.label(RichText::new(message).size(10.5).color(RED));
+                    ui.label(RichText::new(message).size(10.5).color(theme_red()));
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -1490,7 +1697,7 @@ impl RdeskApp {
                         .add_enabled(
                             can_submit,
                             egui::Button::new(RichText::new("Change password").strong())
-                                .fill(ACCENT),
+                                .fill(theme_accent()),
                         )
                         .clicked()
                     {
@@ -1571,17 +1778,33 @@ impl RdeskApp {
         ui.horizontal(|ui| {
             logo(ui, 34.0);
             ui.vertical(|ui| {
-                ui.label(RichText::new("rDesk").size(18.0).strong().color(TEXT));
+                ui.label(
+                    RichText::new("rDesk")
+                        .size(18.0)
+                        .strong()
+                        .color(theme_text()),
+                );
                 ui.label(
                     RichText::new("REMOTE DESKTOP")
                         .size(9.0)
-                        .color(MUTED)
+                        .color(theme_muted())
                         .strong(),
                 );
             });
+            let ctx = ui.ctx().clone();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme_toggle_button(ui, is_dark_mode()) {
+                    self.toggle_theme(&ctx);
+                }
+            });
         });
         ui.add_space(22.0);
-        ui.label(RichText::new("WORKSPACE").size(9.5).color(MUTED).strong());
+        ui.label(
+            RichText::new("WORKSPACE")
+                .size(9.5)
+                .color(theme_muted())
+                .strong(),
+        );
         ui.add_space(4.0);
         let showing_page = self.active_tab.is_none();
         if nav_button(
@@ -1609,7 +1832,7 @@ impl RdeskApp {
             ui.label(
                 RichText::new(format!("rDesk v{}", rdesk_core::APP_VERSION))
                     .size(10.0)
-                    .color(MUTED),
+                    .color(theme_muted()),
             );
             ui.label(
                 RichText::new(if self.config.relay_url.is_empty() {
@@ -1620,12 +1843,12 @@ impl RdeskApp {
                     "LAN · relay offline"
                 })
                 .size(10.0)
-                .color(MUTED),
+                .color(theme_muted()),
             );
             ui.add_space(4.0);
             egui::Frame::new()
-                .fill(PANEL)
-                .stroke(Stroke::new(1.0, BORDER))
+                .fill(theme_panel())
+                .stroke(Stroke::new(1.0, theme_border()))
                 .corner_radius(CornerRadius::same(11))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
@@ -1633,11 +1856,11 @@ impl RdeskApp {
                         status_dot(
                             ui,
                             if self.host_connected {
-                                AMBER
+                                theme_amber()
                             } else if self.host_running {
-                                GREEN
+                                theme_green()
                             } else {
-                                MUTED
+                                theme_muted()
                             },
                         );
                         ui.label(
@@ -1650,7 +1873,7 @@ impl RdeskApp {
                             })
                             .size(12.5)
                             .strong()
-                            .color(TEXT),
+                            .color(theme_text()),
                         );
                     });
                     ui.label(
@@ -1665,7 +1888,7 @@ impl RdeskApp {
                             "Start remote control to accept connections.".to_string()
                         })
                         .size(10.5)
-                        .color(MUTED),
+                        .color(theme_muted()),
                     );
                 });
         });
@@ -1675,11 +1898,11 @@ impl RdeskApp {
         ui.label(
             RichText::new(kicker.to_uppercase())
                 .size(10.5)
-                .color(ACCENT)
+                .color(theme_accent())
                 .strong(),
         );
-        ui.label(RichText::new(title).size(27.0).strong().color(TEXT));
-        ui.label(RichText::new(subtitle).size(12.5).color(MUTED));
+        ui.label(RichText::new(title).size(27.0).strong().color(theme_text()));
+        ui.label(RichText::new(subtitle).size(12.5).color(theme_muted()));
         ui.add_space(14.0);
     }
 
@@ -1701,7 +1924,7 @@ impl RdeskApp {
                 egui::CollapsingHeader::new(
                     RichText::new(format!("Host log ({})", self.logs.len()))
                         .size(12.5)
-                        .color(TEXT_SOFT),
+                        .color(theme_text_soft()),
                 )
                 .default_open(false)
                 .show(ui, |ui| {
@@ -1710,11 +1933,18 @@ impl RdeskApp {
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             if self.logs.is_empty() {
-                                ui.label(RichText::new("No events yet.").size(11.0).color(MUTED));
+                                ui.label(
+                                    RichText::new("No events yet.")
+                                        .size(11.0)
+                                        .color(theme_muted()),
+                                );
                             }
                             for line in &self.logs {
                                 ui.label(
-                                    RichText::new(line).size(10.5).monospace().color(TEXT_SOFT),
+                                    RichText::new(line)
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(theme_text_soft()),
                                 );
                             }
                         });
@@ -1734,17 +1964,21 @@ impl RdeskApp {
                         "Offline"
                     })
                     .size(10.5)
-                    .color(if self.host_running { GREEN } else { MUTED })
+                    .color(if self.host_running {
+                        theme_green()
+                    } else {
+                        theme_muted()
+                    })
                     .strong(),
                 );
             });
-            ui.label(RichText::new("Your ID").size(11.0).color(MUTED));
+            ui.label(RichText::new("Your ID").size(11.0).color(theme_muted()));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format_id(&self.config.id))
                         .size(27.0)
                         .monospace()
-                        .color(Color32::from_rgb(57, 181, 240))
+                        .color(theme_id_color())
                         .strong(),
                 );
                 if ui.small_button("Copy").clicked() {
@@ -1753,12 +1987,16 @@ impl RdeskApp {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Direct address").size(10.5).color(MUTED));
+                ui.label(
+                    RichText::new("Direct address")
+                        .size(10.5)
+                        .color(theme_muted()),
+                );
                 ui.label(
                     RichText::new(self.direct_address())
                         .size(10.5)
                         .monospace()
-                        .color(TEXT_SOFT),
+                        .color(theme_text_soft()),
                 );
                 if ui.small_button("Copy address").clicked() {
                     ui.ctx().copy_text(self.direct_address());
@@ -1777,16 +2015,17 @@ impl RdeskApp {
                 self.config.relay_url.clone()
             };
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Relay").size(10.5).color(MUTED));
-                ui.label(
-                    RichText::new(relay_label)
-                        .size(10.5)
-                        .monospace()
-                        .color(if self.host_relay { GREEN } else { MUTED }),
-                );
+                ui.label(RichText::new("Relay").size(10.5).color(theme_muted()));
+                ui.label(RichText::new(relay_label).size(10.5).monospace().color(
+                    if self.host_relay {
+                        theme_green()
+                    } else {
+                        theme_muted()
+                    },
+                ));
             });
             ui.separator();
-            ui.label(RichText::new("Password").size(11.0).color(MUTED));
+            ui.label(RichText::new("Password").size(11.0).color(theme_muted()));
             ui.horizontal(|ui| {
                 let display = if self.show_password {
                     self.config.password.clone()
@@ -1797,7 +2036,7 @@ impl RdeskApp {
                     RichText::new(display)
                         .size(15.0)
                         .monospace()
-                        .color(TEXT_SOFT),
+                        .color(theme_text_soft()),
                 );
                 if ui
                     .small_button(if self.show_password { "Hide" } else { "Show" })
@@ -1818,11 +2057,18 @@ impl RdeskApp {
             ui.label(
                 RichText::new("Optional fallback. The normal flow is an on-device approval.")
                     .size(10.0)
-                    .color(MUTED),
+                    .color(theme_muted()),
             );
             ui.separator();
             ui.horizontal(|ui| {
-                status_dot(ui, if self.host_running { GREEN } else { MUTED });
+                status_dot(
+                    ui,
+                    if self.host_running {
+                        theme_green()
+                    } else {
+                        theme_muted()
+                    },
+                );
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new(if self.host_running {
@@ -1832,7 +2078,7 @@ impl RdeskApp {
                         })
                         .size(12.5)
                         .strong()
-                        .color(TEXT),
+                        .color(theme_text()),
                     );
                     ui.label(
                         RichText::new(if self.host_running {
@@ -1841,16 +2087,16 @@ impl RdeskApp {
                             "Start hosting to accept encrypted sessions.".to_string()
                         })
                         .size(10.0)
-                        .color(MUTED),
+                        .color(theme_muted()),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let label = if self.host_running { "Stop" } else { "Start" };
                     let button = egui::Button::new(RichText::new(label).strong()).fill(
                         if self.host_running {
-                            PANEL_RAISED
+                            theme_panel_raised()
                         } else {
-                            ACCENT
+                            theme_accent()
                         },
                     );
                     if ui.add(button).clicked() {
@@ -1864,12 +2110,16 @@ impl RdeskApp {
             });
             ui.separator();
             egui::Frame::new()
-                .fill(Color32::from_rgb(17, 22, 30))
-                .stroke(Stroke::new(1.0, BORDER))
+                .fill(theme_inset_bg())
+                .stroke(Stroke::new(1.0, theme_border()))
                 .corner_radius(CornerRadius::same(9))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Default display").size(10.5).color(MUTED));
+                    ui.label(
+                        RichText::new("Default display")
+                            .size(10.5)
+                            .color(theme_muted()),
+                    );
                     let current = self
                         .monitors
                         .iter()
@@ -1902,14 +2152,14 @@ impl RdeskApp {
                         &mut self.config.allow_multiple_viewers,
                         RichText::new("Allow multiple viewers (extra viewers join view-only)")
                             .size(11.0)
-                            .color(TEXT_SOFT),
+                            .color(theme_text_soft()),
                     );
                 });
             ui.add_space(6.0);
             ui.label(
                 RichText::new("Keys never leave this device in plaintext.")
                     .size(9.5)
-                    .color(MUTED),
+                    .color(theme_muted()),
             );
         });
     }
@@ -1920,18 +2170,18 @@ impl RdeskApp {
                 RichText::new("Connect to a remote device")
                     .size(22.0)
                     .strong()
-                    .color(TEXT),
+                    .color(theme_text()),
             );
             ui.label(
                 RichText::new("Enter a 9-digit rDesk ID or a direct IP:port address.")
                     .size(11.5)
-                    .color(MUTED),
+                    .color(theme_muted()),
             );
             ui.add_space(6.0);
             ui.label(
                 RichText::new("Remote ID or address")
                     .size(10.5)
-                    .color(MUTED),
+                    .color(theme_muted()),
             );
             ui.add(
                 egui::TextEdit::singleline(&mut self.target)
@@ -1941,7 +2191,7 @@ impl RdeskApp {
             ui.label(
                 RichText::new("Host password (optional)")
                     .size(10.5)
-                    .color(MUTED),
+                    .color(theme_muted()),
             );
             ui.add(
                 egui::TextEdit::singleline(&mut self.password)
@@ -1955,11 +2205,14 @@ impl RdeskApp {
                         "Leave password blank and accept on the host to connect by approval.",
                     )
                     .size(10.0)
-                    .color(MUTED),
+                    .color(theme_muted()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(egui::Button::new(RichText::new("Connect →").strong()).fill(ACCENT))
+                        .add(
+                            egui::Button::new(RichText::new("Connect →").strong())
+                                .fill(theme_accent()),
+                        )
                         .clicked()
                     {
                         self.start_viewer();
@@ -2003,20 +2256,25 @@ impl RdeskApp {
                     "No saved hosts yet. Add one in Address Book, or save a recent connection.",
                 )
                 .size(10.5)
-                .color(MUTED),
+                .color(theme_muted()),
             );
             return;
         }
         let entries = self.config.address_book.clone();
         for entry in entries {
             egui::Frame::new()
-                .fill(PANEL_RAISED)
+                .fill(theme_panel_raised())
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&entry.label).size(12.0).strong().color(TEXT));
+                            ui.label(
+                                RichText::new(&entry.label)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(theme_text()),
+                            );
                             ui.label(
                                 RichText::new(format!(
                                     "{} · {}",
@@ -2024,7 +2282,7 @@ impl RdeskApp {
                                     entry.target
                                 ))
                                 .size(10.0)
-                                .color(MUTED),
+                                .color(theme_muted()),
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2052,7 +2310,7 @@ impl RdeskApp {
             ui.label(
                 RichText::new("No recent hosts yet. Devices you connect to appear here.")
                     .size(10.5)
-                    .color(MUTED),
+                    .color(theme_muted()),
             );
             return;
         }
@@ -2065,8 +2323,8 @@ impl RdeskApp {
                     entry.label.clone()
                 };
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(label).size(11.5).color(TEXT_SOFT));
-                    ui.label(RichText::new(&entry.target).size(10.0).color(MUTED));
+                    ui.label(RichText::new(label).size(11.5).color(theme_text_soft()));
+                    ui.label(RichText::new(&entry.target).size(10.0).color(theme_muted()));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.small_button("Connect").clicked() {
@@ -2104,7 +2362,7 @@ impl RdeskApp {
             ui.label(
                 RichText::new(format!("Relay hosts ({} online)", devices.len()))
                     .size(11.5)
-                    .color(TEXT_SOFT)
+                    .color(theme_text_soft())
                     .strong(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2151,8 +2409,12 @@ impl RdeskApp {
         ui.add_space(4.0);
         if devices.is_empty() {
             if let Some(err) = self.relay_error.clone() {
-                ui.label(RichText::new("Relay list unavailable").strong().color(TEXT));
-                ui.label(RichText::new(err).size(10.5).color(RED));
+                ui.label(
+                    RichText::new("Relay list unavailable")
+                        .strong()
+                        .color(theme_text()),
+                );
+                ui.label(RichText::new(err).size(10.5).color(theme_red()));
             } else {
                 let title = if self.relay_loading {
                     "Checking the relay…"
@@ -2164,8 +2426,8 @@ impl RdeskApp {
                 } else {
                     "No relay server configured. Add one in Settings › Network."
                 };
-                ui.label(RichText::new(title).strong().color(TEXT));
-                ui.label(RichText::new(detail).size(10.5).color(MUTED));
+                ui.label(RichText::new(title).strong().color(theme_text()));
+                ui.label(RichText::new(detail).size(10.5).color(theme_muted()));
             }
             return;
         }
@@ -2182,13 +2444,13 @@ impl RdeskApp {
             let mut connect = false;
             let mut update = false;
             egui::Frame::new()
-                .fill(PANEL_RAISED)
+                .fill(theme_panel_raised())
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&name).size(12.0).strong().color(TEXT));
+                            ui.label(RichText::new(&name).size(12.0).strong().color(theme_text()));
                             let version = if device.version.trim().is_empty() {
                                 String::new()
                             } else {
@@ -2198,7 +2460,7 @@ impl RdeskApp {
                             if device.busy {
                                 detail.push_str(" · In session");
                             }
-                            ui.label(RichText::new(detail).size(10.0).color(MUTED));
+                            ui.label(RichText::new(detail).size(10.0).color(theme_muted()));
                             if let Some(code) = &approval_code {
                                 ui.label(
                                     RichText::new(format!(
@@ -2206,7 +2468,7 @@ impl RdeskApp {
                                         format_code(code)
                                     ))
                                     .size(10.0)
-                                    .color(AMBER_TEXT),
+                                    .color(theme_amber_text()),
                                 );
                             }
                         });
@@ -2246,7 +2508,7 @@ impl RdeskApp {
             ui.label(
                 RichText::new(format!("Relay list unavailable: {err}"))
                     .size(10.0)
-                    .color(RED),
+                    .color(theme_red()),
             );
         }
     }
@@ -2264,7 +2526,7 @@ impl RdeskApp {
                 card(ui, "ADD DEVICE", |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("Name").size(10.5).color(MUTED));
+                            ui.label(RichText::new("Name").size(10.5).color(theme_muted()));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.addr_label)
                                     .hint_text("Office PC")
@@ -2275,7 +2537,7 @@ impl RdeskApp {
                             ui.label(
                                 RichText::new("Device ID or address")
                                     .size(10.5)
-                                    .color(MUTED),
+                                    .color(theme_muted()),
                             );
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.addr_target)
@@ -2284,7 +2546,7 @@ impl RdeskApp {
                             );
                         });
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("Notes").size(10.5).color(MUTED));
+                            ui.label(RichText::new("Notes").size(10.5).color(theme_muted()));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.addr_notes)
                                     .hint_text("Optional")
@@ -2323,22 +2585,25 @@ impl RdeskApp {
                     ui.label(
                         RichText::new("No saved devices yet.")
                             .size(12.0)
-                            .color(MUTED),
+                            .color(theme_muted()),
                     );
                     return;
                 }
                 let entries = self.config.address_book.clone();
                 for entry in entries {
                     egui::Frame::new()
-                        .fill(PANEL)
-                        .stroke(Stroke::new(1.0, BORDER))
+                        .fill(theme_panel())
+                        .stroke(Stroke::new(1.0, theme_border()))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.label(
-                                        RichText::new(&entry.label).size(13.0).strong().color(TEXT),
+                                        RichText::new(&entry.label)
+                                            .size(13.0)
+                                            .strong()
+                                            .color(theme_text()),
                                     );
                                     ui.label(
                                         RichText::new(format!(
@@ -2348,11 +2613,13 @@ impl RdeskApp {
                                         ))
                                         .size(10.5)
                                         .monospace()
-                                        .color(MUTED),
+                                        .color(theme_muted()),
                                     );
                                     if !entry.notes.is_empty() {
                                         ui.label(
-                                            RichText::new(&entry.notes).size(10.5).color(MUTED),
+                                            RichText::new(&entry.notes)
+                                                .size(10.5)
+                                                .color(theme_muted()),
                                         );
                                     }
                                 });
@@ -2362,7 +2629,10 @@ impl RdeskApp {
                                         self.save_config();
                                         self.toast("Removed from the address book", false);
                                     }
-                                    if ui.add(egui::Button::new("Connect").fill(ACCENT)).clicked() {
+                                    if ui
+                                        .add(egui::Button::new("Connect").fill(theme_accent()))
+                                        .clicked()
+                                    {
                                         let host_id = if entry.host_id.trim().is_empty() {
                                             None
                                         } else {
@@ -2394,13 +2664,13 @@ impl RdeskApp {
                     "Manage this device's identity, network listener, and streaming defaults.",
                 );
                 card(ui, "IDENTITY & SECURITY", |ui| {
-                    ui.label(RichText::new("Device ID").size(11.0).color(MUTED));
+                    ui.label(RichText::new("Device ID").size(11.0).color(theme_muted()));
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format_id(&self.config.id))
                                 .size(17.0)
                                 .monospace()
-                                .color(Color32::from_rgb(57, 181, 240)),
+                                .color(theme_id_color()),
                         );
                         if ui.small_button("Generate new ID").clicked() && !self.host_running {
                             self.config.id = util::generate_id();
@@ -2408,7 +2678,11 @@ impl RdeskApp {
                             self.toast("Device ID generated", false);
                         }
                     });
-                    ui.label(RichText::new("Host password").size(11.0).color(MUTED));
+                    ui.label(
+                        RichText::new("Host password")
+                            .size(11.0)
+                            .color(theme_muted()),
+                    );
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.config.password)
@@ -2429,23 +2703,31 @@ impl RdeskApp {
                 ui.add_space(10.0);
                 card(ui, "NETWORK", |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Host port").size(11.0).color(MUTED));
+                        ui.label(RichText::new("Host port").size(11.0).color(theme_muted()));
                         ui.add(
                             egui::DragValue::new(&mut self.config.host_port).range(1024..=65535),
                         );
-                        ui.label(RichText::new("Discovery port").size(11.0).color(MUTED));
+                        ui.label(
+                            RichText::new("Discovery port")
+                                .size(11.0)
+                                .color(theme_muted()),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut self.config.discovery_port)
                                 .range(1024..=65535),
                         );
                     });
-                    ui.label(RichText::new("Relay URL").size(11.0).color(MUTED));
+                    ui.label(RichText::new("Relay URL").size(11.0).color(theme_muted()));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.config.relay_url)
                             .hint_text("wss://relay.example.com")
                             .desired_width(f32::INFINITY),
                     );
-                    ui.label(RichText::new("Relay secret").size(11.0).color(MUTED));
+                    ui.label(
+                        RichText::new("Relay secret")
+                            .size(11.0)
+                            .color(theme_muted()),
+                    );
                     ui.add(
                         egui::TextEdit::singleline(&mut self.config.relay_secret)
                             .password(true)
@@ -2459,12 +2741,16 @@ impl RdeskApp {
                         ))
                         .size(10.5)
                         .monospace()
-                        .color(MUTED),
+                        .color(theme_muted()),
                     );
                 });
                 ui.add_space(10.0);
                 card(ui, "DISPLAY & STREAMING", |ui| {
-                    ui.label(RichText::new("Default display").size(11.0).color(MUTED));
+                    ui.label(
+                        RichText::new("Default display")
+                            .size(11.0)
+                            .color(theme_muted()),
+                    );
                     let current = self
                         .monitors
                         .iter()
@@ -2495,7 +2781,7 @@ impl RdeskApp {
                     ui.label(
                         RichText::new("Viewer quality preset")
                             .size(11.0)
-                            .color(MUTED),
+                            .color(theme_muted()),
                     );
                     egui::ComboBox::from_id_salt("settings-quality")
                         .selected_text(self.config.viewer_preset.clone())
@@ -2512,7 +2798,10 @@ impl RdeskApp {
                 });
                 ui.add_space(10.0);
                 if ui
-                    .add(egui::Button::new(RichText::new("Save settings").strong()).fill(ACCENT))
+                    .add(
+                        egui::Button::new(RichText::new("Save settings").strong())
+                            .fill(theme_accent()),
+                    )
                     .clicked()
                 {
                     self.config = self.config.clone().validate();
@@ -2535,7 +2824,7 @@ impl RdeskApp {
         let mut close: Option<TabId> = None;
         let mut new_session = false;
         egui::Frame::new()
-            .fill(SIDEBAR)
+            .fill(theme_sidebar())
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 egui::ScrollArea::horizontal()
@@ -2579,10 +2868,13 @@ impl RdeskApp {
                                 }
                             }
                             let add = egui::Button::new(
-                                RichText::new("+").size(15.0).strong().color(TEXT_SOFT),
+                                RichText::new("+")
+                                    .size(15.0)
+                                    .strong()
+                                    .color(theme_text_soft()),
                             )
-                            .fill(PANEL)
-                            .stroke(Stroke::new(1.0, BORDER))
+                            .fill(theme_panel())
+                            .stroke(Stroke::new(1.0, theme_border()))
                             .min_size(egui::vec2(28.0, 26.0));
                             if ui.add(add).on_hover_text("New session").clicked() {
                                 new_session = true;
@@ -2617,7 +2909,7 @@ impl RdeskApp {
         {
             let pending = &mut self.pending_sessions[index];
             egui::Frame::new()
-                .fill(BG)
+                .fill(theme_bg())
                 .inner_margin(Margin::symmetric(24, 20))
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
@@ -2625,8 +2917,8 @@ impl RdeskApp {
                         .show(ui, |ui| {
                             ui.vertical_centered(|ui| {
                                 egui::Frame::new()
-                                    .fill(PANEL)
-                                    .stroke(Stroke::new(1.0, BORDER))
+                                    .fill(theme_panel())
+                                    .stroke(Stroke::new(1.0, theme_border()))
                                     .corner_radius(CornerRadius::same(13))
                                     .inner_margin(Margin::same(18))
                                     .show(ui, |ui| {
@@ -2636,7 +2928,7 @@ impl RdeskApp {
                                                 ui.label(
                                                     RichText::new("CONNECTING")
                                                         .size(9.5)
-                                                        .color(ACCENT)
+                                                        .color(theme_accent())
                                                         .strong(),
                                                 );
                                                 let title = if pending.hostname.trim().is_empty() {
@@ -2648,7 +2940,7 @@ impl RdeskApp {
                                                     RichText::new(title)
                                                         .size(20.0)
                                                         .strong()
-                                                        .color(TEXT),
+                                                        .color(theme_text()),
                                                 );
                                             });
                                         });
@@ -2657,7 +2949,7 @@ impl RdeskApp {
                                             .num_columns(2)
                                             .spacing([16.0, 6.0])
                                             .show(ui, |ui| {
-                                                ui.label(RichText::new("Device").size(10.5).color(MUTED));
+                                                ui.label(RichText::new("Device").size(10.5).color(theme_muted()));
                                                 ui.label(
                                                     RichText::new(if pending.hostname.trim().is_empty() {
                                                         "Resolving…".to_string()
@@ -2665,10 +2957,10 @@ impl RdeskApp {
                                                         pending.hostname.clone()
                                                     })
                                                     .size(11.5)
-                                                    .color(TEXT_SOFT),
+                                                    .color(theme_text_soft()),
                                                 );
                                                 ui.end_row();
-                                                ui.label(RichText::new("Device ID").size(10.5).color(MUTED));
+                                                ui.label(RichText::new("Device ID").size(10.5).color(theme_muted()));
                                                 ui.label(
                                                     RichText::new(if pending.host_id.trim().is_empty() {
                                                         "—".to_string()
@@ -2677,17 +2969,17 @@ impl RdeskApp {
                                                     })
                                                     .size(11.5)
                                                     .monospace()
-                                                    .color(TEXT_SOFT),
+                                                    .color(theme_text_soft()),
                                                 );
                                                 ui.end_row();
-                                                ui.label(RichText::new("Target").size(10.5).color(MUTED));
+                                                ui.label(RichText::new("Target").size(10.5).color(theme_muted()));
                                                 ui.label(
                                                     RichText::new(&pending.target)
                                                         .size(11.5)
-                                                        .color(TEXT_SOFT),
+                                                        .color(theme_text_soft()),
                                                 );
                                                 ui.end_row();
-                                                ui.label(RichText::new("Address").size(10.5).color(MUTED));
+                                                ui.label(RichText::new("Address").size(10.5).color(theme_muted()));
                                                 ui.label(
                                                     RichText::new(if pending.address.trim().is_empty() {
                                                         "Resolving…".to_string()
@@ -2695,17 +2987,17 @@ impl RdeskApp {
                                                         pending.address.clone()
                                                     })
                                                     .size(11.5)
-                                                    .color(TEXT_SOFT),
+                                                    .color(theme_text_soft()),
                                                 );
                                                 ui.end_row();
-                                                ui.label(RichText::new("Quality").size(10.5).color(MUTED));
+                                                ui.label(RichText::new("Quality").size(10.5).color(theme_muted()));
                                                 ui.label(
                                                     RichText::new(preset.clone())
                                                         .size(11.5)
-                                                        .color(TEXT_SOFT),
+                                                        .color(theme_text_soft()),
                                                 );
                                                 ui.end_row();
-                                                ui.label(RichText::new("Status").size(10.5).color(MUTED));
+                                                ui.label(RichText::new("Status").size(10.5).color(theme_muted()));
                                                 let approval_pending = pending.phase == PendingPhase::Connecting
                                                     && pending.approval_code.is_some();
                                                 let status = match pending.phase {
@@ -2718,14 +3010,14 @@ impl RdeskApp {
                                                     PendingPhase::Error => "Connection failed",
                                                 };
                                                 ui.label(
-                                                    RichText::new(status).size(11.5).color(TEXT_SOFT),
+                                                    RichText::new(status).size(11.5).color(theme_text_soft()),
                                                 );
                                                 ui.end_row();
                                             });
                                         if pending.phase == PendingPhase::Error {
                                             if let Some(error) = pending.error.as_ref() {
                                                 ui.add_space(6.0);
-                                                ui.label(RichText::new(error).size(11.0).color(RED));
+                                                ui.label(RichText::new(error).size(11.0).color(theme_red()));
                                             }
                                         }
                                         if pending.phase == PendingPhase::Contacting {
@@ -2733,7 +3025,7 @@ impl RdeskApp {
                                             ui.label(
                                                 RichText::new(format!("Contacting {}…", pending.target))
                                                     .size(11.0)
-                                                    .color(MUTED),
+                                                    .color(theme_muted()),
                                             );
                                         }
                                         let approval_pending = pending.phase == PendingPhase::Connecting
@@ -2747,7 +3039,7 @@ impl RdeskApp {
                                                         format_code(code)
                                                     ))
                                                     .size(11.0)
-                                                    .color(AMBER_TEXT),
+                                                    .color(theme_amber_text()),
                                                 );
                                             }
                                         }
@@ -2757,7 +3049,7 @@ impl RdeskApp {
                                         ) || approval_pending;
                                         if can_enter_password {
                                             ui.add_space(6.0);
-                                            ui.label(RichText::new("Device password").size(10.5).color(MUTED));
+                                            ui.label(RichText::new("Device password").size(10.5).color(theme_muted()));
                                             ui.horizontal(|ui| {
                                                 ui.add(
                                                     egui::TextEdit::singleline(&mut pending.password)
@@ -2781,7 +3073,7 @@ impl RdeskApp {
                                                     "With the host password the host accepts straight away — no approval prompt on the target.",
                                                 )
                                                 .size(10.0)
-                                                .color(MUTED),
+                                                .color(theme_muted()),
                                             );
                                         }
                                         ui.add_space(10.0);
@@ -2794,7 +3086,7 @@ impl RdeskApp {
                                                         egui::Button::new(
                                                             RichText::new("Try again").strong(),
                                                         )
-                                                        .fill(ACCENT),
+                                                        .fill(theme_accent()),
                                                     )
                                                     .clicked()
                                                 {
@@ -2810,7 +3102,7 @@ impl RdeskApp {
                                                             RichText::new("Connect with password")
                                                                 .strong(),
                                                         )
-                                                        .fill(ACCENT),
+                                                        .fill(theme_accent()),
                                                     )
                                                     .clicked()
                                                 {
@@ -2828,7 +3120,7 @@ impl RdeskApp {
                                                         egui::Button::new(
                                                             RichText::new("Use password").strong(),
                                                         )
-                                                        .fill(ACCENT),
+                                                        .fill(theme_accent()),
                                                     )
                                                     .clicked()
                                                 {
@@ -2841,7 +3133,7 @@ impl RdeskApp {
                                                 ui.label(
                                                     RichText::new("Connecting…")
                                                         .size(11.0)
-                                                        .color(MUTED),
+                                                        .color(theme_muted()),
                                                 );
                                             }
                                             if ui.button("Cancel").clicked() {
@@ -2889,7 +3181,7 @@ impl RdeskApp {
             Some(TabId::Pending(id)) => self.draw_pending_page(ui, id),
             None => {
                 egui::Frame::new()
-                    .fill(BG)
+                    .fill(theme_bg())
                     .inner_margin(Margin::symmetric(24, 20))
                     .show(ui, |ui| match self.page {
                         Page::Home => self.home_page(ui),
@@ -2916,7 +3208,7 @@ impl RdeskApp {
                     RichText::new(format!("Accept connection from {}?", approval.name))
                         .size(16.0)
                         .strong()
-                        .color(TEXT),
+                        .color(theme_text()),
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -2924,14 +3216,14 @@ impl RdeskApp {
                         "A viewer at {} wants to control this device.",
                         approval.peer
                     ))
-                    .color(MUTED),
+                    .color(theme_muted()),
                 );
                 ui.label(
                     RichText::new(format!(
                         "Compare the verification code {} with the code shown on the viewer.",
                         format_code(&approval.code)
                     ))
-                    .color(TEXT_SOFT),
+                    .color(theme_text_soft()),
                 );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -2939,7 +3231,10 @@ impl RdeskApp {
                         decision = Some(false);
                     }
                     if ui
-                        .add(egui::Button::new(RichText::new("Accept").strong()).fill(ACCENT))
+                        .add(
+                            egui::Button::new(RichText::new("Accept").strong())
+                                .fill(theme_accent()),
+                        )
                         .clicked()
                     {
                         decision = Some(true);
@@ -2965,18 +3260,25 @@ impl RdeskApp {
                 for toast in &self.toasts {
                     egui::Frame::new()
                         .fill(if toast.error {
-                            Color32::from_rgb(64, 24, 30)
+                            theme_toast_error_bg()
                         } else {
-                            PANEL_RAISED
+                            theme_panel_raised()
                         })
-                        .stroke(Stroke::new(1.0, if toast.error { RED } else { BORDER }))
+                        .stroke(Stroke::new(
+                            1.0,
+                            if toast.error {
+                                theme_red()
+                            } else {
+                                theme_border()
+                            },
+                        ))
                         .corner_radius(CornerRadius::same(9))
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.label(RichText::new(&toast.text).size(11.5).color(if toast.error {
-                                RED
+                                theme_red()
                             } else {
-                                TEXT
+                                theme_text()
                             }));
                         });
                 }
@@ -3015,12 +3317,16 @@ impl eframe::App for RdeskApp {
             .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(SIDEBAR)
+                    .fill(theme_sidebar())
                     .inner_margin(Margin::symmetric(14, 16)),
             )
             .show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(0)))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme_bg())
+                    .inner_margin(Margin::same(0)),
+            )
             .show(ui, |ui| self.central_area(ui, &ctx));
         self.approval_modal(&ctx);
         self.master_password_modal(&ctx);
@@ -3081,7 +3387,11 @@ fn session_tab_widget(ui: &mut Ui, tab_id: TabId, title: &str, active: bool) -> 
         title.to_string()
     };
     let font = egui::FontId::proportional(11.5);
-    let text_color = if active { TEXT } else { TEXT_SOFT };
+    let text_color = if active {
+        theme_text()
+    } else {
+        theme_text_soft()
+    };
     let galley = ui.painter().layout_no_wrap(shown, font, text_color);
     let width = (18.0 + galley.size().x + 28.0).max(86.0);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
@@ -3096,14 +3406,14 @@ fn session_tab_widget(ui: &mut Ui, tab_id: TabId, title: &str, active: bool) -> 
     );
     let painter = ui.painter_at(rect);
     let fill = if active {
-        Color32::from_rgb(26, 65, 116)
+        theme_nav_active()
     } else {
-        PANEL
+        theme_panel()
     };
     let stroke = if active {
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(60, 145, 255, 110))
+        Stroke::new(1.0, theme_nav_stroke())
     } else {
-        Stroke::new(1.0, BORDER)
+        Stroke::new(1.0, theme_border())
     };
     painter.rect(
         rect,
@@ -3120,9 +3430,9 @@ fn session_tab_widget(ui: &mut Ui, tab_id: TabId, title: &str, active: bool) -> 
         "×",
         egui::FontId::proportional(12.0),
         if close_response.hovered() {
-            TEXT
+            theme_text()
         } else {
-            MUTED
+            theme_muted()
         },
     );
     let close = close_response.clicked() || response.middle_clicked();
@@ -3139,7 +3449,11 @@ fn draw_viewer_session(
     let mut action = ViewerAction::None;
     let mut chosen_display = None;
     egui::Frame::new()
-        .fill(if *view_only { AMBER_BG } else { SIDEBAR })
+        .fill(if *view_only {
+            theme_amber_bg()
+        } else {
+            theme_sidebar()
+        })
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -3154,10 +3468,14 @@ fn draw_viewer_session(
                             format_id(&hello.host_id)
                         ))
                         .strong()
-                        .color(if *view_only { AMBER_TEXT } else { TEXT }),
+                        .color(if *view_only {
+                            theme_amber_text()
+                        } else {
+                            theme_text()
+                        }),
                     );
                 } else {
-                    ui.label(RichText::new(&session.target).strong().color(TEXT));
+                    ui.label(RichText::new(&session.target).strong().color(theme_text()));
                 }
                 if session.connected && !session.reconnecting {
                     let stats = if session.stats.width > 0 && session.stats.height > 0 {
@@ -3176,15 +3494,23 @@ fn draw_viewer_session(
                         )
                     };
                     ui.label(RichText::new(stats).size(10.5).color(if *view_only {
-                        AMBER_TEXT
+                        theme_amber_text()
                     } else {
-                        MUTED
+                        theme_muted()
                     }));
                 } else if session.reconnecting {
-                    ui.label(RichText::new("Reconnecting…").size(10.5).color(AMBER_TEXT));
+                    ui.label(
+                        RichText::new("Reconnecting…")
+                            .size(10.5)
+                            .color(theme_amber_text()),
+                    );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let view_only_color = if *view_only { AMBER_TEXT } else { TEXT };
+                    let view_only_color = if *view_only {
+                        theme_amber_text()
+                    } else {
+                        theme_text()
+                    };
                     if ui
                         .checkbox(
                             view_only,
@@ -3230,9 +3556,9 @@ fn draw_viewer_session(
 
     egui::Frame::new()
         .fill(if *view_only {
-            Color32::from_rgb(28, 19, 5)
+            theme_view_only_surface()
         } else {
-            Color32::from_rgb(8, 10, 14)
+            theme_remote_surface()
         })
         .inner_margin(Margin::same(0))
         .show(ui, |ui| {
@@ -3243,7 +3569,7 @@ fn draw_viewer_session(
             }
             let focused = response.has_focus();
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, Color32::from_rgb(8, 10, 14));
+            painter.rect_filled(rect, 0.0, theme_remote_surface());
 
             let remote_dims = session
                 .frame_size
@@ -3275,7 +3601,7 @@ fn draw_viewer_session(
                     Align2::CENTER_CENTER,
                     message,
                     egui::FontId::proportional(14.0),
-                    TEXT_SOFT,
+                    theme_text_soft(),
                 );
             } else if session.texture.is_none() {
                 let message = if let Some(error) = &session.error {
@@ -3295,7 +3621,7 @@ fn draw_viewer_session(
                     Align2::CENTER_CENTER,
                     message,
                     egui::FontId::proportional(14.0),
-                    if session.error.is_some() { RED } else { TEXT_SOFT },
+                    if session.error.is_some() { theme_red() } else { theme_text_soft() },
                 );
             }
 
@@ -3303,18 +3629,18 @@ fn draw_viewer_session(
                 painter.rect_stroke(
                     rect,
                     CornerRadius::ZERO,
-                    Stroke::new(3.0, AMBER),
+                    Stroke::new(3.0, theme_amber()),
                     StrokeKind::Inside,
                 );
                 let banner = egui::Rect::from_min_max(
                     egui::pos2(rect.left() + 12.0, rect.top() + 10.0),
                     egui::pos2(rect.right() - 12.0, rect.top() + 58.0),
                 );
-                painter.rect_filled(banner, CornerRadius::same(11), AMBER_BG);
+                painter.rect_filled(banner, CornerRadius::same(11), theme_amber_bg());
                 painter.rect_stroke(
                     banner,
                     CornerRadius::same(11),
-                    Stroke::new(2.0, AMBER),
+                    Stroke::new(2.0, theme_amber()),
                     StrokeKind::Inside,
                 );
                 painter.text(
@@ -3322,7 +3648,7 @@ fn draw_viewer_session(
                     Align2::CENTER_CENTER,
                     "VIEW ONLY MODE — Input is not being sent to the remote host",
                     egui::FontId::proportional(14.0),
-                    AMBER_TEXT,
+                    theme_amber_text(),
                 );
             } else if session.connected && !session.reconnecting {
                 painter.text(
@@ -3330,7 +3656,7 @@ fn draw_viewer_session(
                     Align2::RIGHT_BOTTOM,
                     "Full control",
                     egui::FontId::proportional(11.0),
-                    GREEN,
+                    theme_green(),
                 );
             }
 
@@ -3347,11 +3673,11 @@ fn draw_viewer_session(
                 if button.clicked() {
                     action = ViewerAction::Close;
                 }
-                painter.rect_filled(button_rect, CornerRadius::same(8), PANEL_RAISED);
+                painter.rect_filled(button_rect, CornerRadius::same(8), theme_panel_raised());
                 painter.rect_stroke(
                     button_rect,
                     CornerRadius::same(8),
-                    Stroke::new(1.0, BORDER),
+                    Stroke::new(1.0, theme_border()),
                     StrokeKind::Inside,
                 );
                 painter.text(
@@ -3359,7 +3685,7 @@ fn draw_viewer_session(
                     Align2::CENTER_CENTER,
                     "Close tab",
                     egui::FontId::proportional(12.0),
-                    TEXT,
+                    theme_text(),
                 );
             } else if session.connected
                 && !session.reconnecting
@@ -3372,7 +3698,7 @@ fn draw_viewer_session(
                     Align2::CENTER_CENTER,
                     "Click the remote screen to send keyboard and mouse input",
                     egui::FontId::proportional(12.0),
-                    TEXT_SOFT,
+                    theme_text_soft(),
                 );
             }
 
@@ -3508,12 +3834,17 @@ fn handle_viewer_input_session(
 
 fn card(ui: &mut Ui, kicker: &str, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(theme_panel())
+        .stroke(Stroke::new(1.0, theme_border()))
         .corner_radius(CornerRadius::same(13))
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
-            ui.label(RichText::new(kicker).size(9.5).strong().color(MUTED));
+            ui.label(
+                RichText::new(kicker)
+                    .size(9.5)
+                    .strong()
+                    .color(theme_muted()),
+            );
             ui.add_space(2.0);
             add(ui);
         });
@@ -3521,36 +3852,36 @@ fn card(ui: &mut Ui, kicker: &str, add: impl FnOnce(&mut Ui)) {
 
 fn tab_button(ui: &mut Ui, label: &str, active: bool) -> bool {
     let button = egui::Button::new(RichText::new(label).size(11.5).strong().color(if active {
-        TEXT
+        theme_text()
     } else {
-        TEXT_SOFT
+        theme_text_soft()
     }))
     .fill(if active {
-        Color32::from_rgb(26, 65, 116)
+        theme_nav_active()
     } else {
-        PANEL_RAISED
+        theme_panel_raised()
     })
     .stroke(if active {
-        Stroke::new(1.0, ACCENT)
+        Stroke::new(1.0, theme_accent())
     } else {
-        Stroke::new(1.0, BORDER)
+        Stroke::new(1.0, theme_border())
     });
     ui.add(button).clicked()
 }
 
 fn nav_button(ui: &mut Ui, label: &str, active: bool) -> bool {
     let button = egui::Button::new(RichText::new(label).size(13.0).strong().color(if active {
-        TEXT
+        theme_text()
     } else {
-        TEXT_SOFT
+        theme_text_soft()
     }))
     .fill(if active {
-        Color32::from_rgb(26, 65, 116)
+        theme_nav_active()
     } else {
         Color32::TRANSPARENT
     })
     .stroke(if active {
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(60, 145, 255, 110))
+        Stroke::new(1.0, theme_nav_stroke())
     } else {
         Stroke::NONE
     })
@@ -3563,10 +3894,56 @@ fn status_dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4.0, color);
 }
 
+fn theme_toggle_button(ui: &mut Ui, dark: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
+    let fill = if response.hovered() {
+        theme_hover_bg()
+    } else {
+        theme_panel_raised()
+    };
+    let border = if response.hovered() {
+        theme_hover_border()
+    } else {
+        theme_border()
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        CornerRadius::same(8),
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let center = rect.center();
+    if dark {
+        // Currently dark: the sun offers switching to light mode.
+        let color = theme_amber();
+        painter.circle_filled(center, 4.2, color);
+        for index in 0..8 {
+            let angle = index as f32 * std::f32::consts::FRAC_PI_4;
+            let direction = egui::vec2(angle.cos(), angle.sin());
+            painter.line_segment(
+                [center + direction * 6.8, center + direction * 9.2],
+                Stroke::new(1.5, color),
+            );
+        }
+    } else {
+        // Currently light: a crescent moon offers switching to dark mode.
+        painter.circle_filled(center + egui::vec2(-0.6, 0.5), 7.0, theme_accent());
+        painter.circle_filled(center + egui::vec2(3.2, -3.0), 6.2, fill);
+    }
+    let response = response.on_hover_text(if dark {
+        "Switch to light mode"
+    } else {
+        "Switch to dark mode"
+    });
+    response.clicked()
+}
+
 fn logo(ui: &mut Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(9), ACCENT);
+    painter.rect_filled(rect, CornerRadius::same(9), theme_accent());
     painter.rect_stroke(
         egui::Rect::from_min_size(
             egui::pos2(rect.left() + size * 0.22, rect.top() + size * 0.26),
