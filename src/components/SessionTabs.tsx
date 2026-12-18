@@ -41,8 +41,18 @@ export function SessionTabs({
             aria-selected={active}
             tabIndex={0}
             className={`session-tab ${active ? "active" : ""}`}
-            title={`${session.hostname || "Remote device"} · ${session.peerAddr}`}
+            title={`${session.hostname || "Remote device"} · ${session.peerAddr} · Middle-click to close`}
             onClick={() => onSelect(session.viewerId)}
+            onMouseDown={(event) => {
+              if (event.button === 1) {
+                event.preventDefault();
+                event.stopPropagation();
+                onClose(session.viewerId);
+              }
+            }}
+            onAuxClick={(event) => {
+              if (event.button === 1) event.preventDefault();
+            }}
             onContextMenu={(event) => {
               event.preventDefault();
               event.stopPropagation();
