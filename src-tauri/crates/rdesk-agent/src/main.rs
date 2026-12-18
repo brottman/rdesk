@@ -394,6 +394,15 @@ impl HostEvents for AgentEvents {
             .send(ControlCommand::RequestRestart)
             .map_err(|_| "the service control pipe is gone".to_string())
     }
+
+    fn request_windows_update(&self) -> Result<String, String> {
+        let result = rdesk_core::windows_update::start();
+        match &result {
+            Ok(message) => log(&self.log_path, format!("Windows Update: {message}")),
+            Err(err) => log(&self.log_path, format!("Windows Update failed to start: {err}")),
+        }
+        result
+    }
 }
 
 fn parse_log_path() -> PathBuf {

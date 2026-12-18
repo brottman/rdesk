@@ -72,4 +72,10 @@ pub trait HostEvents: Send + Sync + 'static {
     fn request_restart(&self) -> Result<(), String> {
         Err("Remote restart is not supported on this host".to_string())
     }
+
+    /// Starts a Windows Update scan/download/install pass on a Windows host.
+    /// Only the installed SYSTEM service supports this.
+    fn request_windows_update(&self) -> Result<String, String> {
+        Err("Remote Windows Update is not supported on this host".to_string())
+    }
 }

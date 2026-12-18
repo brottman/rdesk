@@ -310,6 +310,14 @@ impl HostEvents for TauriHostEvents {
             }
         }
     }
+
+    fn request_windows_update(&self) -> Result<String, String> {
+        let message =
+            "Windows Update requires the installed rDesk Windows service on this host"
+                .to_string();
+        log_event(&self.app, format!("Windows Update rejected: {message}"));
+        Err(message)
+    }
 }
 
 fn apply_host_status(status: &mut HostStatus, update: HostStatusUpdate) {

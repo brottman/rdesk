@@ -40,6 +40,7 @@ import {
   type PresetId,
   type SavedDevice,
   type ViewerClosed,
+  type WindowsUpdateRequest,
   formatId,
   isMobilePlatform,
   presetId,
@@ -102,6 +103,8 @@ export default function App() {
   const [restartRequest, setRestartRequest] = useState<MachineRestartRequest | null>(
     null,
   );
+  const [windowsUpdateRequest, setWindowsUpdateRequest] =
+    useState<WindowsUpdateRequest | null>(null);
   const pendingSessionsRef = useRef<PendingSession[]>([]);
   const pendingSeq = useRef(0);
   const savedDevicesRef = useRef<SavedDevice[]>([]);
@@ -1065,6 +1068,43 @@ export default function App() {
     setRestartRequest(request);
   }, []);
 
+  const openWindowsUpdateDialog = useCallback(
+    (request: WindowsUpdateRequest) => {
+      setWindowsUpdateRequest(request);
+    },
+    [],
+  );
+
+  const windowsUpdateFromTab = useCallback((viewerId: number) => {
+    const session = sessionsRef.current.find(
+      (item) => item.info.viewerId === viewerId,
+    );
+    if (session) {
+      const target =
+        session.reconnect?.target ||
+        session.info.hostId ||
+        session.info.peerAddr;
+      setWindowsUpdateRequest({
+        target,
+        hostname: session.info.hostname || target,
+        hostId: session.info.hostId,
+        password: session.reconnect?.password || undefined,
+      });
+      return;
+    }
+    const pending = pendingSessionsRef.current.find(
+      (item) => item.id === viewerId,
+    );
+    if (pending) {
+      setWindowsUpdateRequest({
+        target: pending.target,
+        hostname: pending.hostname || pending.target,
+        hostId: pending.hostId,
+        password: pending.password || undefined,
+      });
+    }
+  }, []);
+
   const terminalFromTab = useCallback(
     (viewerId: number) => {
       const session = sessionsRef.current.find(
@@ -1211,6 +1251,37 @@ export default function App() {
         notify(message || `Update started on ${label}`, "success");
       } catch (error) {
         notify(`Remote update failed for ${label}: ${errorText(error)}`, "error");
+      }
+    },
+    [notify],
+  );
+
+  const performWindowsUpdate = useCallback(
+    async (request: WindowsUpdateRequest) => {
+      let password = request.password || "";
+      if (!password && request.hostId) {
+        try {
+          password = (await api.getSavedPassword(request.hostId)) || "";
+        } catch {
+          // Without a saved password the host falls back to its approval flow.
+        }
+      }
+      const label = request.hostname || request.target;
+      notify(`Requesting Windows updates on ${label}…`, "info");
+      try {
+        const message = await api.requestRemoteWindowsUpdate(
+          request.target,
+          password,
+        );
+        notify(
+          message || `Windows Update started on ${label}`,
+          "success",
+        );
+      } catch (error) {
+        notify(
+          `Windows Update failed on ${label}: ${errorText(error)}`,
+          "error",
+        );
       }
     },
     [notify],
@@ -1482,6 +1553,7 @@ export default function App() {
             onCopyId={(id) => void copyIdFromTab(id)}
             onForgetPassword={(id) => void forgetPasswordFromTab(id)}
             onUpdateHost={(id) => void updateHostFromTab(id)}
+            onWindowsUpdate={windowsUpdateFromTab}
             savedHostIds={savedDevices.map((device) => device.hostId)}
             onNew={() => {
               setActiveViewerId(null);
@@ -1507,6 +1579,7 @@ export default function App() {
                 onMonitorChange={changeMonitor}
                 onOpenConnection={openConnection}
                 onRestartMachine={openRestartDialog}
+                onWindowsUpdate={openWindowsUpdateDialog}
                 onForgetPassword={forgetSavedPassword}
                 savedDevices={savedDevices}
                 onChangePassword={changePassword}
@@ -1604,6 +1677,31 @@ export default function App() {
         }
       />
       {incomingRequestPrompt}
+      <ConfirmDialog
+        open={!!windowsUpdateRequest}
+        title={`Install Windows updates on ${
+          windowsUpdateRequest?.hostname || "the host"
+        }?`}
+        description={
+          <>
+            This asks the host's installed rDesk Windows service to scan,
+            download, and install available Windows updates as SYSTEM. It can
+            take several minutes and may restart{" "}
+            <strong>
+              {windowsUpdateRequest?.hostname || windowsUpdateRequest?.target}
+            </strong>
+            , ending active sessions.
+          </>
+        }
+        confirmLabel="Install updates"
+        danger
+        onCancel={() => setWindowsUpdateRequest(null)}
+        onConfirm={() => {
+          const request = windowsUpdateRequest;
+          setWindowsUpdateRequest(null);
+          if (request) void performWindowsUpdate(request);
+        }}
+      />
       <ConfirmDialog
         open={!!restartRequest}
         title={`Restart ${restartRequest?.hostname || "machine"}?`}

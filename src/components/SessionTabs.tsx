@@ -30,6 +30,7 @@ export function SessionTabs({
   onCopyId,
   onForgetPassword,
   onUpdateHost,
+  onWindowsUpdate,
   savedHostIds,
   onNew,
 }: {
@@ -43,6 +44,7 @@ export function SessionTabs({
   onCopyId: (viewerId: number) => void;
   onForgetPassword: (viewerId: number) => void;
   onUpdateHost: (viewerId: number) => void;
+  onWindowsUpdate: (viewerId: number) => void;
   savedHostIds: string[];
   onNew: () => void;
 }) {
@@ -147,6 +149,14 @@ export function SessionTabs({
               icon: <RefreshCw size={14} />,
               disabled: !menuHostId && !menuSession?.peerAddr,
               onSelect: () => onUpdateHost(menu.viewerId),
+            },
+            {
+              label: "Install Windows updates",
+              icon: <RefreshCw size={14} />,
+              danger: true,
+              disabled:
+                !menuSession || (!menuSession.hostId && !menuSession.peerAddr),
+              onSelect: () => onWindowsUpdate(menu.viewerId),
             },
             {
               label: "Forget saved password",

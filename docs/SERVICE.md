@@ -186,6 +186,10 @@ streams full frames encoded as JPEG or FFmpeg hardware H.264.
 - RDP sessions / RDS multi-session remoting. The active console session is the
   target. Fast user switching is handled by following the console session, not by
   exposing every session.
+- Windows Update runs use the session agent's SYSTEM token with the Windows
+  Update Agent COM API (scan, download, install, then schedule a restart when
+  required). Progress is logged to `%ProgramData%\rDesk\logs\windows-update.log`;
+  only the installed Windows service supports the viewer request.
 - Safe mode and BitLocker pre-boot (remote restart is supported through the
   authenticated viewer request path).
 - Hosted relay or protocol changes. The existing rDesk protocol and relay are

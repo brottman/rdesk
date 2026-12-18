@@ -770,6 +770,10 @@ impl HostEvents for ServiceAgentEvents {
             }
         }
     }
+
+    fn request_windows_update(&self) -> Result<String, String> {
+        Err("Windows Update is only available on Windows hosts".to_string())
+    }
 }
 
 #[cfg(test)]

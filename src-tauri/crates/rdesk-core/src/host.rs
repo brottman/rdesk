@@ -1279,6 +1279,34 @@ pub async fn session(
             tokio::time::sleep(Duration::from_millis(80)).await;
             return Ok(());
         }
+        Ok(Some(ViewerInput::Message(ClientMsg::RemoteWindowsUpdate))) => {
+            let (ok, message) = if !allow_input.load(Ordering::Relaxed) {
+                (
+                    false,
+                    "Windows Update requires full-control input on the host".to_string(),
+                )
+            } else {
+                match events.request_windows_update() {
+                    Ok(message) => (true, message),
+                    Err(err) => (false, err),
+                }
+            };
+            events.log(if ok {
+                "viewer requested Windows Update without a session".to_string()
+            } else {
+                format!("viewer Windows Update rejected: {message}")
+            });
+            let reply = serde_json::to_vec(&ServerMsg::WindowsUpdateResult { ok, message })
+                .map_err(|err| format!("Could not encode the Windows Update result: {err}"))?;
+            let _ = timeout(
+                Duration::from_secs(5),
+                crypto::write_record(&mut writer, &channel, KIND_JSON, &reply),
+            )
+            .await;
+            reader_task.abort();
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            return Ok(());
+        }
         Ok(Some(ViewerInput::Message(ClientMsg::OpenTools))) => {
             events.log(format!("host tools-only session from {peer}"));
             return run_tool_session(
@@ -2046,6 +2074,32 @@ pub async fn session(
                         };
                         events.log(log);
                         let _ = ctrl_tx.send(ServerMsg::RestartResult { ok, message });
+                    }
+                    Some(ViewerInput::Message(ClientMsg::RemoteWindowsUpdate)) => {
+                        let (ok, message, log) = if !allow_input.load(Ordering::Relaxed) {
+                            (
+                                false,
+                                "Windows Update requires full-control input on the host"
+                                    .to_string(),
+                                "viewer requested Windows Update but host input is disabled"
+                                    .to_string(),
+                            )
+                        } else {
+                            match events.request_windows_update() {
+                                Ok(message) => (
+                                    true,
+                                    message.clone(),
+                                    format!("viewer requested Windows Update: {message}"),
+                                ),
+                                Err(err) => (
+                                    false,
+                                    err.clone(),
+                                    format!("viewer requested Windows Update: {err}"),
+                                ),
+                            }
+                        };
+                        events.log(log);
+                        let _ = ctrl_tx.send(ServerMsg::WindowsUpdateResult { ok, message });
                     }
                     Some(ViewerInput::Message(ClientMsg::Ping { stamp })) => {
                         seen_client_ping = true;

@@ -239,6 +239,9 @@ pub enum ClientMsg {
     /// The authenticated viewer asks this host to restart the machine now.
     /// Hosts without a restart path answer with an error.
     RemoteRestart,
+    /// The authenticated viewer asks a Windows host service to install Windows
+    /// updates. Unsupported hosts answer with an error.
+    RemoteWindowsUpdate,
     Bye,
     /// Commands added by newer viewers are ignored by older hosts instead of
     /// ending the session. Serde requires this to be the last variant.
@@ -360,6 +363,12 @@ pub enum ServerMsg {
     },
     /// The host accepted or rejected a viewer-requested machine restart.
     RestartResult {
+        ok: bool,
+        #[serde(default)]
+        message: String,
+    },
+    /// The host accepted or rejected a viewer-requested Windows Update run.
+    WindowsUpdateResult {
         ok: bool,
         #[serde(default)]
         message: String,
@@ -752,6 +761,21 @@ mod tests {
         assert_eq!(value["type"], "restart_result");
         assert_eq!(value["ok"], true);
         assert_eq!(value["message"], "Restarting");
+    }
+
+    #[test]
+    fn remote_windows_update_command_and_result_round_trip() {
+        let msg: ClientMsg =
+            serde_json::from_str(r#"{"t":"remote_windows_update"}"#).unwrap();
+        assert!(matches!(msg, ClientMsg::RemoteWindowsUpdate));
+        let result = ServerMsg::WindowsUpdateResult {
+            ok: true,
+            message: "Updating Windows".to_string(),
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["type"], "windows_update_result");
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["message"], "Updating Windows");
     }
 
     #[test]

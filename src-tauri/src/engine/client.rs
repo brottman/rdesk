@@ -337,6 +337,53 @@ pub async fn remote_restart(
     }
 }
 
+/// Ask a Windows host service to scan, download, and install Windows updates
+/// without opening a screen session. The host answers with
+/// `WindowsUpdateResult` and closes the connection.
+pub async fn remote_windows_update(
+    target: &str,
+    password: &str,
+    discovery_port: u16,
+    local_id: &str,
+    app: &AppHandle,
+    local_hostname: &str,
+    relay: Option<&RelayConfig>,
+) -> Result<String, String> {
+    let reply = remote_command(
+        target,
+        password,
+        discovery_port,
+        local_id,
+        app,
+        local_hostname,
+        relay,
+        ClientMsg::RemoteWindowsUpdate,
+        "Windows Update",
+    )
+    .await?;
+    match reply {
+        ServerMsg::WindowsUpdateResult { ok, message } => {
+            if ok {
+                Ok(if message.is_empty() {
+                    "Windows Update started".to_string()
+                } else {
+                    message
+                })
+            } else {
+                Err(if message.is_empty() {
+                    "The host refused the Windows Update request".to_string()
+                } else {
+                    message
+                })
+            }
+        }
+        other => Err(format!(
+            "The host sent an unexpected reply: {}",
+            server_message_label(&other)
+        )),
+    }
+}
+
 async fn connect_once(
     resolved: &ResolvedTarget,
     relay: Option<&RelayConfig>,
@@ -1086,6 +1133,13 @@ pub async fn run(
                                     "message": message,
                                 }).to_string()));
                             }
+                            Ok(ServerMsg::WindowsUpdateResult { ok, message }) => {
+                                let _ = ctrl_tx.send(WsOut::Json(json!({
+                                    "type": "windows_update_result",
+                                    "ok": ok,
+                                    "message": message,
+                                }).to_string()));
+                            }
                             Ok(ServerMsg::ShellStarted { shell }) => {
                                 let _ = ctrl_tx.send(WsOut::Json(json!({
                                     "type": "shell_started",
@@ -1242,6 +1296,7 @@ fn server_message_label(message: &ServerMsg) -> &'static str {
         ServerMsg::Info { .. } => "info",
         ServerMsg::UpdateResult { .. } => "update result",
         ServerMsg::RestartResult { .. } => "restart result",
+        ServerMsg::WindowsUpdateResult { .. } => "Windows Update result",
         ServerMsg::ShellStarted { .. } => "shell started",
         ServerMsg::ShellOutput { .. } => "shell output",
         ServerMsg::ShellExited { .. } => "shell exited",

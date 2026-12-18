@@ -252,6 +252,14 @@ export interface SavedDevice {
   updatedAt: number;
 }
 
+/** A right-click Windows Update request from a session tab or device chip. */
+export interface WindowsUpdateRequest {
+  target: string;
+  hostname: string;
+  hostId: string;
+  password?: string;
+}
+
 /** A right-click machine restart request from a session tab or device chip. */
 export interface MachineRestartRequest {
   target: string;

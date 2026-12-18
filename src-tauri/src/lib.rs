@@ -145,6 +145,7 @@ pub fn run() {
             commands::connect_tool_peer,
             commands::request_remote_update,
             commands::request_remote_restart,
+            commands::request_remote_windows_update,
             commands::send_password_proof,
             commands::disconnect_peer,
             commands::respond_connection_request,

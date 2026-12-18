@@ -96,6 +96,8 @@ export const api = {
     invoke<string>("request_remote_update", { target, password }),
   requestRemoteRestart: (target: string, password: string) =>
     invoke<string>("request_remote_restart", { target, password }),
+  requestRemoteWindowsUpdate: (target: string, password: string) =>
+    invoke<string>("request_remote_windows_update", { target, password }),
   sendPasswordProof: (password: string) =>
     invoke<void>("send_password_proof", { password }),
   disconnectPeer: (viewerId: number) =>

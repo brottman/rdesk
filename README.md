@@ -111,6 +111,11 @@ lock/sign-in screen and follow the active desktop session.
 - **Sessionless files**: right-click an open session tab or a device chip and
   choose **Open files** to browse and transfer files without starting a desktop
   connection. CLI and file panels share the same encrypted tool connection.
+- **Remote Windows Update**: right-click an open session tab or an online device
+  chip on Home and choose **Install Windows updates**. The installed Windows
+  service runs the Windows Update Agent as SYSTEM to scan, download, and install
+  available software updates; it may restart the host when required. Hosts without
+  the installed Windows service report why they cannot run it.
 - **Remote machine restart**: right-click an open session tab or a device chip on
   Home and choose **Restart machine**. After confirming, the viewer authenticates
   directly with the host and asks it to reboot without opening a screen session;
@@ -162,7 +167,7 @@ lock/sign-in screen and follow the active desktop session.
   them; background tabs stay connected without decoding frames. Middle-click a
   tab to close it. Right-click a tab or a Home device chip for **Open CLI**,
   **Open files**, **Copy device ID**, **Update host now**, **Forget saved
-  password**, or **Restart machine**.
+  password**, **Install Windows updates**, or **Restart machine**.
 - **Full-window viewer** with a compact status bar, viewer **Controls** menu,
   fullscreen support, and no permanent toolbar chrome; close a session from its
   tab.

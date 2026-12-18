@@ -46,6 +46,7 @@ import {
   type Peer,
   type RelayDevice,
   type SavedDevice,
+  type WindowsUpdateRequest,
 } from "../lib/types";
 import type { ToastKind } from "../components/Toast";
 
@@ -132,6 +133,7 @@ interface HomePageProps {
     tool?: "cli" | "files";
   }) => void;
   onRestartMachine: (request: MachineRestartRequest) => void;
+  onWindowsUpdate: (request: WindowsUpdateRequest) => void;
   onForgetPassword: (hostId: string) => Promise<boolean>;
   savedDevices: SavedDevice[];
   onChangePassword: (password: string) => Promise<boolean>;
@@ -156,6 +158,7 @@ export function HomePage({
   onMonitorChange,
   onOpenConnection,
   onRestartMachine,
+  onWindowsUpdate,
   onForgetPassword,
   savedDevices,
   onChangePassword,
@@ -1423,6 +1426,18 @@ export function HomePage({
                 !restartMenu.entry.online ||
                 updatingRelayHosts.has(restartMenu.hostId),
               onSelect: () => void updateHostEntry(restartMenu.entry),
+            },
+            {
+              label: "Install Windows updates",
+              icon: <RefreshCw size={14} />,
+              danger: true,
+              disabled: !restartMenu.entry.online,
+              onSelect: () =>
+                onWindowsUpdate({
+                  target: restartMenu.target,
+                  hostname: restartMenu.hostname,
+                  hostId: restartMenu.hostId,
+                }),
             },
             {
               label: "Forget saved password",

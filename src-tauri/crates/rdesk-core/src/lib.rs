@@ -76,6 +76,8 @@ pub mod sas;
 pub mod util;
 pub mod wol;
 #[cfg(windows)]
+pub mod windows_update;
+#[cfg(windows)]
 pub mod video;
 #[cfg(target_os = "linux")]
 pub mod video_linux;

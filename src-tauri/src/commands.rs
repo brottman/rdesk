@@ -1003,6 +1003,40 @@ pub async fn request_remote_restart(
 }
 
 #[tauri::command]
+pub async fn request_remote_windows_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service: State<'_, Arc<ServiceClient>>,
+    target: String,
+    password: String,
+) -> Result<String, String> {
+    service.wait_ready(Duration::from_millis(8000)).await;
+    let config = merged_config(&state, &service);
+    let relay_cfg = relay_config(&config)?;
+    crate::state::log_event(&app, format!("remote Windows Update request: target={target}"));
+    match client::remote_windows_update(
+        &target,
+        &password,
+        config.discovery_port,
+        &config.id,
+        &app,
+        &util::hostname(),
+        relay_cfg.as_ref(),
+    )
+    .await
+    {
+        Ok(message) => {
+            crate::state::log_event(&app, format!("remote Windows Update accepted: {message}"));
+            Ok(message)
+        }
+        Err(err) => {
+            crate::state::log_event(&app, format!("remote Windows Update failed: {err}"));
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
 pub async fn send_password_proof(app: AppHandle, password: String) -> Result<(), String> {
     if password.is_empty() {
         return Err("Enter a password first.".to_string());
