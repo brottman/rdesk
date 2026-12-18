@@ -397,6 +397,7 @@ The pure-Rust eframe/egui shell is a separate workspace crate:
 ```bash
 npm run egui                    # cargo run --manifest-path src-tauri/Cargo.toml -p rdesk-egui
 nix build .#rdesk-egui          # Linux package
+npm run build:egui-appimage     # standalone AppImage at ~/rDesk-egui.AppImage
 ```
 
 It provides the host card, LAN/relay viewer, password and approval flow, remote
@@ -428,6 +429,8 @@ npm run tauri build -- --no-bundle
 nix build .#rdesk
 # or build a standalone AppImage at ~/rDesk.AppImage
 npm run build:appimage
+# or build the egui rewrite as ~/rDesk-egui.AppImage
+npm run build:egui-appimage
 ```
 
 The Linux binary needs GTK 3 and WebKitGTK 4.1. With Nix, `nix develop` provides the
