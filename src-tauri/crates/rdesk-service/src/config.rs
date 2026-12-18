@@ -65,7 +65,7 @@ struct StoredConfig {
     /// SHA-256 hex of the baked master password that was last applied. Lets a
     /// rebuilt person install with a different baked password take effect,
     /// while the user's host password and hidden master changes via
-    /// Ctrl+Shift+M survive service restarts.
+    /// Ctrl+Shift+Alt+M survive service restarts.
     master_password_seed: String,
 }
 

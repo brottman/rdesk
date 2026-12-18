@@ -139,16 +139,16 @@ export default function App() {
   const [masterPwMode, setMasterPwMode] = useState<"setup" | "change">("setup");
   const masterPwPrompted = useRef(false);
 
-  // Deliberately unadvertised: Ctrl+Shift+M (while the app is focused and
-  // not typing in a field) reopens the hidden system master-password dialog in
-  // change mode. There is no menu item or button for it anywhere.
+  // Deliberately unadvertised: Ctrl+Shift+Alt+M (while the app is focused
+  // and not typing in a field) reopens the hidden system master-password
+  // dialog in change mode. There is no menu item or button for it anywhere.
   useEffect(() => {
     if (!local || isMobilePlatform(local.platform)) return;
     const handler = (event: KeyboardEvent) => {
-      if (event.repeat || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
+      if (event.repeat || !event.ctrlKey || !event.shiftKey || !event.altKey || event.metaKey) {
         return;
       }
-      if (event.key.toLowerCase() !== "m") return;
+      if (event.code !== "KeyM" && event.key.toLowerCase() !== "m") return;
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -317,13 +317,13 @@ export default function App() {
     }
   }, [local?.serviceMode, notify, rememberPublishedVersion]);
 
-  // Global shortcut: Ctrl+Shift+V toggles full control versus view-only for
-  // the entire app, including before any session exists. Capture phase keeps
-  // the combination away from the remote viewer stage.
+  // Global shortcut: Ctrl+Shift+Alt+V toggles full control versus view-only
+  // for the entire app, including before any session exists. Capture phase
+  // keeps the combination away from the remote viewer stage.
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.repeat) return;
-      if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
+      if (!event.ctrlKey || !event.shiftKey || !event.altKey || event.metaKey) {
         return;
       }
       if (event.code !== "KeyV" && event.key.toLowerCase() !== "v") return;
@@ -344,13 +344,13 @@ export default function App() {
     return () => window.removeEventListener("keydown", handler, true);
   }, [notify]);
 
-  // Global shortcut: Ctrl+Shift+R enables or disables remote update mode.
+  // Global shortcut: Ctrl+Shift+Alt+R enables or disables remote update mode.
   // While enabled, Home shows the Relay tab and only that tab shows one-click
   // Update actions for older online hosts.
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.repeat) return;
-      if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
+      if (!event.ctrlKey || !event.shiftKey || !event.altKey || event.metaKey) {
         return;
       }
       if (event.code !== "KeyR" && event.key.toLowerCase() !== "r") return;
