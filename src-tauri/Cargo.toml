@@ -1,10 +1,10 @@
 [workspace]
-members = ["crates/rdesk-core", "crates/probe", "crates/rdesk-service", "crates/rdesk-agent"]
+members = ["crates/rdesk-core", "crates/probe", "crates/rdesk-service", "crates/rdesk-agent", "crates/rdesk-egui"]
 default-members = ["."]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.41"
+version = "0.4.42"
 
 [package]
 name = "rdesk"

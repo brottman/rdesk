@@ -16,12 +16,17 @@
       packages = forAllSystems (pkgs: {
         default = pkgs.callPackage ./nix/package.nix { };
         rdesk = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        rdesk-egui = pkgs.callPackage ./nix/egui.nix { };
       });
 
       apps = forAllSystems (pkgs: {
         default = {
           type = "app";
           program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/rdesk";
+        };
+        rdesk-egui = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.rdesk-egui}/bin/rdesk-egui";
         };
       });
 
@@ -39,9 +44,41 @@
             libsoup_3
             librsvg
             openssl
+            libxkbcommon
+            wayland
+            wayland-protocols
+            libGL
+            mesa
+            vulkan-loader
+            libX11
+            libXcursor
+            libXrandr
+            libXi
+            fontconfig
+            freetype
+            dbus
+            xkeyboard-config
+            alsa-lib
+            ffmpeg
           ];
           shellHook = ''
-            echo "rDesk dev shell: npm install && npm run tauri dev"
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [
+              pkgs.libxkbcommon
+              pkgs.wayland
+              pkgs.libGL
+              pkgs.mesa
+              pkgs.vulkan-loader
+              pkgs.libX11
+              pkgs.libXcursor
+              pkgs.libXrandr
+              pkgs.libXi
+              pkgs.fontconfig
+              pkgs.freetype
+              pkgs.dbus
+              pkgs.alsa-lib
+            ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            export XKB_CONFIG_ROOT="${pkgs.xkeyboard-config}/share/X11/xkb"
+            echo "rDesk dev shell: npm install && npm run tauri dev (or npm run egui)"
           '';
         };
       });

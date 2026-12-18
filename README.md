@@ -20,6 +20,12 @@ This is a **working MVP**, not a drop-in RustDesk replacement. Internet sessions
 work through the optional self-hosted relay (`relay/`), but there is no hosted
 service, NAT traversal/hole punching, or audio/chat.
 
+A native **egui/eframe 0.37** rewrite of the desktop app lives alongside the
+original Tauri app in `src-tauri/crates/rdesk-egui` (the Tauri code under
+`src-tauri/src` and `src/` is kept intact). Run it with `npm run egui` during
+development or `nix build .#rdesk-egui` on NixOS; it reuses `rdesk-core` for
+hosting, viewing, LAN discovery, relay transport, and the same wire protocol.
+
 The Tauri viewer runs on Windows, Linux, and Android, with a viewer-only macOS
 build. The host is supported on Windows and on Linux (KDE Plasma, GNOME, wlroots,
 and X11). Windows and Linux also have host service modes that can cover the
@@ -384,6 +390,20 @@ If ID discovery is blocked by the network, direct `IP:port` works without UDP. T
 relay port is only opened on the machine running the relay; put it behind a TLS
 proxy when it is reachable from the internet.
 
+### Native egui app
+
+The pure-Rust eframe/egui shell is a separate workspace crate:
+
+```bash
+npm run egui                    # cargo run --manifest-path src-tauri/Cargo.toml -p rdesk-egui
+nix build .#rdesk-egui          # Linux package
+```
+
+It provides the host card, LAN/relay viewer, password and approval flow, remote
+screen rendering with mouse/keyboard input, view-only mode, address book, and
+settings. The existing Tauri app and Windows service/agent code remain in place
+and can use the same relay unchanged.
+
 ### Building
 
 On Windows:
@@ -574,6 +594,7 @@ src-tauri/
     updates.rs             Release metadata and version comparison
   crates/rdesk-service/    Windows host service
   crates/rdesk-agent/      Windows console-session agent
+  crates/rdesk-egui/       Native egui/eframe rewrite (pure Rust UI)
   crates/probe/            Windows service/agent diagnostic probe
 nix/                       Nix package, desktop entry, and Linux host unit
 flake.nix                  Nix package, dev shell, and NixOS module
@@ -589,6 +610,7 @@ On Windows:
 cd src-tauri
 cargo test --workspace
 cargo clippy --workspace --all-targets
+cargo test -p rdesk-egui
 cargo test --lib capture_smoke_frame -- --ignored --nocapture
 cd ..\relay
 cargo test

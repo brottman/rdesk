@@ -1,0 +1,33 @@
+[package]
+name = "rdesk-egui"
+version.workspace = true
+description = "rDesk desktop UI written in pure Rust with egui (no webview)"
+license = "LicenseRef-Proprietary"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+
+[lib]
+name = "rdesk_egui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rdesk-egui"
+path = "src/main.rs"
+
+[dependencies]
+rdesk-core = { path = "../rdesk-core" }
+eframe = { version = "0.37", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+    "clipboard",
+] }
+egui = "0.37"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+base64 = "0.22"
