@@ -327,6 +327,23 @@ struct TabAction {
     close: bool,
 }
 
+struct DeviceCard {
+    key: String,
+    name: String,
+    detail: String,
+    badge: String,
+    online: bool,
+    busy: bool,
+    notice: Option<String>,
+    update_label: Option<String>,
+    update_enabled: bool,
+}
+
+struct DeviceCardAction {
+    connect: bool,
+    update: bool,
+}
+
 const RECONNECT_DELAYS_SECS: [u64; 9] = [1, 2, 3, 5, 8, 13, 21, 30, 30];
 
 struct PendingSession {
@@ -2289,47 +2306,46 @@ impl RdeskApp {
             return;
         }
         let entries = self.config.address_book.clone();
-        for entry in entries {
-            egui::Frame::new()
-                .fill(theme_panel_raised())
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(&entry.label)
-                                    .size(12.0)
-                                    .strong()
-                                    .color(theme_text()),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {}",
-                                    format_id(&entry.host_id),
-                                    entry.target
-                                ))
-                                .size(10.0)
-                                .color(theme_muted()),
-                            );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Connect").clicked() {
-                                let host_id = if entry.host_id.trim().is_empty() {
-                                    None
-                                } else {
-                                    Some(entry.host_id.clone())
-                                };
-                                self.open_connection(
-                                    entry.target.clone(),
-                                    Some(entry.label.clone()),
-                                    host_id,
-                                    None,
-                                );
-                            }
-                        });
-                    });
-                });
+        let cards: Vec<DeviceCard> = entries
+            .iter()
+            .map(|entry| {
+                let name = if entry.label.trim().is_empty() {
+                    entry.target.clone()
+                } else {
+                    entry.label.clone()
+                };
+                let detail = if entry.host_id.trim().is_empty() {
+                    entry.target.clone()
+                } else {
+                    format!("{} · {}", format_id(&entry.host_id), entry.target)
+                };
+                DeviceCard {
+                    key: format!("saved:{}", entry.id),
+                    name,
+                    detail,
+                    badge: "Saved".to_string(),
+                    online: false,
+                    busy: false,
+                    notice: None,
+                    update_label: None,
+                    update_enabled: false,
+                }
+            })
+            .collect();
+        let (connect, _) = draw_device_grid(ui, &cards);
+        if let Some(index) = connect {
+            let entry = &entries[index];
+            let host_id = if entry.host_id.trim().is_empty() {
+                None
+            } else {
+                Some(entry.host_id.clone())
+            };
+            self.open_connection(
+                entry.target.clone(),
+                Some(entry.label.clone()),
+                host_id,
+                None,
+            );
         }
     }
 
@@ -2342,34 +2358,47 @@ impl RdeskApp {
             );
             return;
         }
-        let recent = self.config.recent.clone();
-        for entry in recent.into_iter().take(10) {
-            ui.horizontal(|ui| {
-                let label = if entry.label.is_empty() {
+        let recent: Vec<_> = self.config.recent.iter().take(10).cloned().collect();
+        let cards: Vec<DeviceCard> = recent
+            .iter()
+            .map(|entry| {
+                let name = if entry.label.trim().is_empty() {
                     entry.target.clone()
                 } else {
                     entry.label.clone()
                 };
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(label).size(11.5).color(theme_text_soft()));
-                    ui.label(RichText::new(&entry.target).size(10.0).color(theme_muted()));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Connect").clicked() {
-                        let hostname = if entry.label.trim().is_empty() {
-                            None
-                        } else {
-                            Some(entry.label.clone())
-                        };
-                        let host_id = if entry.host_id.trim().is_empty() {
-                            None
-                        } else {
-                            Some(entry.host_id.clone())
-                        };
-                        self.open_connection(entry.target.clone(), hostname, host_id, None);
-                    }
-                });
-            });
+                let detail = if entry.host_id.trim().is_empty() {
+                    entry.target.clone()
+                } else {
+                    format!("{} · {}", format_id(&entry.host_id), entry.target)
+                };
+                DeviceCard {
+                    key: format!("recent:{}:{}", entry.target, entry.at),
+                    name,
+                    detail,
+                    badge: "Recent".to_string(),
+                    online: false,
+                    busy: false,
+                    notice: None,
+                    update_label: None,
+                    update_enabled: false,
+                }
+            })
+            .collect();
+        let (connect, _) = draw_device_grid(ui, &cards);
+        if let Some(index) = connect {
+            let entry = &recent[index];
+            let hostname = if entry.label.trim().is_empty() {
+                None
+            } else {
+                Some(entry.label.clone())
+            };
+            let host_id = if entry.host_id.trim().is_empty() {
+                None
+            } else {
+                Some(entry.host_id.clone())
+            };
+            self.open_connection(entry.target.clone(), hostname, host_id, None);
         }
     }
 
@@ -2459,78 +2488,59 @@ impl RdeskApp {
             }
             return;
         }
-        for device in devices {
+        let cards: Vec<DeviceCard> = devices
+            .iter()
+            .map(|device| {
+                let name = if device.name.trim().is_empty() {
+                    "Unnamed device".to_string()
+                } else {
+                    device.name.clone()
+                };
+                let version = if device.version.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" · v{}", device.version.trim_start_matches('v'))
+                };
+                let detail = format!("{} · via relay{version}", format_id(&device.id));
+                let updating = self.updating_hosts.contains(&device.id);
+                let needs_update = device_needs_update(device);
+                let update_label = if updating {
+                    Some("Updating…".to_string())
+                } else if needs_update {
+                    Some("Update".to_string())
+                } else {
+                    None
+                };
+                DeviceCard {
+                    key: format!("relay:{}", device.id),
+                    name,
+                    detail,
+                    badge: "Online".to_string(),
+                    online: true,
+                    busy: device.busy,
+                    notice: self
+                        .update_approval_codes
+                        .get(&device.id)
+                        .map(|code| format!("Approval code {}", format_code(code))),
+                    update_label,
+                    update_enabled: !updating,
+                }
+            })
+            .collect();
+        let (connect, update) = draw_device_grid(ui, &cards);
+        if let Some(index) = update {
+            let device = devices[index].clone();
+            self.request_remote_update(&device, false);
+        }
+        if let Some(index) = connect {
+            let device = &devices[index];
             let id = device.id.clone();
             let name = if device.name.trim().is_empty() {
                 "Unnamed device".to_string()
             } else {
                 device.name.clone()
             };
-            let needs_update = device_needs_update(&device);
-            let updating = self.updating_hosts.contains(&id);
-            let approval_code = self.update_approval_codes.get(&id).cloned();
-            let mut connect = false;
-            let mut update = false;
-            egui::Frame::new()
-                .fill(theme_panel_raised())
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(&name).size(12.0).strong().color(theme_text()));
-                            let version = if device.version.trim().is_empty() {
-                                String::new()
-                            } else {
-                                format!(" · v{}", device.version.trim_start_matches('v'))
-                            };
-                            let mut detail = format!("{} · via relay{version}", format_id(&id));
-                            if device.busy {
-                                detail.push_str(" · In session");
-                            }
-                            ui.label(RichText::new(detail).size(10.0).color(theme_muted()));
-                            if let Some(code) = &approval_code {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Approval code {} — accept it on the host",
-                                        format_code(code)
-                                    ))
-                                    .size(10.0)
-                                    .color(theme_amber_text()),
-                                );
-                            }
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add_enabled(
-                                    !device.busy,
-                                    egui::Button::new(RichText::new("Use").size(11.0)),
-                                )
-                                .clicked()
-                            {
-                                connect = true;
-                            }
-                            if needs_update || updating {
-                                let label = if updating { "Updating…" } else { "Update" };
-                                if ui
-                                    .add_enabled(
-                                        !updating,
-                                        egui::Button::new(RichText::new(label).size(11.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    update = true;
-                                }
-                            }
-                        });
-                    });
-                });
-            if update {
-                self.request_remote_update(&device, false);
-            }
-            if connect {
-                self.open_connection(id.clone(), Some(name), Some(id), None);
-            }
+            self.open_connection(id.clone(), Some(name), Some(id), None);
         }
         if let Some(err) = self.relay_error.clone() {
             ui.label(
@@ -3930,6 +3940,325 @@ fn handle_viewer_input_session(
             handle.send(message);
         }
     }
+}
+
+fn ellipsize(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let full = painter.layout_no_wrap(text.to_string(), font.clone(), color);
+    if full.size().x <= max_width {
+        return full;
+    }
+    let mut prefix = String::new();
+    for ch in text.chars() {
+        let candidate = format!("{prefix}{ch}…");
+        let galley = painter.layout_no_wrap(candidate, font.clone(), color);
+        if galley.size().x > max_width {
+            break;
+        }
+        prefix.push(ch);
+    }
+    if prefix.is_empty() {
+        painter.layout_no_wrap("…".to_string(), font, color)
+    } else {
+        painter.layout_no_wrap(format!("{prefix}…"), font, color)
+    }
+}
+
+fn draw_monitor_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let screen =
+        egui::Rect::from_center_size(center + egui::vec2(0.0, -1.5), egui::vec2(14.0, 10.0));
+    painter.rect_stroke(
+        screen,
+        CornerRadius::same(2),
+        Stroke::new(1.3, color),
+        StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [center + egui::vec2(0.0, 3.5), center + egui::vec2(0.0, 6.5)],
+        Stroke::new(1.3, color),
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(-4.0, 6.5),
+            center + egui::vec2(4.0, 6.5),
+        ],
+        Stroke::new(1.3, color),
+    );
+}
+
+fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -> DeviceCardAction {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    let hovered = response.hovered() && !card.busy;
+    let fill = if hovered {
+        theme_hover_bg()
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if hovered {
+        Stroke::new(1.0, theme_hover_border())
+    } else {
+        Stroke::new(1.0, Color32::TRANSPARENT)
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        CornerRadius::same(10),
+        fill,
+        stroke,
+        StrokeKind::Inside,
+    );
+    let pad = 10.0;
+    let content_left = rect.left() + pad;
+    let content_right = rect.right() - pad;
+
+    let avatar = egui::Rect::from_min_size(
+        egui::pos2(content_left, rect.top() + pad),
+        egui::vec2(30.0, 30.0),
+    );
+    painter.rect(
+        avatar,
+        CornerRadius::same(8),
+        if card.online {
+            theme_nav_active()
+        } else {
+            theme_inset_bg()
+        },
+        Stroke::new(1.0, theme_border()),
+        StrokeKind::Inside,
+    );
+    draw_monitor_icon(
+        &painter,
+        avatar.center(),
+        if card.online {
+            theme_id_color()
+        } else {
+            theme_muted()
+        },
+    );
+
+    let mut update_rect = egui::Rect::NOTHING;
+    let mut reserve_update = 0.0;
+    if let Some(label) = card.update_label.as_ref() {
+        let button_width = if label.chars().count() > 8 {
+            68.0
+        } else {
+            50.0
+        };
+        update_rect = egui::Rect::from_min_size(
+            egui::pos2(content_right - button_width, rect.top() + pad),
+            egui::vec2(button_width, 22.0),
+        );
+        reserve_update = button_width + 6.0;
+    }
+
+    let name_left = avatar.right() + 8.0;
+    let name_galley = ellipsize(
+        &painter,
+        &card.name,
+        egui::FontId::proportional(12.0),
+        theme_text(),
+        (content_right - reserve_update - name_left).max(24.0),
+    );
+    painter.galley(
+        egui::pos2(name_left, avatar.center().y - name_galley.size().y / 2.0),
+        name_galley,
+        theme_text(),
+    );
+
+    let detail_y = avatar.bottom() + 6.0;
+    let detail_galley = ellipsize(
+        &painter,
+        &card.detail,
+        egui::FontId::proportional(11.0),
+        theme_muted(),
+        content_right - content_left,
+    );
+    let detail_height = detail_galley.size().y;
+    painter.galley(
+        egui::pos2(content_left, detail_y),
+        detail_galley,
+        theme_muted(),
+    );
+
+    if let Some(notice) = card.notice.as_ref() {
+        let notice_galley = ellipsize(
+            &painter,
+            notice,
+            egui::FontId::proportional(10.0),
+            theme_amber_text(),
+            content_right - content_left,
+        );
+        painter.galley(
+            egui::pos2(content_left, detail_y + detail_height + 2.0),
+            notice_galley,
+            theme_amber_text(),
+        );
+    }
+
+    let footer_top = rect.bottom() - pad - 18.0;
+    let badge_color = if card.online {
+        theme_green()
+    } else {
+        theme_muted()
+    };
+    let badge_galley = painter.layout_no_wrap(
+        card.badge.clone(),
+        egui::FontId::proportional(9.0),
+        badge_color,
+    );
+    let badge_rect = egui::Rect::from_min_size(
+        egui::pos2(content_left, footer_top),
+        egui::vec2(badge_galley.size().x + 22.0, 18.0),
+    );
+    painter.rect(
+        badge_rect,
+        CornerRadius::same(9),
+        theme_inset_bg(),
+        Stroke::new(
+            1.0,
+            if card.online {
+                theme_green()
+            } else {
+                theme_border()
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    painter.circle_filled(
+        egui::pos2(badge_rect.left() + 8.0, badge_rect.center().y),
+        2.8,
+        badge_color,
+    );
+    painter.galley(
+        egui::pos2(
+            badge_rect.left() + 13.0,
+            badge_rect.center().y - badge_galley.size().y / 2.0,
+        ),
+        badge_galley,
+        badge_color,
+    );
+
+    if card.busy {
+        let busy_galley = painter.layout_no_wrap(
+            "In session".to_string(),
+            egui::FontId::proportional(9.0),
+            theme_green(),
+        );
+        let busy_rect = egui::Rect::from_min_size(
+            egui::pos2(badge_rect.right() + 5.0, footer_top),
+            egui::vec2(busy_galley.size().x + 12.0, 18.0),
+        );
+        painter.rect(
+            busy_rect,
+            CornerRadius::same(9),
+            theme_inset_bg(),
+            Stroke::new(1.0, theme_green()),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            egui::pos2(
+                busy_rect.left() + 6.0,
+                busy_rect.center().y - busy_galley.size().y / 2.0,
+            ),
+            busy_galley,
+            theme_green(),
+        );
+    }
+
+    painter.text(
+        egui::pos2(content_right, footer_top + 9.0),
+        Align2::RIGHT_CENTER,
+        if card.busy { "Busy" } else { "Use" },
+        egui::FontId::proportional(10.5),
+        if card.busy {
+            theme_muted()
+        } else {
+            theme_accent()
+        },
+    );
+
+    let mut update_clicked = false;
+    if let Some(label) = card.update_label.as_ref() {
+        let update_response = ui.interact(
+            update_rect,
+            ui.make_persistent_id(("device-update", card.key.as_str())),
+            Sense::click(),
+        );
+        let button_fill = if !card.update_enabled {
+            theme_muted()
+        } else if update_response.hovered() {
+            theme_hover_border()
+        } else {
+            theme_accent()
+        };
+        painter.rect(
+            update_rect,
+            CornerRadius::same(6),
+            button_fill,
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+        painter.text(
+            update_rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(9.5),
+            Color32::WHITE,
+        );
+        if card.update_enabled && update_response.clicked() {
+            update_clicked = true;
+        }
+    }
+    let connect_clicked = !card.busy && !update_clicked && response.clicked();
+    DeviceCardAction {
+        connect: connect_clicked,
+        update: update_clicked,
+    }
+}
+
+fn draw_device_grid(ui: &mut Ui, cards: &[DeviceCard]) -> (Option<usize>, Option<usize>) {
+    if cards.is_empty() {
+        return (None, None);
+    }
+    let available = ui.available_width().max(160.0);
+    let gap = 8.0;
+    let min_width = 200.0;
+    let columns = (((available + gap) / (min_width + gap)).floor() as usize).max(1);
+    let card_width = ((available - gap * (columns.saturating_sub(1)) as f32) / columns as f32)
+        .floor()
+        .max(150.0);
+    let mut connect = None;
+    let mut update = None;
+    for (row_index, row) in cards.chunks(columns).enumerate() {
+        let height = if row.iter().any(|card| card.notice.is_some()) {
+            114.0
+        } else {
+            98.0
+        };
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (column_index, card) in row.iter().enumerate() {
+                let index = row_index * columns + column_index;
+                let action = device_card_widget(ui, card, card_width, height);
+                if action.connect {
+                    connect = Some(index);
+                }
+                if action.update {
+                    update = Some(index);
+                }
+                if column_index + 1 < row.len() {
+                    ui.add_space(gap);
+                }
+            }
+        });
+        ui.add_space(gap);
+    }
+    (connect, update)
 }
 
 fn card(ui: &mut Ui, kicker: &str, add: impl FnOnce(&mut Ui)) {
