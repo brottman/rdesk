@@ -21,6 +21,7 @@ import { AddressBookPage } from "./pages/AddressBookPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ViewerPage } from "./pages/ViewerPage";
 import { api, errorText } from "./lib/api";
+import { copyText } from "./lib/clipboard";
 import { addRecent } from "./lib/recent";
 import { normalizeMac, readMac, rememberMac, wolKey } from "./lib/wol";
 import {
@@ -39,6 +40,7 @@ import {
   type PresetId,
   type SavedDevice,
   type ViewerClosed,
+  formatId,
   isMobilePlatform,
   presetId,
 } from "./lib/types";
@@ -1141,6 +1143,79 @@ export default function App() {
     }
   }, []);
 
+  const tabHostId = useCallback((viewerId: number) => {
+    const session = sessionsRef.current.find(
+      (item) => item.info.viewerId === viewerId,
+    );
+    if (session) return session.info.hostId || "";
+    const pending = pendingSessionsRef.current.find((item) => item.id === viewerId);
+    return pending?.hostId || "";
+  }, []);
+
+  const copyIdFromTab = useCallback(
+    async (viewerId: number) => {
+      const hostId = tabHostId(viewerId);
+      if (!hostId) {
+        notify("No device ID is known for this host yet.", "info");
+        return;
+      }
+      if (await copyText(formatId(hostId))) {
+        notify("Device ID copied", "success");
+      } else {
+        notify("Could not copy the device ID", "error");
+      }
+    },
+    [notify, tabHostId],
+  );
+
+  const forgetPasswordFromTab = useCallback(
+    async (viewerId: number) => {
+      const hostId = tabHostId(viewerId);
+      if (!hostId) {
+        notify("No saved password is available for this host.", "info");
+        return;
+      }
+      await forgetSavedPassword(hostId);
+    },
+    [forgetSavedPassword, notify, tabHostId],
+  );
+
+  const updateHostFromTab = useCallback(
+    async (viewerId: number) => {
+      const session = sessionsRef.current.find(
+        (item) => item.info.viewerId === viewerId,
+      );
+      const pending = pendingSessionsRef.current.find(
+        (item) => item.id === viewerId,
+      );
+      const target = session
+        ? session.reconnect?.target ||
+          session.info.hostId ||
+          session.info.peerAddr
+        : pending?.target || "";
+      if (!target) {
+        notify("No address is known for this host yet.", "info");
+        return;
+      }
+      const hostId = session?.info.hostId || pending?.hostId || "";
+      const label =
+        session?.info.hostname || pending?.hostname || (hostId ? formatId(hostId) : target);
+      notify(`Requesting immediate update for ${label}…`, "info");
+      try {
+        let password =
+          session?.reconnect?.password || pending?.password || "";
+        if (!password && hostId) {
+          password = (await api.getSavedPassword(hostId).catch(() => null)) || "";
+        }
+        const message = await api.requestRemoteUpdate(target, password);
+        notify(message || `Update started on ${label}`, "success");
+      } catch (error) {
+        notify(`Remote update failed for ${label}: ${errorText(error)}`, "error");
+      }
+    },
+    [notify],
+  );
+
   const performMachineRestart = useCallback(
     async (request: MachineRestartRequest) => {
       let password = request.password || "";
@@ -1386,11 +1461,13 @@ export default function App() {
                 viewerId: session.info.viewerId,
                 hostname: session.info.hostname,
                 peerAddr: session.info.peerAddr,
+                hostId: session.info.hostId,
               })),
               ...pendingSessions.map((pending) => ({
                 viewerId: pending.id,
                 hostname: pending.hostname || pending.target,
                 peerAddr: pending.address || pending.target,
+                hostId: pending.hostId,
               })),
             ]}
             activeViewerId={activeViewerId}
@@ -1402,6 +1479,10 @@ export default function App() {
             onRestart={restartFromTab}
             onTerminal={terminalFromTab}
             onFiles={filesFromTab}
+            onCopyId={(id) => void copyIdFromTab(id)}
+            onForgetPassword={(id) => void forgetPasswordFromTab(id)}
+            onUpdateHost={(id) => void updateHostFromTab(id)}
+            savedHostIds={savedDevices.map((device) => device.hostId)}
             onNew={() => {
               setActiveViewerId(null);
               setPage("home");
@@ -1426,6 +1507,7 @@ export default function App() {
                 onMonitorChange={changeMonitor}
                 onOpenConnection={openConnection}
                 onRestartMachine={openRestartDialog}
+                onForgetPassword={forgetSavedPassword}
                 savedDevices={savedDevices}
                 onChangePassword={changePassword}
                 onRegeneratePassword={regeneratePassword}

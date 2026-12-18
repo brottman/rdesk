@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   BookUser,
+  Copy,
   Eye,
   EyeOff,
   FolderOpen,
@@ -19,6 +20,7 @@ import {
   ShieldCheck,
   Square,
   Terminal,
+  Trash2,
 } from "lucide-react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ContextMenu } from "../components/ContextMenu";
@@ -26,6 +28,7 @@ import { CopyButton } from "../components/CopyButton";
 import { RelaySetupDialog } from "../components/RelaySetupDialog";
 import { Switch } from "../components/Switch";
 import { api, errorText } from "../lib/api";
+import { copyText } from "../lib/clipboard";
 import { readRecent, relativeTime, type RecentSession } from "../lib/recent";
 import {
   formatAppVersion,
@@ -129,6 +132,7 @@ interface HomePageProps {
     tool?: "cli" | "files";
   }) => void;
   onRestartMachine: (request: MachineRestartRequest) => void;
+  onForgetPassword: (hostId: string) => Promise<boolean>;
   savedDevices: SavedDevice[];
   onChangePassword: (password: string) => Promise<boolean>;
   onRegeneratePassword: () => Promise<boolean>;
@@ -152,6 +156,7 @@ export function HomePage({
   onMonitorChange,
   onOpenConnection,
   onRestartMachine,
+  onForgetPassword,
   savedDevices,
   onChangePassword,
   onRegeneratePassword,
@@ -537,6 +542,55 @@ export function HomePage({
     } finally {
       updatingRelayHostsRef.current.delete(device.id);
       setUpdatingRelayHosts(new Set(updatingRelayHostsRef.current));
+    }
+  }
+
+  async function updateHostEntry(entry: HostEntry) {
+    if (entry.relay) {
+      await updateRelayHost(entry.relay);
+      return;
+    }
+    const target = entry.peer
+      ? `${entry.peer.ip}:${entry.peer.port}`
+      : entry.recent?.target || entry.book?.target || "";
+    const hostId = entry.peer?.id || entry.recent?.hostId || entry.book?.hostId || "";
+    const label = entry.name || (hostId ? formatId(hostId) : target);
+    if (!target) {
+      notify(`No address is known for ${label}.`, "info");
+      return;
+    }
+    if (hostId && updatingRelayHostsRef.current.has(hostId)) return;
+    if (hostId) {
+      updatingRelayHostsRef.current.add(hostId);
+      setUpdatingRelayHosts(new Set(updatingRelayHostsRef.current));
+    }
+    notify(`Requesting immediate update for ${label}…`, "info");
+    try {
+      let password = "";
+      if (hostId && savedByHost.has(hostId)) {
+        password = (await api.getSavedPassword(hostId).catch(() => null)) || "";
+      }
+      const message = await api.requestRemoteUpdate(target, password);
+      notify(message || `Update started on ${label}`, "success");
+    } catch (error) {
+      notify(`Remote update failed for ${label}: ${errorText(error)}`, "error");
+    } finally {
+      if (hostId) {
+        updatingRelayHostsRef.current.delete(hostId);
+        setUpdatingRelayHosts(new Set(updatingRelayHostsRef.current));
+      }
+    }
+  }
+
+  async function copyDeviceId(hostId: string) {
+    if (!hostId) {
+      notify("No device ID is known for this host yet.", "info");
+      return;
+    }
+    if (await copyText(formatId(hostId))) {
+      notify("Device ID copied", "success");
+    } else {
+      notify("Could not copy the device ID", "error");
     }
   }
 
@@ -1353,6 +1407,29 @@ export function HomePage({
               label: "Open files",
               icon: <FolderOpen size={14} />,
               onSelect: () => openHostEntry(restartMenu.entry, false, "files"),
+            },
+            {
+              label: "Copy device ID",
+              icon: <Copy size={14} />,
+              disabled: !restartMenu.hostId,
+              onSelect: () => void copyDeviceId(restartMenu.hostId),
+            },
+            {
+              label: updatingRelayHosts.has(restartMenu.hostId)
+                ? "Updating host…"
+                : "Update host now",
+              icon: <RefreshCw size={14} />,
+              disabled:
+                !restartMenu.entry.online ||
+                updatingRelayHosts.has(restartMenu.hostId),
+              onSelect: () => void updateHostEntry(restartMenu.entry),
+            },
+            {
+              label: "Forget saved password",
+              icon: <Trash2 size={14} />,
+              danger: true,
+              disabled: !restartMenu.entry.saved,
+              onSelect: () => void onForgetPassword(restartMenu.hostId),
             },
             {
               label: "Restart machine",

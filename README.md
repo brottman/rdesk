@@ -160,8 +160,9 @@ lock/sign-in screen and follow the active desktop session.
   to allow only one session.
 - **Session tabs**: keep several remote connections open and switch between
   them; background tabs stay connected without decoding frames. Middle-click a
-  tab to close it. Right-click a tab for **Open CLI**, **Open files**, or
-  **Restart machine**.
+  tab to close it. Right-click a tab or a Home device chip for **Open CLI**,
+  **Open files**, **Copy device ID**, **Update host now**, **Forget saved
+  password**, or **Restart machine**.
 - **Full-window viewer** with a compact status bar, viewer **Controls** menu,
   fullscreen support, and no permanent toolbar chrome; close a session from its
   tab.

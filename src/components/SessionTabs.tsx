@@ -1,11 +1,22 @@
 import { useState } from "react";
-import { FolderOpen, Monitor, Plus, RotateCcw, Terminal, X } from "lucide-react";
+import {
+  Copy,
+  FolderOpen,
+  Monitor,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
 import { ContextMenu } from "./ContextMenu";
 
 export interface SessionTabItem {
   viewerId: number;
   hostname: string;
   peerAddr: string;
+  hostId: string;
 }
 
 export function SessionTabs({
@@ -16,6 +27,10 @@ export function SessionTabs({
   onRestart,
   onTerminal,
   onFiles,
+  onCopyId,
+  onForgetPassword,
+  onUpdateHost,
+  savedHostIds,
   onNew,
 }: {
   sessions: SessionTabItem[];
@@ -25,11 +40,19 @@ export function SessionTabs({
   onRestart: (viewerId: number) => void;
   onTerminal: (viewerId: number) => void;
   onFiles: (viewerId: number) => void;
+  onCopyId: (viewerId: number) => void;
+  onForgetPassword: (viewerId: number) => void;
+  onUpdateHost: (viewerId: number) => void;
+  savedHostIds: string[];
   onNew: () => void;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number; viewerId: number } | null>(
     null,
   );
+  const menuSession = menu
+    ? sessions.find((session) => session.viewerId === menu.viewerId)
+    : null;
+  const menuHostId = menuSession?.hostId || "";
   return (
     <div className="session-tabs" role="tablist" aria-label="Remote sessions">
       {sessions.map((session) => {
@@ -112,6 +135,25 @@ export function SessionTabs({
               label: "Open files",
               icon: <FolderOpen size={14} />,
               onSelect: () => onFiles(menu.viewerId),
+            },
+            {
+              label: "Copy device ID",
+              icon: <Copy size={14} />,
+              disabled: !menuHostId,
+              onSelect: () => onCopyId(menu.viewerId),
+            },
+            {
+              label: "Update host now",
+              icon: <RefreshCw size={14} />,
+              disabled: !menuHostId && !menuSession?.peerAddr,
+              onSelect: () => onUpdateHost(menu.viewerId),
+            },
+            {
+              label: "Forget saved password",
+              icon: <Trash2 size={14} />,
+              danger: true,
+              disabled: !menuHostId || !savedHostIds.includes(menuHostId),
+              onSelect: () => onForgetPassword(menu.viewerId),
             },
             {
               label: "Restart machine",
