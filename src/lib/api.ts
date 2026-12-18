@@ -5,6 +5,7 @@ import type {
   AppConfig,
   AuthMode,
   ConnectInfo,
+  ConnectionIndicatorState,
   ContactInfo,
   DeviceLogin,
   HostStatus,
@@ -29,6 +30,10 @@ export const api = {
   saveConfig: (config: AppConfig) => invoke<SaveConfigResult>("save_config", { config }),
   setTrayStatus: (update: TrayStatusUpdate) =>
     invoke<void>("set_tray_status", { update }),
+  setConnectionIndicator: (visible: boolean, peer: string | null) =>
+    invoke<void>("set_connection_indicator", { visible, peer }),
+  getConnectionIndicator: () =>
+    invoke<ConnectionIndicatorState>("get_connection_indicator"),
   restartService: () => invoke<void>("restart_service"),
   installUpdateNow: () => invoke<void>("install_update_now"),
   getLocalInfo: () => invoke<LocalInfo>("get_local_info"),

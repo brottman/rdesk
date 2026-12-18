@@ -89,6 +89,9 @@ testing is recommended for latency/input evaluation.
      streaming, and turning it off restores control,
    - full control shows the floating **Full control** box in the lower-right corner of the
      remote desktop; view-only draws nothing over the remote desktop,
+   - while the host desktop is being controlled, the host shows its floating **Remote
+     control active** connection window with the peer label; clicks pass through it and it
+     hides when the session ends,
    - moving the mouse or typing while view-only sends nothing to the host,
    - with a relay host on an older version, enabling remote update mode reveals/focuses
      the **Relay** tab on Home and shows an **Update** button only there over the host's

@@ -34,6 +34,12 @@ export interface AppConfig {
   relayDefaultsApplied: boolean;
 }
 
+/** Host-side floating connection window state. */
+export interface ConnectionIndicatorState {
+  visible: boolean;
+  peer: string | null;
+}
+
 /** Snapshot sent to the desktop tray whenever host status/config changes. */
 export interface TrayStatusUpdate {
   running: boolean;

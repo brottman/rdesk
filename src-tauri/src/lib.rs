@@ -2,6 +2,8 @@ mod address_book;
 mod commands;
 mod config;
 mod engine;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod indicator;
 mod secrets;
 #[cfg_attr(windows, path = "service_client.rs")]
 #[cfg_attr(not(windows), path = "service_client_stub.rs")]
@@ -117,6 +119,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::set_tray_status,
+            commands::set_connection_indicator,
+            commands::get_connection_indicator,
             commands::get_config,
             commands::save_config,
             commands::restart_service,

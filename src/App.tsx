@@ -217,6 +217,31 @@ export default function App() {
       .catch(() => undefined);
   }, [config, local?.serviceMode, status]);
 
+  // Show the floating host notification while a full-control remote session
+  // is active. Width/height require an actual capture stream, so sessionless
+  // CLI/files connections do not trigger it.
+  const connectionIndicatorVisible =
+    !!local &&
+    !isMobilePlatform(local.platform) &&
+    !!status?.connected &&
+    !!status?.allowInput &&
+    (status?.width ?? 0) > 0 &&
+    (status?.height ?? 0) > 0;
+  const connectionIndicatorPeer = status?.peer ?? null;
+  useEffect(() => {
+    if (!local || isMobilePlatform(local.platform)) return;
+    void api
+      .setConnectionIndicator(
+        connectionIndicatorVisible,
+        connectionIndicatorPeer,
+      )
+      .catch(() => undefined);
+  }, [
+    connectionIndicatorVisible,
+    connectionIndicatorPeer,
+    local?.platform,
+  ]);
+
   const notify = useCallback((message: string, kind: ToastKind = "info") => {
     const id = ++toastSeq.current;
     setToasts((current) => [...current.slice(-2), { id, message, kind }]);

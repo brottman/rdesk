@@ -120,6 +120,42 @@ pub struct ConnectInfo {
     pub tool: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionIndicatorState {
+    pub visible: bool,
+    pub peer: Option<String>,
+}
+
+#[tauri::command]
+pub fn set_connection_indicator(
+    app: AppHandle,
+    visible: bool,
+    peer: Option<String>,
+) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        return crate::indicator::set(&app, visible, peer);
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, visible, peer);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_connection_indicator() -> Result<ConnectionIndicatorState, String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        return Ok(crate::indicator::state());
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Ok(ConnectionIndicatorState::default())
+    }
+}
+
 #[tauri::command]
 pub async fn get_config(
     state: State<'_, AppState>,

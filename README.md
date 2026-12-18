@@ -86,6 +86,10 @@ lock/sign-in screen and follow the active desktop session.
   nothing is drawn over the remote desktop. The host always accepts
   primary-viewer control; secondary viewers on a multi-viewer host remain
   view-only.
+- **Host connection window**: while a full-control remote session is active, the
+  host desktop shows a small always-on-top rDesk window identifying the connected
+  peer. It ignores mouse clicks so it never blocks local work or remote input, and
+  hides when the session ends.
 - **Remote host updates**: when remote update mode is active, Home shows the
   **Relay** tab with one-click **Update** controls over relay hosts running an
   older version than the latest GitHub-published release. Clicking **Update**
@@ -748,6 +752,10 @@ Windows-only.
 - **The Linux host needs `/dev/uinput` write access.** Without it the session
   still works view-only, but remote input is ignored. The NixOS module adds the
   `uaccess` rule.
+- **The host connection window is owned by the rDesk UI process.** If the host UI
+  is not running (for example a headless Linux daemon or a Windows service
+  without the tray app), there is no floating window even though the host session
+  is active.
 - **The Linux host service is path- and permission-bound.** `rdesk --linux-daemon`
   needs systemd-logind for pre-login session discovery and spawns helpers as the
   active session user. Service-mode approval prompts are denied; use the host
