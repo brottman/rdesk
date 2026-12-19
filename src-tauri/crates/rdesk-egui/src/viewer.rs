@@ -42,6 +42,7 @@ pub struct ViewerHello {
     pub input_enabled: bool,
     pub shell: String,
     pub resume_token: String,
+    pub peer_addr: String,
 }
 
 #[derive(Debug)]
@@ -55,7 +56,11 @@ pub enum ViewerEvent {
         width: u32,
         height: u32,
         input_enabled: bool,
+        capture_ms: f32,
+        encode_ms: f32,
+        secure: bool,
     },
+    Latency(u64),
     InputState(bool),
     Displays(Vec<DisplayInfo>, usize),
     Info(String),
@@ -245,10 +250,31 @@ async fn run_viewer(
                                     Err(_) => continue,
                                 };
                                 match msg {
-                                    ServerMsg::Stats { fps, kbps, width, height, input_enabled, .. } => {
+                                    ServerMsg::Stats {
+                                        fps,
+                                        kbps,
+                                        width,
+                                        height,
+                                        input_enabled,
+                                        capture_ms,
+                                        encode_ms,
+                                        secure,
+                                    } => {
                                         let _ = reader_events.send(ViewerEvent::Stats {
-                                            fps, kbps, width, height, input_enabled,
+                                            fps,
+                                            kbps,
+                                            width,
+                                            height,
+                                            input_enabled,
+                                            capture_ms,
+                                            encode_ms,
+                                            secure,
                                         });
+                                    }
+                                    ServerMsg::Pong { t } => {
+                                        let _ = reader_events.send(ViewerEvent::Latency(
+                                            util::now_ms().saturating_sub(t),
+                                        ));
                                     }
                                     ServerMsg::InputState { enabled } => {
                                         let _ = reader_events.send(ViewerEvent::InputState(enabled));
@@ -406,7 +432,7 @@ async fn open_viewer_connection(
     resume_token: Option<&str>,
     commands: Option<&mut mpsc::UnboundedReceiver<ViewerCommand>>,
 ) -> Result<ViewerConnection, OpenFailure> {
-    let (io, _peer_label) = resolve_and_connect(target, config)
+    let (io, peer_label) = resolve_and_connect(target, config)
         .await
         .map_err(OpenFailure::Failed)?;
     let (mut reader, mut writer) = tokio::io::split(io);
@@ -548,6 +574,7 @@ async fn open_viewer_connection(
             input_enabled,
             shell,
             resume_token,
+            peer_addr: peer_label,
         },
         other => {
             return Err(OpenFailure::Failed(format!(
@@ -665,16 +692,9 @@ async fn remote_command(
         mut writer,
         channel,
         ..
-    } = open_viewer_connection(
-        target,
-        password,
-        config,
-        &mut on_approval_code,
-        None,
-        None,
-    )
-    .await
-    .map_err(OpenFailure::message)?;
+    } = open_viewer_connection(target, password, config, &mut on_approval_code, None, None)
+        .await
+        .map_err(OpenFailure::message)?;
     write_client_message(&mut writer, &channel, &command).await?;
     timeout(
         Duration::from_secs(20),
@@ -803,7 +823,7 @@ async fn resolve_and_connect(
         let stream = timeout(Duration::from_secs(8), relay::connect(&relay_cfg, &id))
             .await
             .map_err(|_| "The relay did not answer in time".to_string())??;
-        return Ok((Box::new(stream), format!("relay:{id}")));
+        return Ok((Box::new(stream), format!("{id} via relay")));
     }
 
     if let Some(id) = util::normalize_id(&raw) {
@@ -823,7 +843,7 @@ async fn resolve_and_connect(
             let stream = timeout(Duration::from_secs(8), relay::connect(&relay_cfg, &id))
                 .await
                 .map_err(|_| "The relay did not answer in time".to_string())??;
-            return Ok((Box::new(stream), format!("relay:{id}")));
+            return Ok((Box::new(stream), format!("{id} via relay")));
         }
         return Err(
             "No host with that ID answered on the LAN and no relay is configured".to_string(),

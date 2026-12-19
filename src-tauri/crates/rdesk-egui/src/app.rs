@@ -49,8 +49,6 @@ struct Palette {
     id_color: Color32,
     toast_error_bg: Color32,
     inset_bg: Color32,
-    view_only_surface: Color32,
-    remote_surface: Color32,
 }
 
 const DARK_PALETTE: Palette = Palette {
@@ -79,8 +77,6 @@ const DARK_PALETTE: Palette = Palette {
     id_color: Color32::from_rgb(57, 181, 240),
     toast_error_bg: Color32::from_rgb(64, 24, 30),
     inset_bg: Color32::from_rgb(17, 22, 30),
-    view_only_surface: Color32::from_rgb(28, 19, 5),
-    remote_surface: Color32::from_rgb(8, 10, 14),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
@@ -109,8 +105,6 @@ const LIGHT_PALETTE: Palette = Palette {
     id_color: Color32::from_rgb(8, 112, 184),
     toast_error_bg: Color32::from_rgb(251, 221, 225),
     inset_bg: Color32::from_rgb(246, 248, 251),
-    view_only_surface: Color32::from_rgb(255, 247, 230),
-    remote_surface: Color32::from_rgb(8, 10, 14),
 };
 
 fn palette() -> Palette {
@@ -208,12 +202,6 @@ fn theme_toast_error_bg() -> Color32 {
 }
 fn theme_inset_bg() -> Color32 {
     palette().inset_bg
-}
-fn theme_view_only_surface() -> Color32 {
-    palette().view_only_surface
-}
-fn theme_remote_surface() -> Color32 {
-    palette().remote_surface
 }
 
 fn theme_nav_stroke() -> Color32 {
@@ -331,9 +319,11 @@ enum PendingAction {
     UsePassword,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewerAction {
     None,
     Close,
+    ViewOnlyToggled,
 }
 
 struct TabAction {
@@ -413,6 +403,50 @@ struct PendingSession {
     contact_rx: Option<mpsc::UnboundedReceiver<Result<viewer::ContactInfo, String>>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewerPreset {
+    Speed,
+    Balanced,
+    Quality,
+}
+
+impl ViewerPreset {
+    fn from_config(value: &str) -> Self {
+        match value {
+            "speed" => Self::Speed,
+            "quality" => Self::Quality,
+            _ => Self::Balanced,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Speed => "Speed",
+            Self::Balanced => "Balanced",
+            Self::Quality => "Quality",
+        }
+    }
+
+    fn fps(self) -> u8 {
+        30
+    }
+
+    fn quality(self) -> u8 {
+        match self {
+            Self::Speed => 52,
+            Self::Balanced => 62,
+            Self::Quality => 80,
+        }
+    }
+
+    fn max_width(self) -> u16 {
+        match self {
+            Self::Quality => 1920,
+            _ => 1600,
+        }
+    }
+}
+
 struct ViewerSession {
     id: u64,
     target: String,
@@ -437,6 +471,12 @@ struct ViewerSession {
     reconnecting: bool,
     reconnect_attempts: usize,
     reconnect_after: Option<Instant>,
+    latency_ms: Option<u64>,
+    quality_choice: Option<ViewerPreset>,
+    auto_preset: ViewerPreset,
+    menu_open: bool,
+    maximized: bool,
+    fullscreen: bool,
 }
 
 enum UpdateTaskEvent {
@@ -471,6 +511,8 @@ struct ViewerStats {
     kbps: f32,
     width: u32,
     height: u32,
+    capture_ms: f32,
+    encode_ms: f32,
 }
 
 pub struct RdeskApp {
@@ -517,6 +559,7 @@ pub struct RdeskApp {
     host_port: Option<u16>,
     host_running: bool,
     host_connected: bool,
+    host_allow_input: bool,
     host_peer: Option<String>,
     host_monitor: String,
     host_stats: ViewerStats,
@@ -548,6 +591,7 @@ pub struct RdeskApp {
     master_dialog_error: Option<String>,
     toasts: Vec<Toast>,
     last_view_only_title: bool,
+    applied_fullscreen: bool,
 }
 
 impl RdeskApp {
@@ -600,6 +644,7 @@ impl RdeskApp {
             host_port: None,
             host_running: false,
             host_connected: false,
+            host_allow_input: true,
             host_peer: None,
             host_monitor: "Display 1".to_string(),
             host_stats: ViewerStats::default(),
@@ -629,6 +674,7 @@ impl RdeskApp {
             master_dialog_error: None,
             toasts: Vec::new(),
             last_view_only_title: false,
+            applied_fullscreen: false,
         }
     }
 
@@ -1084,6 +1130,7 @@ impl RdeskApp {
         }
         self.host_running = false;
         self.host_connected = false;
+        self.host_allow_input = true;
         self.host_peer = None;
         self.host_relay = false;
     }
@@ -1297,10 +1344,11 @@ impl RdeskApp {
                     HostStatusUpdate::Connected {
                         peer,
                         monitor,
-                        allow_input: _,
+                        allow_input,
                     } => {
                         self.host_running = true;
                         self.host_connected = true;
+                        self.host_allow_input = allow_input;
                         self.host_peer = Some(peer);
                         self.host_monitor = monitor;
                     }
@@ -1309,24 +1357,28 @@ impl RdeskApp {
                         kbps,
                         width,
                         height,
-                        allow_input: _,
+                        allow_input,
                     } => {
+                        self.host_allow_input = allow_input;
                         self.host_stats = ViewerStats {
                             fps,
                             kbps,
                             width,
                             height,
+                            ..Default::default()
                         };
                     }
                     HostStatusUpdate::Peer { label } => self.host_peer = Some(label),
-                    HostStatusUpdate::Disconnected { allow_input: _ } => {
+                    HostStatusUpdate::Disconnected { allow_input } => {
                         self.host_connected = false;
+                        self.host_allow_input = allow_input;
                         self.host_peer = None;
                         self.host_stats = ViewerStats::default();
                     }
                     HostStatusUpdate::Stopped => {
                         self.host_running = false;
                         self.host_connected = false;
+                        self.host_allow_input = true;
                         self.host_peer = None;
                         self.host_relay = false;
                     }
@@ -1469,6 +1521,7 @@ impl RdeskApp {
                 }
                 let session_id = self.next_session_id;
                 self.next_session_id += 1;
+                let initial_preset = ViewerPreset::from_config(&self.config.viewer_preset);
                 self.sessions.push(ViewerSession {
                     id: session_id,
                     target,
@@ -1487,6 +1540,7 @@ impl RdeskApp {
                         kbps: 0.0,
                         width: hello.width,
                         height: hello.height,
+                        ..Default::default()
                     },
                     texture: None,
                     frame_size: Some((hello.width, hello.height)),
@@ -1498,6 +1552,12 @@ impl RdeskApp {
                     reconnecting: false,
                     reconnect_attempts: 0,
                     reconnect_after: None,
+                    latency_ms: None,
+                    quality_choice: None,
+                    auto_preset: initial_preset,
+                    menu_open: false,
+                    maximized: false,
+                    fullscreen: false,
                 });
                 self.active_tab = Some(TabId::Session(session_id));
                 self.toast(format!("Connected to {}", hello.hostname), false);
@@ -1527,6 +1587,7 @@ impl RdeskApp {
             }
             ViewerEvent::InputState(_)
             | ViewerEvent::Stats { .. }
+            | ViewerEvent::Latency(_)
             | ViewerEvent::Displays(_, _)
             | ViewerEvent::Info(_)
             | ViewerEvent::Frame(_) => {}
@@ -1602,11 +1663,13 @@ impl RdeskApp {
                     session.approval_code = None;
                     session.input_enabled = hello.input_enabled;
                     session.resume_token = hello.resume_token.clone();
+                    session.latency_ms = None;
                     session.stats = ViewerStats {
                         fps: 0.0,
                         kbps: 0.0,
                         width: hello.width,
                         height: hello.height,
+                        ..Default::default()
                     };
                     session.frame_size = Some((hello.width, hello.height));
                     session.hello = Some(hello);
@@ -1630,6 +1693,9 @@ impl RdeskApp {
                 width,
                 height,
                 input_enabled,
+                capture_ms,
+                encode_ms,
+                secure: _,
             } => {
                 let session = &mut self.sessions[index];
                 session.stats = ViewerStats {
@@ -1637,8 +1703,14 @@ impl RdeskApp {
                     kbps,
                     width,
                     height,
+                    capture_ms,
+                    encode_ms,
                 };
                 session.input_enabled = input_enabled;
+                true
+            }
+            ViewerEvent::Latency(ms) => {
+                self.sessions[index].latency_ms = Some(ms);
                 true
             }
             ViewerEvent::InputState(enabled) => {
@@ -1662,9 +1734,10 @@ impl RdeskApp {
                     session.status = message.clone();
                     session.reconnecting && !session.connected && session.reconnect_after.is_none()
                 };
-                self.toast(message, true);
                 if in_reconnect_attempt {
                     self.fail_reconnect_attempt(id);
+                } else {
+                    self.toast(message, true);
                 }
                 true
             }
@@ -2291,20 +2364,7 @@ impl RdeskApp {
             match key {
                 egui::Key::V => {
                     self.viewer_view_only = !self.viewer_view_only;
-                    let next = self.viewer_view_only;
-                    if next {
-                        for session in &mut self.sessions {
-                            release_session_input(session);
-                        }
-                    }
-                    self.toast(
-                        if next {
-                            "View-only mode enabled for all sessions"
-                        } else {
-                            "Full control enabled for all sessions"
-                        },
-                        false,
-                    );
+                    self.sync_view_only_change();
                 }
                 egui::Key::R => {
                     self.remote_update_enabled = !self.remote_update_enabled;
@@ -2485,6 +2545,152 @@ impl RdeskApp {
                 "rDesk".to_string()
             }));
         }
+    }
+
+    fn active_session_index(&self) -> Option<usize> {
+        let TabId::Session(id) = self.active_tab? else {
+            return None;
+        };
+        self.sessions.iter().position(|session| session.id == id)
+    }
+
+    fn chrome_hidden(&self) -> bool {
+        self.active_session_index()
+            .is_some_and(|index| self.sessions[index].fullscreen || self.sessions[index].maximized)
+    }
+
+    fn sync_view_only_change(&mut self) {
+        let next = self.viewer_view_only;
+        if next {
+            for session in &mut self.sessions {
+                release_session_input(session);
+            }
+        }
+        self.toast(
+            if next {
+                "View-only mode enabled for all sessions"
+            } else {
+                "Full control enabled for all sessions"
+            },
+            false,
+        );
+    }
+
+    fn handle_viewer_hotkeys(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.active_session_index() else {
+            return;
+        };
+        let events = ctx.input(|input| input.events.clone());
+        let mut toggle_fullscreen = false;
+        let mut close_menu = false;
+        let mut exit_fullscreen = false;
+        let mut consume_escape = false;
+        let mut saw_f11 = false;
+        for event in &events {
+            if let egui::Event::Key {
+                key,
+                physical_key,
+                pressed,
+                repeat,
+                ..
+            } = event
+            {
+                let chosen = physical_key.unwrap_or(*key);
+                if chosen == egui::Key::F11 {
+                    saw_f11 = true;
+                    if *pressed && !*repeat {
+                        toggle_fullscreen = true;
+                    }
+                } else if chosen == egui::Key::Escape && *pressed && !*repeat {
+                    if self.sessions[index].menu_open {
+                        close_menu = true;
+                        consume_escape = true;
+                    } else if self.sessions[index].fullscreen {
+                        exit_fullscreen = true;
+                        consume_escape = true;
+                    }
+                }
+            }
+        }
+        if toggle_fullscreen {
+            let session = &mut self.sessions[index];
+            session.menu_open = false;
+            session.fullscreen = !session.fullscreen;
+        } else if close_menu {
+            self.sessions[index].menu_open = false;
+        } else if exit_fullscreen {
+            self.sessions[index].fullscreen = false;
+        }
+        if saw_f11 || consume_escape {
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    let egui::Event::Key {
+                        key, physical_key, ..
+                    } = event
+                    else {
+                        return true;
+                    };
+                    let chosen = physical_key.unwrap_or(*key);
+                    if saw_f11 && chosen == egui::Key::F11 {
+                        return false;
+                    }
+                    if consume_escape && chosen == egui::Key::Escape {
+                        return false;
+                    }
+                    true
+                });
+            });
+        }
+    }
+
+    fn sync_fullscreen(&mut self, ctx: &egui::Context) {
+        let desired = self
+            .active_session_index()
+            .is_some_and(|index| self.sessions[index].fullscreen);
+        if desired != self.applied_fullscreen {
+            self.applied_fullscreen = desired;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(desired));
+        }
+    }
+
+    fn connection_indicator(&self, ctx: &egui::Context) {
+        let visible = self.host_connected
+            && self.host_allow_input
+            && self.host_stats.width > 0
+            && self.host_stats.height > 0;
+        if !visible {
+            return;
+        }
+        let peer = self
+            .host_peer
+            .clone()
+            .filter(|value| !value.trim().is_empty());
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("rDesk connection")
+            .with_inner_size([360.0, 78.0])
+            .with_min_inner_size([360.0, 78.0])
+            .with_max_inner_size([360.0, 78.0])
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_window_level(egui::WindowLevel::AlwaysOnTop)
+            .with_taskbar(false)
+            .with_active(false)
+            .with_mouse_passthrough(true)
+            .with_has_shadow(false)
+            .with_close_button(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false);
+        if let Some(size) = ctx.input(|input| input.viewport().monitor_size) {
+            if size.x >= 378.0 && size.y >= 96.0 {
+                builder =
+                    builder.with_position(egui::pos2(size.x - 360.0 - 18.0, size.y - 78.0 - 18.0));
+            }
+        }
+        let indicator_id = egui::ViewportId::from_hash_of("rdesk-connection-indicator");
+        ctx.show_viewport_deferred(indicator_id, builder, move |ui, _class| {
+            draw_connection_indicator(ui, peer.as_deref());
+        });
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
@@ -5269,12 +5475,19 @@ impl RdeskApp {
         }
     }
 
-    fn central_area(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        if !self.sessions.is_empty() || !self.pending_sessions.is_empty() {
+    fn central_area(&mut self, ui: &mut Ui, ctx: &egui::Context, show_tabs: bool) {
+        if show_tabs && (!self.sessions.is_empty() || !self.pending_sessions.is_empty()) {
             self.session_tabs_bar(ui);
         }
         if self.active_tab.is_some() && !self.active_tab_exists() {
             self.select_fallback_tab();
+        }
+        if let Some(TabId::Session(active_id)) = self.active_tab {
+            for session in &mut self.sessions {
+                if session.id != active_id {
+                    session.menu_open = false;
+                }
+            }
         }
         match self.active_tab {
             Some(TabId::Session(id)) => {
@@ -5285,8 +5498,10 @@ impl RdeskApp {
                         &mut self.sessions[index],
                         &mut self.viewer_view_only,
                     );
-                    if matches!(action, ViewerAction::Close) {
-                        self.close_session(id);
+                    match action {
+                        ViewerAction::Close => self.close_session(id),
+                        ViewerAction::ViewOnlyToggled => self.sync_view_only_change(),
+                        ViewerAction::None => {}
                     }
                 } else {
                     self.select_fallback_tab();
@@ -5401,6 +5616,10 @@ impl RdeskApp {
 }
 
 impl eframe::App for RdeskApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.process_host_events();
@@ -5409,6 +5628,8 @@ impl eframe::App for RdeskApp {
         self.process_reconnects();
         self.process_background_events();
         self.handle_hidden_hotkeys(&ctx);
+        self.handle_viewer_hotkeys(&ctx);
+        self.sync_fullscreen(&ctx);
         if self.remote_update_enabled
             && self.page == Page::Home
             && self.home_tab == HomeTab::Relay
@@ -5426,22 +5647,26 @@ impl eframe::App for RdeskApp {
             self.select_fallback_tab();
         }
 
-        egui::Panel::left("rdesk-sidebar")
-            .exact_size(234.0)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme_sidebar())
-                    .inner_margin(Margin::symmetric(15, 15)),
-            )
-            .show(ui, |ui| self.sidebar(ui));
+        let hide_chrome = self.chrome_hidden();
+        if !hide_chrome {
+            egui::Panel::left("rdesk-sidebar")
+                .exact_size(234.0)
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme_sidebar())
+                        .inner_margin(Margin::symmetric(15, 15)),
+                )
+                .show(ui, |ui| self.sidebar(ui));
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(theme_bg())
                     .inner_margin(Margin::same(0)),
             )
-            .show(ui, |ui| self.central_area(ui, &ctx));
+            .show(ui, |ui| self.central_area(ui, &ctx, !hide_chrome));
+        self.sync_fullscreen(&ctx);
         self.approval_modal(&ctx);
         self.master_password_modal(&ctx);
         self.host_confirm_modal(&ctx);
@@ -5450,6 +5675,7 @@ impl eframe::App for RdeskApp {
         self.address_dialog_modal(&ctx);
         self.address_delete_modal(&ctx);
         self.toasts(&ctx);
+        self.connection_indicator(&ctx);
         if self.host_handle.is_some()
             || !self.sessions.is_empty()
             || !self.pending_sessions.is_empty()
@@ -5462,17 +5688,6 @@ impl eframe::App for RdeskApp {
             || !self.toasts.is_empty()
         {
             ctx.request_repaint_after(Duration::from_millis(250));
-        }
-    }
-}
-
-impl ViewerSession {
-    fn send_input(&self, message: ClientMsg, view_only: bool) {
-        if view_only || !self.connected || self.reconnecting || !self.input_enabled {
-            return;
-        }
-        if let Some(handle) = self.handle.as_ref() {
-            handle.send(message);
         }
     }
 }
@@ -5670,272 +5885,1808 @@ fn host_context_menu(ui: &mut Ui, host_id: &str) -> Option<HostMenuAction> {
     action
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewerIcon {
+    Sliders,
+    ChevronUp,
+    Fullscreen,
+    Shrink,
+    Maximize,
+    Minimize,
+    Close,
+    EyeOff,
+    Keyboard,
+    MousePointer,
+}
+
+fn draw_viewer_icon(
+    painter: &egui::Painter,
+    icon: ViewerIcon,
+    center: egui::Pos2,
+    color: Color32,
+    size: f32,
+) {
+    let scale = size / 16.0;
+    let stroke = Stroke::new((1.45 * scale).max(1.05), color);
+    let p = |x: f32, y: f32| center + egui::vec2(x, y) * scale;
+    match icon {
+        ViewerIcon::Sliders => {
+            for (index, y) in [-4.2_f32, 0.0, 4.2].iter().enumerate() {
+                painter.line_segment(
+                    [p(-6.5, *y), p(6.5, *y)],
+                    Stroke::new((1.25 * scale).max(1.0), color),
+                );
+                let knob_x = match index {
+                    0 => -2.4,
+                    1 => 2.8,
+                    _ => -1.0,
+                };
+                painter.circle_filled(p(knob_x, *y), 1.45 * scale, color);
+            }
+        }
+        ViewerIcon::ChevronUp => {
+            painter.add(egui::Shape::line(
+                vec![p(-4.5, 2.0), p(0.0, -2.4), p(4.5, 2.0)],
+                Stroke::new((1.65 * scale).max(1.1), color),
+            ));
+        }
+        ViewerIcon::Fullscreen => {
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                painter.line_segment([p(6.0 * sx, 6.0 * sy), p(2.6 * sx, 6.0 * sy)], stroke);
+                painter.line_segment([p(6.0 * sx, 6.0 * sy), p(6.0 * sx, 2.6 * sy)], stroke);
+            }
+        }
+        ViewerIcon::Shrink | ViewerIcon::Minimize => {
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                painter.line_segment([p(6.2 * sx, 6.2 * sy), p(2.6 * sx, 2.6 * sy)], stroke);
+                painter.line_segment([p(2.6 * sx, 2.6 * sy), p(5.0 * sx, 2.6 * sy)], stroke);
+                painter.line_segment([p(2.6 * sx, 2.6 * sy), p(2.6 * sx, 5.0 * sy)], stroke);
+            }
+        }
+        ViewerIcon::Maximize => {
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                painter.line_segment([p(2.4 * sx, 2.4 * sy), p(6.0 * sx, 6.0 * sy)], stroke);
+                painter.line_segment([p(6.0 * sx, 6.0 * sy), p(3.6 * sx, 6.0 * sy)], stroke);
+                painter.line_segment([p(6.0 * sx, 6.0 * sy), p(6.0 * sx, 3.6 * sy)], stroke);
+            }
+        }
+        ViewerIcon::Close => {
+            painter.line_segment([p(-5.0, -5.0), p(5.0, 5.0)], stroke);
+            painter.line_segment([p(-5.0, 5.0), p(5.0, -5.0)], stroke);
+        }
+        ViewerIcon::EyeOff => {
+            let mut points = Vec::with_capacity(26);
+            for step in 0..=12 {
+                let x = -7.0 + 14.0 * (step as f32 / 12.0);
+                let y = -4.2 * (1.0 - (x / 7.0).powi(2));
+                points.push(center + egui::vec2(x, y) * scale);
+            }
+            for step in (0..=12).rev() {
+                let x = -7.0 + 14.0 * (step as f32 / 12.0);
+                let y = 4.2 * (1.0 - (x / 7.0).powi(2));
+                points.push(center + egui::vec2(x, y) * scale);
+            }
+            painter.add(egui::Shape::closed_line(points, stroke));
+            painter.circle_filled(center, 2.2 * scale, color);
+            painter.line_segment(
+                [p(-6.8, 6.8), p(6.8, -6.8)],
+                Stroke::new((1.55 * scale).max(1.15), color),
+            );
+        }
+        ViewerIcon::Keyboard => {
+            let body = egui::Rect::from_center_size(center, egui::vec2(14.0, 9.5) * scale);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same((2.0 * scale).round().max(1.0) as u8),
+                stroke,
+                StrokeKind::Inside,
+            );
+            for row in 0..2 {
+                let y = -1.9 + row as f32 * 2.2;
+                for index in 0..4 {
+                    let x = -4.2 + index as f32 * 2.8;
+                    painter.circle_filled(p(x, y), 0.75 * scale, color);
+                }
+            }
+            painter.line_segment([p(-2.0, 2.4), p(2.0, 2.4)], stroke);
+        }
+        ViewerIcon::MousePointer => {
+            let cursor = vec![
+                p(-3.0, -6.0),
+                p(4.2, 0.8),
+                p(0.4, 1.2),
+                p(2.6, 5.2),
+                p(0.7, 6.2),
+                p(-1.5, 2.1),
+                p(-3.0, 4.0),
+            ];
+            painter.add(egui::Shape::convex_polygon(cursor, color, Stroke::NONE));
+        }
+    }
+}
+
+fn draw_viewer_spinner(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    color: Color32,
+    time: f64,
+    width: f32,
+) {
+    let start = (time * 1.6) % std::f64::consts::TAU;
+    let sweep = std::f64::consts::TAU * 0.75;
+    let points: Vec<egui::Pos2> = (0..=26)
+        .map(|step| {
+            let angle = start + sweep * (step as f64 / 26.0);
+            center + egui::vec2(angle.cos() as f32, angle.sin() as f32) * radius
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(width, color)));
+}
+
+fn draw_connection_indicator(ui: &mut Ui, peer: Option<&str>) {
+    ui.ctx().request_repaint_after(Duration::from_millis(80));
+    let rect = ui.max_rect();
+    let painter = ui.painter().clone();
+    painter.rect(
+        rect,
+        CornerRadius::same(14),
+        Color32::from_rgba_unmultiplied(18, 22, 29, 240),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(69, 212, 131, 97)),
+        StrokeKind::Inside,
+    );
+    let logo_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 14.0, rect.center().y - 15.0),
+        egui::vec2(30.0, 30.0),
+    );
+    draw_logo_mark(&painter, logo_rect, Color32::from_rgb(18, 124, 255));
+    let time = ui.input(|input| input.time);
+    let phase = ((time * std::f64::consts::TAU / 1.8).sin() as f32 * 0.5 + 0.5).clamp(0.0, 1.0);
+    let dot_center = egui::pos2(logo_rect.right() - 4.0, logo_rect.bottom() - 4.0);
+    painter.circle_stroke(
+        dot_center,
+        6.5 + phase * 1.5,
+        Stroke::new(
+            2.0,
+            Color32::from_rgba_unmultiplied(69, 212, 131, (12.0 + 26.0 * (1.0 - phase)) as u8),
+        ),
+    );
+    painter.circle_filled(dot_center, 5.0, Color32::from_rgb(18, 22, 29));
+    painter.circle_filled(dot_center, 3.0, Color32::from_rgb(69, 212, 131));
+
+    let title_galley = painter.layout_no_wrap(
+        "Remote control active".to_string(),
+        egui::FontId::proportional(13.0),
+        Color32::from_rgb(241, 243, 248),
+    );
+    let subtitle = match peer {
+        Some(name) => format!("{name} · Full control"),
+        None => "A remote viewer is connected with full control".to_string(),
+    };
+    let subtitle_color = Color32::from_rgb(169, 180, 196);
+    let title_x = logo_rect.right() + 11.0;
+    let title_y = rect.center().y - (title_galley.size().y + 3.0 + 13.0) / 2.0;
+    painter.galley(
+        egui::pos2(title_x, title_y),
+        title_galley.clone(),
+        Color32::from_rgb(241, 243, 248),
+    );
+    let brand_galley = painter.layout_no_wrap(
+        "rDesk".to_string(),
+        egui::FontId::proportional(9.0),
+        Color32::from_rgb(198, 207, 219),
+    );
+    let brand_width = brand_galley.size().x + 12.0;
+    let brand_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.right() - 14.0 - brand_width, rect.top() + 12.0),
+        egui::vec2(brand_width, 16.0),
+    );
+    painter.rect(
+        brand_rect,
+        CornerRadius::same(8),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 15),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 31)),
+        StrokeKind::Inside,
+    );
+    painter.galley(
+        egui::pos2(
+            brand_rect.center().x - brand_galley.size().x / 2.0,
+            brand_rect.center().y - brand_galley.size().y / 2.0,
+        ),
+        brand_galley,
+        Color32::from_rgb(198, 207, 219),
+    );
+    let max_width = (brand_rect.left() - 10.0 - title_x).max(60.0);
+    let subtitle_galley = ellipsize(
+        &painter,
+        &subtitle,
+        egui::FontId::proportional(10.5),
+        subtitle_color,
+        max_width,
+    );
+    painter.galley(
+        egui::pos2(title_x, title_y + title_galley.size().y + 3.0),
+        subtitle_galley,
+        subtitle_color,
+    );
+}
+
+fn draw_logo_mark(painter: &egui::Painter, rect: egui::Rect, fill: Color32) {
+    let size = rect.width();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same((size * 0.25).round().clamp(2.0, 24.0) as u8),
+        fill,
+    );
+    let white = Color32::WHITE;
+    let monitor = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + size * 0.22, rect.top() + size * 0.26),
+        egui::vec2(size * 0.56, size * 0.4),
+    );
+    painter.rect_stroke(
+        monitor,
+        CornerRadius::same((size * 0.06).round().clamp(1.0, 6.0) as u8),
+        Stroke::new((size * 0.052).max(1.4), white),
+        StrokeKind::Inside,
+    );
+    let stem_x = rect.center().x;
+    let stem_bottom = rect.top() + size * 0.78;
+    let stand_stroke = Stroke::new((size * 0.052).max(1.4), white);
+    painter.line_segment(
+        [
+            egui::pos2(stem_x, monitor.bottom()),
+            egui::pos2(stem_x, stem_bottom),
+        ],
+        stand_stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(stem_x - size * 0.16, stem_bottom),
+            egui::pos2(stem_x + size * 0.16, stem_bottom),
+        ],
+        stand_stroke,
+    );
+    let dot_center = egui::pos2(rect.center().x, rect.top() + size * 0.46);
+    painter.circle_filled(dot_center, size * 0.081, white);
+    painter.circle_filled(dot_center, size * 0.034, fill);
+}
+
+fn paint_viewer_stage_background(painter: &egui::Painter, rect: egui::Rect, view_only: bool) {
+    let (center, edge) = if view_only {
+        (Color32::from_rgb(39, 27, 10), Color32::from_rgb(11, 8, 4))
+    } else {
+        (Color32::from_rgb(24, 27, 38), Color32::from_rgb(7, 8, 11))
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.center(), center);
+    let corners = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    for corner in corners {
+        mesh.colored_vertex(corner, edge);
+    }
+    for index in 0..4u32 {
+        mesh.add_triangle(0, index + 1, (index + 1) % 4 + 1);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    let dot_alpha = if view_only { 3 } else { 4 };
+    let dot = Color32::from_rgba_unmultiplied(255, 255, 255, dot_alpha);
+    let mut y = rect.top() + 11.0;
+    while y < rect.bottom() {
+        let mut x = rect.left() + 11.0;
+        while x < rect.right() {
+            painter.circle_filled(egui::pos2(x, y), 0.7, dot);
+            x += 22.0;
+        }
+        y += 22.0;
+    }
+}
+
+fn format_resolution(width: u32, height: u32) -> String {
+    if width > 0 && height > 0 {
+        format!("{width} × {height}")
+    } else {
+        "—".to_string()
+    }
+}
+
+fn format_rate(kbps: f32) -> String {
+    if !kbps.is_finite() || kbps <= 0.0 {
+        return "0 Mbps".to_string();
+    }
+    let mbps = kbps / 1000.0;
+    if mbps < 1.0 {
+        format!("{} Kbps", kbps.round())
+    } else if mbps >= 10.0 {
+        format!("{} Mbps", mbps.round() as i64)
+    } else {
+        let rounded = (mbps * 10.0).round() / 10.0;
+        format!("{rounded:.1} Mbps")
+    }
+}
+
+fn format_app_version(version: &str) -> String {
+    let trimmed = version.trim();
+    if let Some(rest) = trimmed.strip_prefix("1.0.") {
+        if !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()) {
+            return format!("build {rest}");
+        }
+    }
+    format!("v{trimmed}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VersionHealth {
+    Current,
+    Warning,
+    Danger,
+}
+
+fn version_health(version: &str, current: &str) -> VersionHealth {
+    if version.trim().is_empty() || current.trim().is_empty() || !is_older_version(version, current)
+    {
+        return VersionHealth::Current;
+    }
+    let remote = parse_version(version);
+    let local = parse_version(current);
+    if remote.is_empty() || local.is_empty() {
+        return VersionHealth::Current;
+    }
+    if remote.first().copied().unwrap_or(0) < local.first().copied().unwrap_or(0)
+        || remote.get(1).copied().unwrap_or(0) < local.get(1).copied().unwrap_or(0)
+    {
+        VersionHealth::Danger
+    } else {
+        VersionHealth::Warning
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn viewer_overlay_card(
+    ui: &mut Ui,
+    stage_rect: egui::Rect,
+    session_id: u64,
+    title: &str,
+    body: &str,
+    detail: &str,
+    detail_color: Color32,
+    button_label: &str,
+    spinner: bool,
+    error: bool,
+) -> bool {
+    let time = ui.input(|input| input.time);
+    let painter = ui.painter_at(stage_rect);
+    painter.rect_filled(
+        stage_rect,
+        0.0,
+        Color32::from_rgba_unmultiplied(6, 7, 10, 184),
+    );
+
+    let title_font = egui::FontId::proportional(18.0);
+    let body_font = egui::FontId::proportional(11.5);
+    let detail_font = egui::FontId::proportional(9.5);
+    let button_font = egui::FontId::proportional(11.5);
+    let body_galley = painter.layout(
+        body.to_string(),
+        body_font,
+        Color32::from_rgb(141, 146, 159),
+        320.0,
+    );
+    let detail_galley = painter.layout_no_wrap(
+        detail.to_string(),
+        detail_font,
+        Color32::from_rgb(141, 146, 159),
+    );
+    let button_galley = painter.layout_no_wrap(
+        button_label.to_string(),
+        button_font,
+        Color32::from_rgb(230, 234, 241),
+    );
+    let title_height = 22.0;
+    let body_height = body_galley.size().y;
+    let detail_height = 24.0;
+    let button_height = 32.0;
+    let content_height = 50.0
+        + 14.0
+        + title_height
+        + 7.0
+        + body_height
+        + 15.0
+        + detail_height
+        + 18.0
+        + button_height;
+    let card_width = (stage_rect.width() - 40.0).clamp(280.0, 410.0);
+    let card_height = (content_height + 56.0).min(stage_rect.height() - 20.0);
+    let card_rect =
+        egui::Rect::from_center_size(stage_rect.center(), egui::vec2(card_width, card_height));
+    for (offset, alpha) in [(10.0, 26u8), (5.0, 38u8), (1.0, 56u8)] {
+        painter.rect_filled(
+            card_rect
+                .translate(egui::vec2(0.0, offset * 0.6))
+                .expand(offset),
+            CornerRadius::same(22),
+            Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
+        );
+    }
+    painter.rect(
+        card_rect,
+        CornerRadius::same(16),
+        Color32::from_rgb(28, 30, 38),
+        Stroke::new(1.0, Color32::from_rgb(52, 54, 65)),
+        StrokeKind::Inside,
+    );
+
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(card_rect.center().x, card_rect.top() + 28.0 + 25.0),
+        egui::vec2(50.0, 50.0),
+    );
+    painter.rect(
+        icon_rect,
+        CornerRadius::same(13),
+        Color32::from_rgba_unmultiplied(0, 113, 255, 28),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 113, 255, 56)),
+        StrokeKind::Inside,
+    );
+    if spinner {
+        draw_viewer_spinner(
+            &painter,
+            icon_rect.center(),
+            10.5,
+            Color32::from_rgb(111, 168, 255),
+            time,
+            2.4,
+        );
+    } else if error {
+        draw_viewer_icon(
+            &painter,
+            ViewerIcon::Close,
+            icon_rect.center(),
+            Color32::from_rgb(255, 143, 154),
+            22.0,
+        );
+    } else {
+        draw_viewer_icon(
+            &painter,
+            ViewerIcon::Fullscreen,
+            icon_rect.center(),
+            Color32::from_rgb(111, 168, 255),
+            22.0,
+        );
+    }
+
+    let mut cursor_y = card_rect.top() + 28.0 + 50.0 + 14.0;
+    let title_galley = painter.layout_no_wrap(
+        title.to_string(),
+        title_font,
+        Color32::from_rgb(241, 243, 248),
+    );
+    painter.galley(
+        egui::pos2(
+            card_rect.center().x - title_galley.size().x / 2.0,
+            cursor_y + (title_height - title_galley.size().y) / 2.0,
+        ),
+        title_galley,
+        Color32::from_rgb(241, 243, 248),
+    );
+    cursor_y += title_height + 7.0;
+    painter.galley(
+        egui::pos2(card_rect.center().x - body_galley.size().x / 2.0, cursor_y),
+        body_galley.clone(),
+        Color32::from_rgb(141, 146, 159),
+    );
+    cursor_y += body_height + 15.0;
+
+    let detail_width = 10.0 + 7.0 + 7.0 + detail_galley.size().x + 10.0;
+    let detail_rect = egui::Rect::from_center_size(
+        egui::pos2(card_rect.center().x, cursor_y + detail_height / 2.0),
+        egui::vec2(detail_width, detail_height),
+    );
+    painter.rect(
+        detail_rect,
+        CornerRadius::same(12),
+        Color32::TRANSPARENT,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
+        StrokeKind::Inside,
+    );
+    painter.circle_filled(
+        egui::pos2(detail_rect.left() + 10.0 + 3.5, detail_rect.center().y),
+        3.5,
+        detail_color,
+    );
+    painter.galley(
+        egui::pos2(
+            detail_rect.left() + 10.0 + 7.0 + 7.0,
+            detail_rect.center().y - detail_galley.size().y / 2.0,
+        ),
+        detail_galley,
+        Color32::from_rgb(141, 146, 159),
+    );
+    cursor_y += detail_height + 18.0;
+
+    let button_width = (button_galley.size().x + 30.0).max(78.0);
+    let button_rect = egui::Rect::from_center_size(
+        egui::pos2(card_rect.center().x, cursor_y + button_height / 2.0),
+        egui::vec2(button_width, button_height),
+    );
+    let response = ui.interact(
+        button_rect,
+        ui.make_persistent_id(("viewer-overlay-button", session_id)),
+        Sense::click(),
+    );
+    let hovered = response.hovered();
+    painter.rect(
+        button_rect,
+        CornerRadius::same(9),
+        if hovered {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+        },
+        Stroke::new(
+            1.0,
+            if hovered {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 61)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 41)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    painter.galley(
+        egui::pos2(
+            button_rect.center().x - button_galley.size().x / 2.0,
+            button_rect.center().y - button_galley.size().y / 2.0,
+        ),
+        button_galley,
+        Color32::from_rgb(230, 234, 241),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.clicked()
+}
+
+fn paint_viewer_text(
+    painter: &egui::Painter,
+    x: f32,
+    center_y: f32,
+    text: &str,
+    size: f32,
+    color: Color32,
+) -> (f32, f32) {
+    let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), color);
+    let width = galley.size().x;
+    let height = galley.size().y;
+    painter.galley(egui::pos2(x, center_y - height / 2.0), galley, color);
+    (width, height)
+}
+
+fn paint_viewer_dot(painter: &egui::Painter, x: f32, center_y: f32, color: Color32) -> f32 {
+    let (width, _) = paint_viewer_text(painter, x, center_y, "·", 9.5, color);
+    width
+}
+
+#[allow(clippy::too_many_arguments)]
+fn viewer_chrome_button(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    right: f32,
+    center_y: f32,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    icon: ViewerIcon,
+    label: &str,
+    active: bool,
+    view_only: bool,
+    tooltip: &str,
+    chevron: bool,
+) -> (egui::Response, egui::Rect) {
+    let text_galley = painter.layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(9.5),
+        Color32::WHITE,
+    );
+    let text_w = text_galley.size().x;
+    let width = 7.0 + 13.0 + 5.0 + text_w + if chevron { 4.0 + 10.0 } else { 0.0 } + 7.0;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(right - width, center_y - 11.0),
+        egui::vec2(width, 22.0),
+    );
+    let response = ui
+        .interact(rect, ui.make_persistent_id(id_salt), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hot = active || response.hovered();
+    let (fill, border, text_color, icon_color) = if view_only {
+        (
+            if hot {
+                Color32::from_rgba_unmultiplied(255, 185, 75, 56)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 185, 75, 31)
+            },
+            if hot {
+                Color32::from_rgba_unmultiplied(255, 196, 92, 179)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 185, 75, 107)
+            },
+            if hot {
+                Color32::from_rgb(255, 242, 214)
+            } else {
+                Color32::from_rgb(255, 224, 168)
+            },
+            Color32::from_rgb(255, 197, 107),
+        )
+    } else {
+        (
+            if hot {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 31)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 15)
+            },
+            if hot {
+                Color32::from_rgba_unmultiplied(90, 164, 255, 128)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+            },
+            if hot {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(215, 221, 232)
+            },
+            Color32::from_rgb(138, 184, 248),
+        )
+    };
+    painter.rect(
+        rect,
+        CornerRadius::same(6),
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    draw_viewer_icon(
+        painter,
+        icon,
+        egui::pos2(rect.left() + 7.0 + 6.5, center_y),
+        icon_color,
+        13.0,
+    );
+    let text_x = rect.left() + 7.0 + 13.0 + 5.0;
+    painter.galley(
+        egui::pos2(text_x, center_y - text_galley.size().y / 2.0),
+        text_galley,
+        text_color,
+    );
+    if chevron {
+        draw_viewer_icon(
+            painter,
+            ViewerIcon::ChevronUp,
+            egui::pos2(text_x + text_w + 4.0 + 5.0, center_y - 0.5),
+            icon_color,
+            10.0,
+        );
+    }
+    (response.on_hover_text(tooltip), rect)
+}
+
+fn viewer_menu_separator(ui: &mut Ui, view_only: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(240.0, 9.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.left() + 2.0, rect.center().y),
+            egui::pos2(rect.right() - 2.0, rect.center().y),
+        ],
+        Stroke::new(
+            1.0,
+            if view_only {
+                Color32::from_rgba_unmultiplied(255, 185, 75, 36)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+            },
+        ),
+    );
+}
+
+fn viewer_menu_item(
+    ui: &mut Ui,
+    icon: ViewerIcon,
+    label: &str,
+    view_only: bool,
+    danger: bool,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(240.0, 32.0), Sense::click());
+    let hovered = response.hovered();
+    let painter = ui.painter_at(rect);
+    if hovered {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(7),
+            if view_only {
+                Color32::from_rgba_unmultiplied(255, 185, 75, 36)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+            },
+        );
+    }
+    let color = if danger {
+        Color32::from_rgb(255, 143, 154)
+    } else if view_only {
+        if hovered {
+            Color32::from_rgb(255, 242, 214)
+        } else {
+            Color32::from_rgb(255, 230, 184)
+        }
+    } else if hovered {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(230, 234, 241)
+    };
+    let icon_color = if danger {
+        color
+    } else {
+        Color32::from_rgb(138, 184, 248)
+    };
+    draw_viewer_icon(
+        &painter,
+        icon,
+        egui::pos2(rect.left() + 9.0 + 7.0, rect.center().y),
+        icon_color,
+        14.0,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 9.0 + 14.0 + 9.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(11.0),
+        color,
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.clicked()
+}
+
+fn viewer_select_visuals(view_only: bool) -> egui::Visuals {
+    let mut visuals = egui::Visuals::dark();
+    let fill = Color32::from_rgb(16, 18, 24);
+    let border = Color32::from_rgba_unmultiplied(255, 255, 255, 46);
+    visuals.window_fill = if view_only {
+        Color32::from_rgb(36, 24, 5)
+    } else {
+        Color32::from_rgb(25, 27, 34)
+    };
+    visuals.panel_fill = visuals.window_fill;
+    visuals.window_stroke = Stroke::new(
+        1.0,
+        if view_only {
+            Color32::from_rgba_unmultiplied(255, 185, 75, 107)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 41)
+        },
+    );
+    visuals.extreme_bg_color = fill;
+    visuals.widgets.inactive.bg_fill = fill;
+    visuals.widgets.inactive.weak_bg_fill = fill;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(241, 243, 248));
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(24, 28, 37);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(24, 28, 37);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(90, 164, 255));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.open.bg_fill = fill;
+    visuals.widgets.open.weak_bg_fill = fill;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, Color32::from_rgb(90, 164, 255));
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(90, 164, 255, 64);
+    visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals
+}
+
+fn viewer_select_row(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug + Clone + Send + Sync + 'static,
+    label: &str,
+    options: &[String],
+    selected: usize,
+    view_only: bool,
+) -> Option<usize> {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(240.0, 34.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let label_text = label.to_uppercase();
+    let label_galley = painter.layout_no_wrap(
+        label_text,
+        egui::FontId::proportional(9.5),
+        Color32::from_rgb(181, 191, 206),
+    );
+    let label_w = label_galley.size().x;
+    painter.galley(
+        egui::pos2(
+            rect.left() + 9.0,
+            rect.center().y - label_galley.size().y / 2.0,
+        ),
+        label_galley,
+        Color32::from_rgb(181, 191, 206),
+    );
+    let select_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 9.0 + label_w + 12.0, rect.top() + 4.0),
+        egui::pos2(rect.right() - 9.0, rect.bottom() - 4.0),
+    );
+    let mut chosen = selected;
+    let mut changed = false;
+    let visuals = viewer_select_visuals(view_only);
+    let popup_visuals = visuals.clone();
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(select_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.style_mut().visuals = visuals;
+            ui.spacing_mut().interact_size.y = 26.0;
+            let label_now = options.get(chosen).cloned().unwrap_or_default();
+            egui::ComboBox::from_id_salt(id_salt)
+                .selected_text(
+                    RichText::new(label_now)
+                        .size(10.0)
+                        .color(Color32::from_rgb(241, 243, 248)),
+                )
+                .width(select_rect.width())
+                .popup_style(egui::style::StyleModifier::new(move |style| {
+                    style.visuals = popup_visuals.clone();
+                }))
+                .show_ui(ui, |ui| {
+                    for (index, option) in options.iter().enumerate() {
+                        let selected_now = index == chosen;
+                        if ui
+                            .selectable_label(
+                                selected_now,
+                                RichText::new(option.clone())
+                                    .size(10.0)
+                                    .color(Color32::from_rgb(241, 243, 248)),
+                            )
+                            .clicked()
+                        {
+                            chosen = index;
+                            changed = true;
+                        }
+                    }
+                });
+        },
+    );
+    changed.then_some(chosen)
+}
+
+fn viewer_toggle_switch(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    checked: bool,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+) -> bool {
+    let response = ui
+        .interact(rect, ui.make_persistent_id(id_salt), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter_at(rect);
+    let fill = if checked {
+        Color32::from_rgb(24, 131, 246)
+    } else {
+        Color32::from_rgb(45, 50, 62)
+    };
+    let border = if checked {
+        Color32::from_rgb(56, 141, 255)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 46)
+    };
+    painter.rect(
+        rect,
+        CornerRadius::same(11),
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let knob_x = if checked {
+        rect.right() - 11.0
+    } else {
+        rect.left() + 11.0
+    };
+    painter.circle_filled(egui::pos2(knob_x, rect.center().y), 8.0, Color32::WHITE);
+    response.clicked()
+}
+
+fn draw_viewer_controls_menu(
+    ctx: &egui::Context,
+    session: &mut ViewerSession,
+    view_only: &mut bool,
+    controls_rect: egui::Rect,
+) -> ViewerAction {
+    if !session.menu_open {
+        return ViewerAction::None;
+    }
+    let old_view_only = *view_only;
+    let session_id = session.id;
+    let initial_view_only = *view_only;
+    let auto_preset = session.auto_preset;
+    let initial_quality = match session.quality_choice {
+        None => 0usize,
+        Some(ViewerPreset::Speed) => 1,
+        Some(ViewerPreset::Balanced) => 2,
+        Some(ViewerPreset::Quality) => 3,
+    };
+    let displays = session.displays.clone();
+    let selected_display_index = session
+        .selected_display
+        .and_then(|selected| {
+            displays
+                .iter()
+                .position(|display| display.index == selected)
+        })
+        .unwrap_or(0);
+    let quality_options = vec![
+        format!("Adaptive — {}", auto_preset.label()),
+        format!("Speed · {} fps", ViewerPreset::Speed.fps()),
+        format!("Balanced · {} fps", ViewerPreset::Balanced.fps()),
+        format!("Quality · {} fps", ViewerPreset::Quality.fps()),
+    ];
+    let display_options: Vec<String> = displays.iter().map(display_label).collect();
+    let mut toggle_view_only = false;
+    let mut set_quality: Option<usize> = None;
+    let mut set_display: Option<usize> = None;
+    let mut close_menu = false;
+    let mut toggle_maximized = false;
+    let mut toggle_fullscreen = false;
+    let mut disconnect = false;
+
+    let area = egui::Area::new(egui::Id::unique(("viewer-controls-menu", session_id)))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::RIGHT_BOTTOM, [-16.0, -32.0])
+        .movable(false)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(if initial_view_only {
+                    Color32::from_rgb(36, 24, 5)
+                } else {
+                    Color32::from_rgb(25, 27, 34)
+                })
+                .stroke(Stroke::new(
+                    1.0,
+                    if initial_view_only {
+                        Color32::from_rgba_unmultiplied(255, 185, 75, 107)
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 41)
+                    },
+                ))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(6))
+                .show(ui, |ui| {
+                    ui.set_width(240.0);
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+                    let (row_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(240.0, 30.0), Sense::hover());
+                    let painter = ui.painter_at(row_rect);
+                    let label_galley = painter.layout_no_wrap(
+                        "VIEW ONLY (ALL SESSIONS)".to_string(),
+                        egui::FontId::proportional(9.5),
+                        Color32::from_rgb(181, 191, 206),
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            row_rect.left() + 9.0,
+                            row_rect.center().y - label_galley.size().y / 2.0,
+                        ),
+                        label_galley,
+                        Color32::from_rgb(181, 191, 206),
+                    );
+                    let switch_rect = egui::Rect::from_min_size(
+                        egui::pos2(row_rect.right() - 9.0 - 39.0, row_rect.center().y - 11.0),
+                        egui::vec2(39.0, 22.0),
+                    );
+                    let row_hover = ui.interact(
+                        row_rect,
+                        ui.make_persistent_id(("viewer-menu-view-only-row", session_id)),
+                        Sense::hover(),
+                    );
+                    let _ = row_hover.on_hover_text("Toggle view-only for every session");
+                    if viewer_toggle_switch(
+                        ui,
+                        switch_rect,
+                        initial_view_only,
+                        ("viewer-menu-view-only", session_id),
+                    ) {
+                        toggle_view_only = true;
+                    }
+                    viewer_menu_separator(ui, initial_view_only);
+                    if let Some(choice) = viewer_select_row(
+                        ui,
+                        ("viewer-menu-quality", session_id),
+                        "Quality",
+                        &quality_options,
+                        initial_quality,
+                        initial_view_only,
+                    ) {
+                        set_quality = Some(choice);
+                    }
+                    if displays.len() > 1 {
+                        viewer_menu_separator(ui, initial_view_only);
+                        if let Some(choice) = viewer_select_row(
+                            ui,
+                            ("viewer-menu-display", session_id),
+                            "Display",
+                            &display_options,
+                            selected_display_index,
+                            initial_view_only,
+                        ) {
+                            set_display = Some(choice);
+                        }
+                    }
+                    viewer_menu_separator(ui, initial_view_only);
+                    if viewer_menu_item(
+                        ui,
+                        if session.maximized {
+                            ViewerIcon::Minimize
+                        } else {
+                            ViewerIcon::Maximize
+                        },
+                        if session.maximized {
+                            "Restore app chrome"
+                        } else {
+                            "Maximize remote"
+                        },
+                        initial_view_only,
+                        false,
+                    ) {
+                        toggle_maximized = true;
+                        close_menu = true;
+                    }
+                    if viewer_menu_item(
+                        ui,
+                        if session.fullscreen {
+                            ViewerIcon::Shrink
+                        } else {
+                            ViewerIcon::Fullscreen
+                        },
+                        if session.fullscreen {
+                            "Exit fullscreen"
+                        } else {
+                            "Fullscreen"
+                        },
+                        initial_view_only,
+                        false,
+                    ) {
+                        toggle_fullscreen = true;
+                        close_menu = true;
+                    }
+                    viewer_menu_separator(ui, initial_view_only);
+                    if viewer_menu_item(
+                        ui,
+                        ViewerIcon::Close,
+                        "Disconnect",
+                        initial_view_only,
+                        true,
+                    ) {
+                        disconnect = true;
+                        close_menu = true;
+                    }
+                });
+        });
+    let menu_rect = area.response.rect;
+    let pointer_clicked = ctx.input(|input| input.pointer.any_click());
+    let click_pos = ctx.input(|input| input.pointer.interact_pos());
+    if pointer_clicked
+        && click_pos.is_some_and(|pos| !menu_rect.contains(pos) && !controls_rect.contains(pos))
+    {
+        close_menu = true;
+    }
+    if close_menu {
+        session.menu_open = false;
+    }
+    if toggle_view_only {
+        *view_only = !*view_only;
+        if *view_only {
+            release_session_input(session);
+        }
+    }
+    if toggle_maximized {
+        session.maximized = !session.maximized;
+    }
+    if toggle_fullscreen {
+        session.fullscreen = !session.fullscreen;
+    }
+    if let Some(choice) = set_quality {
+        let next_choice = match choice {
+            0 => None,
+            1 => Some(ViewerPreset::Speed),
+            2 => Some(ViewerPreset::Balanced),
+            _ => Some(ViewerPreset::Quality),
+        };
+        session.quality_choice = next_choice;
+        if let Some(preset) = next_choice {
+            session.auto_preset = preset;
+            if let Some(handle) = session.handle.as_ref() {
+                handle.send(ClientMsg::Start {
+                    fps: preset.fps(),
+                    quality: preset.quality(),
+                    max_width: preset.max_width(),
+                    name: String::new(),
+                    cursor: false,
+                    partial: false,
+                    video: false,
+                    file_v2: false,
+                    file_v3: false,
+                });
+            }
+        }
+    }
+    if let Some(choice) = set_display {
+        if let Some(display) = displays.get(choice) {
+            session.selected_display = Some(display.index);
+            if let Some(handle) = session.handle.as_ref() {
+                handle.send(ClientMsg::SelectDisplay {
+                    index: display.index,
+                });
+            }
+        }
+    }
+    if disconnect {
+        ViewerAction::Close
+    } else if *view_only != old_view_only {
+        ViewerAction::ViewOnlyToggled
+    } else {
+        ViewerAction::None
+    }
+}
+
+fn draw_viewer_statusbar(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    session: &mut ViewerSession,
+    view_only: &mut bool,
+) -> ViewerAction {
+    let status_rect = ui.max_rect();
+    let center_y = status_rect.center().y;
+    let status_bg = if *view_only {
+        Color32::from_rgb(42, 27, 6)
+    } else {
+        Color32::from_rgb(16, 17, 22)
+    };
+    let border_top = if *view_only {
+        Color32::from_rgb(125, 83, 22)
+    } else {
+        Color32::from_rgb(36, 38, 48)
+    };
+    let base = if *view_only {
+        Color32::from_rgb(255, 223, 166)
+    } else {
+        Color32::from_rgb(174, 183, 197)
+    };
+    let sep_color = Color32::from_rgb(86, 92, 107);
+    let painter = ui.painter_at(status_rect);
+    painter.rect_filled(status_rect, 0.0, status_bg);
+    painter.line_segment(
+        [
+            egui::pos2(status_rect.left(), status_rect.top() + 0.5),
+            egui::pos2(status_rect.right(), status_rect.top() + 0.5),
+        ],
+        Stroke::new(1.0, border_top),
+    );
+
+    let stats = &session.stats;
+    let active_preset = session.quality_choice.unwrap_or(session.auto_preset);
+    let stream_text = if session.quality_choice.is_none() {
+        format!("Adaptive · {} stream", active_preset.label())
+    } else {
+        format!("{} stream", active_preset.label())
+    };
+    let resolution = format_resolution(stats.width, stats.height);
+    let fps_text = format!("{} fps", stats.fps.round());
+    let rate_text = format_rate(stats.kbps);
+    let mut x = status_rect.left() + 16.0;
+    let (width, _) = paint_viewer_text(&painter, x, center_y, &resolution, 9.5, base);
+    x += width + 7.0;
+    x += paint_viewer_dot(&painter, x, center_y, sep_color) + 7.0;
+    let (width, _) = paint_viewer_text(&painter, x, center_y, &stream_text, 9.5, base);
+    x += width + 7.0;
+    x += paint_viewer_dot(&painter, x, center_y, sep_color) + 7.0;
+    let fps_start = x;
+    let (width, _) = paint_viewer_text(&painter, x, center_y, &fps_text, 9.5, base);
+    x += width;
+    if !fps_text.is_empty() {
+        let fps_rect = egui::Rect::from_min_max(
+            egui::pos2(fps_start, status_rect.top()),
+            egui::pos2(x, status_rect.bottom()),
+        );
+        let response = ui
+            .interact(
+                fps_rect,
+                ui.make_persistent_id(("viewer-fps", session.id)),
+                Sense::hover(),
+            )
+            .on_hover_text(format!(
+                "Host capture {} ms · encode {} ms",
+                stats.capture_ms.round(),
+                stats.encode_ms.round()
+            ));
+        let _ = response;
+    }
+    x += 7.0;
+    x += paint_viewer_dot(&painter, x, center_y, sep_color) + 7.0;
+    let (width, _) = paint_viewer_text(&painter, x, center_y, &rate_text, 9.5, base);
+    let left_end_x = x + width;
+
+    let controls_label = "Controls";
+    let (controls_response, controls_rect) = viewer_chrome_button(
+        ui,
+        &painter,
+        status_rect.right() - 16.0,
+        center_y,
+        ("viewer-controls", session.id),
+        ViewerIcon::Sliders,
+        controls_label,
+        session.menu_open,
+        *view_only,
+        "Viewer controls",
+        true,
+    );
+    let fullscreen_label = if session.fullscreen {
+        "Exit fullscreen"
+    } else {
+        "Fullscreen"
+    };
+    let (fullscreen_response, fullscreen_rect) = viewer_chrome_button(
+        ui,
+        &painter,
+        controls_rect.left() - 10.0,
+        center_y,
+        ("viewer-fullscreen", session.id),
+        if session.fullscreen {
+            ViewerIcon::Shrink
+        } else {
+            ViewerIcon::Fullscreen
+        },
+        fullscreen_label,
+        session.fullscreen,
+        *view_only,
+        if session.fullscreen {
+            "Exit fullscreen (Esc)"
+        } else {
+            "Go fullscreen (F11)"
+        },
+        false,
+    );
+    if controls_response.clicked() {
+        session.menu_open = !session.menu_open;
+    }
+    if fullscreen_response.clicked() {
+        session.menu_open = false;
+        session.fullscreen = !session.fullscreen;
+    }
+
+    struct MetaItem {
+        pill_icon: Option<ViewerIcon>,
+        text: String,
+        color: Color32,
+        width: f32,
+        tooltip: Option<String>,
+    }
+    let mut meta: Vec<MetaItem> = Vec::new();
+    let meta_text = |text: String, color: Color32, tooltip: Option<String>| {
+        let width = painter
+            .layout_no_wrap(text.clone(), egui::FontId::proportional(9.5), color)
+            .size()
+            .x;
+        MetaItem {
+            pill_icon: None,
+            text,
+            color,
+            width,
+            tooltip,
+        }
+    };
+    if *view_only {
+        let text = "VIEW ONLY".to_string();
+        let text_width = painter
+            .layout_no_wrap(
+                text.clone(),
+                egui::FontId::proportional(9.0),
+                Color32::from_rgb(231, 189, 120),
+            )
+            .size()
+            .x;
+        meta.push(MetaItem {
+            pill_icon: Some(ViewerIcon::EyeOff),
+            text,
+            color: if *view_only {
+                Color32::from_rgb(255, 208, 128)
+            } else {
+                Color32::from_rgb(231, 189, 120)
+            },
+            width: 6.0 + 10.0 + 4.0 + text_width + 6.0,
+            tooltip: None,
+        });
+    }
+    if let Some(ms) = session.latency_ms {
+        meta.push(meta_text(
+            format!("{ms} ms"),
+            base,
+            Some("Measured round-trip time".to_string()),
+        ));
+    }
+    if let Some(hello) = session.hello.as_ref() {
+        if !hello.host_version.trim().is_empty() {
+            let health = version_health(&hello.host_version, rdesk_core::APP_VERSION);
+            let color = match health {
+                VersionHealth::Current => base,
+                VersionHealth::Warning => Color32::from_rgb(240, 184, 90),
+                VersionHealth::Danger => Color32::from_rgb(255, 143, 154),
+            };
+            let tooltip = match health {
+                VersionHealth::Danger => "Host is on a significantly older release",
+                VersionHealth::Warning => "Host is on an older release",
+                VersionHealth::Current => "Host rDesk version",
+            };
+            meta.push(meta_text(
+                format_app_version(&hello.host_version),
+                color,
+                Some(tooltip.to_string()),
+            ));
+        }
+        if !hello.session_id.trim().is_empty() {
+            let short: String = hello.session_id.trim().chars().take(8).collect();
+            meta.push(meta_text(format!("Session {short}"), base, None));
+        }
+        if !hello.peer_addr.trim().is_empty() {
+            let lowered = hello.peer_addr.to_lowercase();
+            let via_relay = lowered.contains("via relay") || lowered.starts_with("relay:");
+            meta.push(meta_text(
+                if via_relay { "Relay" } else { "Direct" }.to_string(),
+                base,
+                None,
+            ));
+        }
+    }
+
+    let meta_right = fullscreen_rect.left() - 10.0;
+    let available = (meta_right - (left_end_x + 15.0)).max(0.0);
+    let dot_width = painter
+        .layout_no_wrap("·".to_string(), egui::FontId::proportional(9.5), sep_color)
+        .size()
+        .x;
+    let meta_total = |items: &[MetaItem]| -> f32 {
+        let items_w: f32 = items.iter().map(|item| item.width).sum();
+        let seps = items.len().saturating_sub(1) as f32;
+        items_w + seps * (7.0 + dot_width + 7.0)
+    };
+    if meta_total(&meta) > available {
+        meta.retain(|item| item.pill_icon.is_some());
+        meta.truncate(1);
+        if meta_total(&meta) > available {
+            meta.clear();
+        }
+    }
+    let total = meta_total(&meta);
+    let mut meta_x = meta_right - total;
+    for (index, item) in meta.iter().enumerate() {
+        if index > 0 {
+            meta_x += 7.0;
+            meta_x += paint_viewer_dot(&painter, meta_x, center_y, sep_color);
+            meta_x += 7.0;
+        }
+        let item_start = meta_x;
+        if item.pill_icon.is_some() {
+            let pill_rect = egui::Rect::from_min_size(
+                egui::pos2(item_start, center_y - 8.0),
+                egui::vec2(item.width, 16.0),
+            );
+            let (border, fill, text_color) = if *view_only {
+                (
+                    Color32::from_rgba_unmultiplied(255, 185, 75, 140),
+                    Color32::from_rgba_unmultiplied(255, 185, 75, 51),
+                    Color32::from_rgb(255, 208, 128),
+                )
+            } else {
+                (
+                    Color32::from_rgba_unmultiplied(229, 163, 59, 77),
+                    Color32::from_rgba_unmultiplied(229, 163, 59, 31),
+                    Color32::from_rgb(231, 189, 120),
+                )
+            };
+            painter.rect(
+                pill_rect,
+                CornerRadius::same(8),
+                fill,
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+            if let Some(icon) = item.pill_icon {
+                draw_viewer_icon(
+                    &painter,
+                    icon,
+                    egui::pos2(pill_rect.left() + 6.0 + 5.0, center_y),
+                    text_color,
+                    10.0,
+                );
+            }
+            let text_galley = painter.layout_no_wrap(
+                item.text.clone(),
+                egui::FontId::proportional(9.0),
+                text_color,
+            );
+            painter.galley(
+                egui::pos2(
+                    pill_rect.left() + 6.0 + 10.0 + 4.0,
+                    center_y - text_galley.size().y / 2.0,
+                ),
+                text_galley,
+                text_color,
+            );
+        } else {
+            paint_viewer_text(&painter, item_start, center_y, &item.text, 9.5, item.color);
+            if let Some(tooltip) = item.tooltip.as_ref() {
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(item_start, center_y - 10.0),
+                    egui::vec2(item.width, 20.0),
+                );
+                let response = ui
+                    .interact(
+                        rect,
+                        ui.make_persistent_id(("viewer-meta", session.id, index)),
+                        Sense::hover(),
+                    )
+                    .on_hover_text(tooltip.clone());
+                let _ = response;
+            }
+        }
+        meta_x += item.width;
+    }
+
+    if session.menu_open {
+        draw_viewer_controls_menu(ctx, session, view_only, controls_rect)
+    } else {
+        let _ = available;
+        ViewerAction::None
+    }
+}
+
 fn draw_viewer_session(
     ui: &mut Ui,
     ctx: &egui::Context,
     session: &mut ViewerSession,
     view_only: &mut bool,
 ) -> ViewerAction {
+    let is_view_only = *view_only;
+    let time = ui.input(|input| input.time);
+    let available = ui.available_size();
+    let status_h = 28.0;
+    let stage_h = (available.y - status_h).max(100.0);
+    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     let mut action = ViewerAction::None;
-    let mut chosen_display = None;
-    egui::Frame::new()
-        .fill(if *view_only {
-            theme_amber_bg()
-        } else {
-            theme_sidebar()
-        })
-        .inner_margin(Margin::symmetric(14, 8))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("← Disconnect").clicked() {
-                    action = ViewerAction::Close;
+    let stage_action = ui
+        .allocate_ui_with_layout(
+            egui::vec2(available.x.max(1.0), stage_h),
+            Layout::top_down(Align::Min),
+            |ui| {
+                let (stage_rect, stage_response) =
+                    ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+                let blocking_overlay =
+                    session.reconnecting || !session.connected || session.error.is_some();
+                if !blocking_overlay
+                    && (stage_response.clicked() || stage_response.drag_started())
+                {
+                    stage_response.request_focus();
                 }
-                if let Some(hello) = &session.hello {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · {}",
-                            hello.hostname,
-                            format_id(&hello.host_id)
-                        ))
-                        .strong()
-                        .color(if *view_only {
-                            theme_amber_text()
+                let focused = stage_response.has_focus();
+                if !focused
+                    && (!session.pressed_keys.is_empty() || !session.pressed_buttons.is_empty())
+                {
+                    release_session_input(session);
+                }
+                let mut stage_action = ViewerAction::None;
+                let painter = ui.painter_at(stage_rect);
+                paint_viewer_stage_background(&painter, stage_rect, is_view_only);
+                let remote_dims = session
+                    .frame_size
+                    .or_else(|| session.hello.as_ref().map(|hello| (hello.width, hello.height)))
+                    .unwrap_or((16, 9));
+                let fit_rect = fit_rect(stage_rect, remote_dims.0 as f32, remote_dims.1 as f32);
+                if let Some(texture) = &session.texture {
+                    painter.image(
+                        texture.id(),
+                        fit_rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                let frame_ready = session.texture.is_some();
+                let live =
+                    session.connected && !session.reconnecting && session.error.is_none();
+                if is_view_only {
+                    painter.rect_stroke(
+                        stage_rect,
+                        CornerRadius::ZERO,
+                        Stroke::new(3.0, Color32::from_rgba_unmultiplied(240, 163, 62, 191)),
+                        StrokeKind::Inside,
+                    );
+                }
+                if live && is_view_only {
+                    let badge_rect = egui::Rect::from_min_max(
+                        egui::pos2(stage_rect.left() + 12.0, stage_rect.top() + 10.0),
+                        egui::pos2(stage_rect.right() - 12.0, stage_rect.top() + 54.0),
+                    );
+                    let title_galley = painter.layout_no_wrap(
+                        "VIEW ONLY MODE".to_string(),
+                        egui::FontId::proportional(13.0),
+                        Color32::from_rgb(255, 197, 107),
+                    );
+                    let detail_galley = painter.layout_no_wrap(
+                        "Input is not being sent to the remote host".to_string(),
+                        egui::FontId::proportional(13.0),
+                        Color32::from_rgb(255, 227, 179),
+                    );
+                    let content_width = 18.0
+                        + 10.0
+                        + title_galley.size().x
+                        + 10.0
+                        + detail_galley.size().x;
+                    painter.rect(
+                        badge_rect.expand(3.0),
+                        CornerRadius::same(15),
+                        Color32::TRANSPARENT,
+                        Stroke::new(3.0, Color32::from_rgba_unmultiplied(229, 163, 59, 46)),
+                        StrokeKind::Inside,
+                    );
+                    painter.rect(
+                        badge_rect,
+                        CornerRadius::same(12),
+                        Color32::from_rgba_unmultiplied(86, 52, 9, 245),
+                        Stroke::new(
+                            2.0,
+                            Color32::from_rgba_unmultiplied(255, 185, 75, 217),
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    let start_x = badge_rect.center().x - content_width / 2.0;
+                    draw_viewer_icon(
+                        &painter,
+                        ViewerIcon::EyeOff,
+                        egui::pos2(start_x + 9.0, badge_rect.center().y),
+                        Color32::from_rgb(255, 197, 107),
+                        18.0,
+                    );
+                    let title_x = start_x + 18.0 + 10.0;
+                    painter.galley(
+                        egui::pos2(
+                            title_x,
+                            badge_rect.center().y - title_galley.size().y / 2.0,
+                        ),
+                        title_galley.clone(),
+                        Color32::from_rgb(255, 197, 107),
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            title_x + title_galley.size().x + 10.0,
+                            badge_rect.center().y - detail_galley.size().y / 2.0,
+                        ),
+                        detail_galley,
+                        Color32::from_rgb(255, 227, 179),
+                    );
+                }
+                if live && !is_view_only && session.input_enabled && frame_ready {
+                    let text_galley = painter.layout_no_wrap(
+                        "Full control".to_string(),
+                        egui::FontId::proportional(10.5),
+                        Color32::from_rgb(169, 231, 194),
+                    );
+                    let badge_w = 10.0 + 6.0 + 6.0 + 13.0 + 6.0 + text_galley.size().x + 10.0;
+                    let badge_rect = egui::Rect::from_min_max(
+                        egui::pos2(
+                            stage_rect.right() - 14.0 - badge_w,
+                            stage_rect.bottom() - 14.0 - 27.0,
+                        ),
+                        egui::pos2(stage_rect.right() - 14.0, stage_rect.bottom() - 14.0),
+                    );
+                    painter.rect(
+                        badge_rect,
+                        CornerRadius::same(8),
+                        Color32::from_rgba_unmultiplied(17, 24, 21, 224),
+                        Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(69, 212, 131, 82),
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    let dot_center = egui::pos2(badge_rect.left() + 10.0 + 3.0, badge_rect.center().y);
+                    painter.circle_filled(dot_center, 6.0, Color32::from_rgba_unmultiplied(69, 212, 131, 41));
+                    painter.circle_filled(dot_center, 3.0, Color32::from_rgb(69, 212, 131));
+                    let icon_x = badge_rect.left() + 10.0 + 6.0 + 6.0 + 6.5;
+                    draw_viewer_icon(
+                        &painter,
+                        ViewerIcon::MousePointer,
+                        egui::pos2(icon_x, badge_rect.center().y),
+                        Color32::from_rgb(169, 231, 194),
+                        13.0,
+                    );
+                    let text_x = badge_rect.left() + 10.0 + 6.0 + 6.0 + 13.0 + 6.0;
+                    painter.galley(
+                        egui::pos2(
+                            text_x,
+                            badge_rect.center().y - text_galley.size().y / 2.0,
+                        ),
+                        text_galley,
+                        Color32::from_rgb(169, 231, 194),
+                    );
+                }
+                if live && !is_view_only && session.input_enabled && frame_ready && !focused {
+                    let text_galley = painter.layout_no_wrap(
+                        "Click the remote screen to send keyboard and mouse input".to_string(),
+                        egui::FontId::proportional(10.5),
+                        Color32::from_rgb(241, 243, 248),
+                    );
+                    let width = 13.0 + 16.0 + 7.0 + text_galley.size().x + 13.0;
+                    let rect = egui::Rect::from_center_size(
+                        egui::pos2(stage_rect.center().x, stage_rect.top() + 18.0 + 17.0),
+                        egui::vec2(width, 34.0),
+                    );
+                    painter.rect(
+                        rect,
+                        CornerRadius::same(17),
+                        Color32::from_rgba_unmultiplied(22, 24, 31, 235),
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 31)),
+                        StrokeKind::Inside,
+                    );
+                    draw_viewer_icon(
+                        &painter,
+                        ViewerIcon::Keyboard,
+                        egui::pos2(rect.left() + 13.0 + 8.0, rect.center().y),
+                        Color32::from_rgb(127, 177, 247),
+                        16.0,
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            rect.left() + 13.0 + 16.0 + 7.0,
+                            rect.center().y - text_galley.size().y / 2.0,
+                        ),
+                        text_galley,
+                        Color32::from_rgb(241, 243, 248),
+                    );
+                }
+                if live && !frame_ready && session.error.is_none() {
+                    let start_y = stage_rect.center().y - 36.0;
+                    draw_viewer_spinner(
+                        &painter,
+                        egui::pos2(stage_rect.center().x, start_y + 12.0),
+                        11.0,
+                        Color32::from_rgb(109, 168, 255),
+                        time,
+                        2.4,
+                    );
+                    let title_galley = painter.layout_no_wrap(
+                        "Waiting for the first frame…".to_string(),
+                        egui::FontId::proportional(12.5),
+                        Color32::from_rgb(195, 199, 210),
+                    );
+                    let sub_galley = painter.layout_no_wrap(
+                        "The host is starting its screen capture.".to_string(),
+                        egui::FontId::proportional(10.5),
+                        Color32::from_rgb(114, 119, 133),
+                    );
+                    let title_y = start_y + 28.0;
+                    painter.galley(
+                        egui::pos2(
+                            stage_rect.center().x - title_galley.size().x / 2.0,
+                            title_y,
+                        ),
+                        title_galley.clone(),
+                        Color32::from_rgb(195, 199, 210),
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            stage_rect.center().x - sub_galley.size().x / 2.0,
+                            title_y + title_galley.size().y + 7.0,
+                        ),
+                        sub_galley,
+                        Color32::from_rgb(114, 119, 133),
+                    );
+                }
+
+                if session.reconnecting {
+                    let label = session
+                        .hello
+                        .as_ref()
+                        .map(|hello| hello.hostname.clone())
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| session.target.clone());
+                    let (body, detail, detail_color) =
+                        if let Some(code) = session.approval_code.as_ref() {
+                            (
+                                format!(
+                                    "Waiting for approval on the host — compare code {} with the target.",
+                                    format_code(code)
+                                ),
+                                "Waiting for approval",
+                                Color32::from_rgb(240, 163, 62),
+                            )
                         } else {
-                            theme_text()
-                        }),
-                    );
-                } else {
-                    ui.label(RichText::new(&session.target).strong().color(theme_text()));
-                }
-                if session.connected && !session.reconnecting {
-                    let stats = if session.stats.width > 0 && session.stats.height > 0 {
-                        format!(
-                            "{}×{} · {} fps · {} Mbps",
-                            session.stats.width,
-                            session.stats.height,
-                            session.stats.fps.round(),
-                            session.stats.kbps / 1000.0
-                        )
-                    } else {
-                        format!(
-                            "{} fps · {} Mbps",
-                            session.stats.fps.round(),
-                            session.stats.kbps / 1000.0
-                        )
-                    };
-                    ui.label(RichText::new(stats).size(10.5).color(if *view_only {
-                        theme_amber_text()
-                    } else {
-                        theme_muted()
-                    }));
-                } else if session.reconnecting {
-                    ui.label(
-                        RichText::new("Reconnecting…")
-                            .size(10.5)
-                            .color(theme_amber_text()),
-                    );
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let view_only_color = if *view_only {
-                        theme_amber_text()
-                    } else {
-                        theme_text()
-                    };
-                    if ui
-                        .checkbox(
-                            view_only,
-                            RichText::new("View only").strong().color(view_only_color),
-                        )
-                        .changed()
-                        && *view_only
-                    {
-                        release_session_input(session);
+                            (
+                                format!(
+                                    "Reconnecting to {label} after the remote service restart…"
+                                ),
+                                "Retrying with the same credentials",
+                                Color32::from_rgb(141, 146, 159),
+                            )
+                        };
+                    if viewer_overlay_card(
+                        ui,
+                        stage_rect,
+                        session.id,
+                        "Connection lost",
+                        &body,
+                        detail,
+                        detail_color,
+                        "Cancel",
+                        true,
+                        false,
+                    ) {
+                        stage_action = ViewerAction::Close;
                     }
-                    if session.displays.len() > 1 {
-                        let selected = session.selected_display.unwrap_or(0);
-                        let text = session
-                            .displays
-                            .iter()
-                            .find(|display| display.index == selected)
-                            .map(display_label)
-                            .unwrap_or_else(|| "Display".to_string());
-                        egui::ComboBox::from_id_salt(("viewer-display", session.id))
-                            .selected_text(text)
-                            .width(190.0)
-                            .show_ui(ui, |ui| {
-                                let mut chosen = selected;
-                                for display in &session.displays {
-                                    ui.selectable_value(
-                                        &mut chosen,
-                                        display.index,
-                                        display_label(display),
-                                    );
-                                }
-                                if chosen != selected {
-                                    chosen_display = Some(chosen);
-                                }
-                            });
+                } else if let Some(error) = session.error.clone() {
+                    if viewer_overlay_card(
+                        ui,
+                        stage_rect,
+                        session.id,
+                        "Connection failed",
+                        &error,
+                        "Session ended",
+                        Color32::from_rgb(141, 146, 159),
+                        "Close tab",
+                        false,
+                        true,
+                    ) {
+                        stage_action = ViewerAction::Close;
                     }
-                });
-            });
-        });
-    if let Some(chosen) = chosen_display {
-        session.selected_display = Some(chosen);
-        session.send_input(ClientMsg::SelectDisplay { index: chosen }, *view_only);
+                } else if !session.connected {
+                    let label = session
+                        .hello
+                        .as_ref()
+                        .map(|hello| hello.hostname.clone())
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| session.target.clone());
+                    let body = format!(
+                        "Authenticated with {label}. Waiting for the encrypted screen stream to start."
+                    );
+                    if viewer_overlay_card(
+                        ui,
+                        stage_rect,
+                        session.id,
+                        "Opening secure session",
+                        &body,
+                        "Access granted · AES-256-GCM",
+                        Color32::from_rgb(50, 190, 166),
+                        "Cancel",
+                        true,
+                        false,
+                    ) {
+                        stage_action = ViewerAction::Close;
+                    }
+                }
+                if live
+                    && !session.menu_open
+                    && focused
+                    && !is_view_only
+                    && session.input_enabled
+                    && session.error.is_none()
+                {
+                    handle_viewer_input_session(ctx, fit_rect, focused, session, is_view_only);
+                }
+                stage_action
+            },
+        )
+        .inner;
+    if stage_action != ViewerAction::None {
+        action = stage_action;
     }
-
-    egui::Frame::new()
-        .fill(if *view_only {
-            theme_view_only_surface()
-        } else {
-            theme_remote_surface()
-        })
-        .inner_margin(Margin::same(0))
-        .show(ui, |ui| {
-            let (rect, response) =
-                ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-            if response.clicked() || response.drag_started() {
-                response.request_focus();
-            }
-            let focused = response.has_focus();
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, theme_remote_surface());
-
-            let remote_dims = session
-                .frame_size
-                .or_else(|| session.hello.as_ref().map(|hello| (hello.width, hello.height)))
-                .unwrap_or((16, 9));
-            let fit_rect = fit_rect(rect, remote_dims.0 as f32, remote_dims.1 as f32);
-
-            if let Some(texture) = &session.texture {
-                painter.image(
-                    texture.id(),
-                    fit_rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-
-            if session.reconnecting {
-                painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 150));
-                let message = if let Some(code) = session.approval_code.as_ref() {
-                    format!(
-                        "Reconnecting…\nWaiting for approval on the host — compare code {}",
-                        format_code(code)
-                    )
-                } else {
-                    "Connection lost — reconnecting…".to_string()
-                };
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    message,
-                    egui::FontId::proportional(14.0),
-                    theme_text_soft(),
-                );
-            } else if session.texture.is_none() {
-                let message = if let Some(error) = &session.error {
-                    error.clone()
-                } else if let Some(code) = &session.approval_code {
-                    format!(
-                        "Waiting for approval on the target machine\nCompare code {} with the target\n{}\n{}",
-                        format_code(code),
-                        session.status,
-                        "Leave the password blank and click Accept on the host."
-                    )
-                } else {
-                    session.status.clone()
-                };
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    message,
-                    egui::FontId::proportional(14.0),
-                    if session.error.is_some() { theme_red() } else { theme_text_soft() },
-                );
-            }
-
-            if *view_only {
-                painter.rect_stroke(
-                    rect,
-                    CornerRadius::ZERO,
-                    Stroke::new(3.0, theme_amber()),
-                    StrokeKind::Inside,
-                );
-                let banner = egui::Rect::from_min_max(
-                    egui::pos2(rect.left() + 12.0, rect.top() + 10.0),
-                    egui::pos2(rect.right() - 12.0, rect.top() + 58.0),
-                );
-                painter.rect_filled(banner, CornerRadius::same(11), theme_amber_bg());
-                painter.rect_stroke(
-                    banner,
-                    CornerRadius::same(11),
-                    Stroke::new(2.0, theme_amber()),
-                    StrokeKind::Inside,
-                );
-                painter.text(
-                    banner.center(),
-                    Align2::CENTER_CENTER,
-                    "VIEW ONLY MODE — Input is not being sent to the remote host",
-                    egui::FontId::proportional(14.0),
-                    theme_amber_text(),
-                );
-            } else if session.connected && !session.reconnecting {
-                painter.text(
-                    egui::pos2(rect.right() - 14.0, rect.bottom() - 14.0),
-                    Align2::RIGHT_BOTTOM,
-                    "Full control",
-                    egui::FontId::proportional(11.0),
-                    theme_green(),
-                );
-            }
-
-            if !session.connected && !session.reconnecting {
-                let button_rect = egui::Rect::from_center_size(
-                    egui::pos2(rect.center().x, rect.center().y + 54.0),
-                    egui::vec2(130.0, 30.0),
-                );
-                let button = ui.interact(
-                    button_rect,
-                    ui.make_persistent_id(("viewer-close", session.id)),
-                    Sense::click(),
-                );
-                if button.clicked() {
-                    action = ViewerAction::Close;
-                }
-                painter.rect_filled(button_rect, CornerRadius::same(8), theme_panel_raised());
-                painter.rect_stroke(
-                    button_rect,
-                    CornerRadius::same(8),
-                    Stroke::new(1.0, theme_border()),
-                    StrokeKind::Inside,
-                );
-                painter.text(
-                    button_rect.center(),
-                    Align2::CENTER_CENTER,
-                    "Close tab",
-                    egui::FontId::proportional(12.0),
-                    theme_text(),
-                );
-            } else if session.connected
-                && !session.reconnecting
-                && !*view_only
-                && session.input_enabled
-                && !focused
-            {
-                painter.text(
-                    egui::pos2(rect.center().x, rect.top() + 22.0),
-                    Align2::CENTER_CENTER,
-                    "Click the remote screen to send keyboard and mouse input",
-                    egui::FontId::proportional(12.0),
-                    theme_text_soft(),
-                );
-            }
-
-            if session.connected && !session.reconnecting {
-                handle_viewer_input_session(ctx, fit_rect, focused, session, *view_only);
-            }
-        });
+    let status_action = ui
+        .allocate_ui_with_layout(
+            egui::vec2(available.x.max(1.0), status_h),
+            Layout::top_down(Align::Min),
+            |ui| draw_viewer_statusbar(ui, ctx, session, view_only),
+        )
+        .inner;
+    if status_action != ViewerAction::None {
+        action = status_action;
+    }
     action
 }
 
@@ -7261,22 +9012,7 @@ fn theme_toggle_button(ui: &mut Ui, dark: bool) -> bool {
 
 fn logo(ui: &mut Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(9), theme_accent());
-    painter.rect_stroke(
-        egui::Rect::from_min_size(
-            egui::pos2(rect.left() + size * 0.22, rect.top() + size * 0.26),
-            egui::vec2(size * 0.56, size * 0.4),
-        ),
-        CornerRadius::same(3),
-        Stroke::new(2.0, Color32::WHITE),
-        StrokeKind::Inside,
-    );
-    painter.circle_filled(
-        egui::pos2(rect.center().x, rect.top() + size * 0.46),
-        size * 0.08,
-        Color32::WHITE,
-    );
+    draw_logo_mark(&ui.painter_at(rect), rect, theme_accent());
 }
 
 fn target_host_id(raw: &str) -> String {
@@ -7441,6 +9177,21 @@ mod tests {
             None
         );
         assert_eq!(hidden_hotkey_key(&key_event(egui::Key::A, all)), None);
+    }
+
+    #[test]
+    fn viewer_version_and_rate_formatting() {
+        assert_eq!(format_app_version("0.4.55"), "v0.4.55");
+        assert_eq!(format_app_version("1.0.123"), "build 123");
+        assert_eq!(version_health("0.3.9", "0.4.55"), VersionHealth::Danger);
+        assert_eq!(version_health("0.4.54", "0.4.55"), VersionHealth::Warning);
+        assert_eq!(version_health("0.4.55", "0.4.55"), VersionHealth::Current);
+        assert_eq!(format_rate(0.0), "0 Mbps");
+        assert_eq!(format_rate(750.0), "750 Kbps");
+        assert_eq!(format_rate(2300.0), "2.3 Mbps");
+        assert_eq!(format_rate(12500.0), "13 Mbps");
+        assert_eq!(format_resolution(1600, 900), "1600 × 900");
+        assert_eq!(format_resolution(0, 0), "—");
     }
 
     #[test]
