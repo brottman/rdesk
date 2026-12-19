@@ -1,10 +1,13 @@
 //! Local configuration and address-book persistence for the egui app.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
 use rdesk_core::util;
+
+const MAX_ADDRESS_NOTES: usize = 500;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -14,16 +17,23 @@ pub struct AddressEntry {
     pub target: String,
     pub host_id: String,
     pub notes: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub last_connected: Option<u64>,
 }
 
 impl AddressEntry {
     pub fn new(label: String, target: String, host_id: String, notes: String) -> Self {
+        let now = util::now_ms();
         Self {
             id: util::random_hex(8),
             label,
             target,
             host_id,
             notes,
+            created_at: now,
+            updated_at: now,
+            last_connected: None,
         }
     }
 }
@@ -109,6 +119,15 @@ impl EguiConfig {
             self.relay_url.clear();
             self.relay_secret.clear();
         }
+        for entry in &mut self.address_book {
+            if entry.id.trim().is_empty() {
+                entry.id = util::random_hex(8);
+            }
+            if entry.host_id.is_empty() {
+                entry.host_id = host_id_from_target(&entry.target).unwrap_or_default();
+            }
+        }
+        dedupe_address_book(&mut self.address_book);
         self
     }
 
@@ -171,6 +190,164 @@ pub fn save(config: &EguiConfig) -> Result<(), String> {
     fs::write(&path, raw).map_err(|err| format!("Could not write {}: {err}", path.display()))
 }
 
+fn host_id_from_target(target: &str) -> Option<String> {
+    let trimmed = target.trim();
+    let candidate = trimmed
+        .strip_prefix("relay:")
+        .or_else(|| trimmed.strip_prefix("RELAY:"))
+        .unwrap_or(trimmed);
+    util::normalize_id(candidate)
+}
+
+fn sanitize_address_notes(raw: &str) -> String {
+    raw.chars()
+        .filter(|character| !character.is_control() || *character == '\n')
+        .take(MAX_ADDRESS_NOTES)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn sort_address_book(entries: &mut [AddressEntry]) {
+    entries.sort_by(|a, b| {
+        a.label
+            .to_lowercase()
+            .cmp(&b.label.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// Collapse entries that refer to the same device, keeping the most recently
+/// updated one. A host ID is authoritative; without one the address is used.
+fn dedupe_address_book(entries: &mut Vec<AddressEntry>) {
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
+    let mut seen = HashSet::new();
+    entries.retain(|entry| {
+        let key = if entry.host_id.is_empty() {
+            format!("target:{}", entry.target.to_lowercase())
+        } else {
+            format!("host:{}", entry.host_id)
+        };
+        seen.insert(key)
+    });
+    sort_address_book(entries);
+}
+
+/// Add or update an address book contact. Existing contacts for the same host
+/// ID or dialed address are updated instead of duplicated.
+pub fn save_address_entry(
+    config: &mut EguiConfig,
+    id: &str,
+    label: &str,
+    target: &str,
+    host_id: &str,
+    notes: &str,
+) -> Result<(), String> {
+    let target = util::sanitize_target(target)
+        .ok_or_else(|| "Enter a 9-digit ID or an IP:port address.".to_string())?;
+    let host_id = util::normalize_id(host_id)
+        .or_else(|| host_id_from_target(&target))
+        .unwrap_or_default();
+    let label = if label.trim().is_empty() {
+        if host_id.is_empty() {
+            target.clone()
+        } else {
+            host_id.clone()
+        }
+    } else {
+        util::sanitize_label(label, 64)
+    };
+    let notes = sanitize_address_notes(notes);
+    let now = util::now_ms();
+
+    let index = if id.is_empty() {
+        None
+    } else {
+        config.address_book.iter().position(|entry| entry.id == id)
+    }
+    .or_else(|| {
+        config.address_book.iter().position(|entry| {
+            (!host_id.is_empty() && entry.host_id == host_id)
+                || entry.target.eq_ignore_ascii_case(&target)
+        })
+    });
+
+    match index {
+        Some(index) => {
+            let entry = &mut config.address_book[index];
+            entry.label = label;
+            entry.target = target;
+            if !host_id.is_empty() {
+                entry.host_id = host_id;
+            }
+            entry.notes = notes;
+            entry.updated_at = now;
+        }
+        None => config.address_book.push(AddressEntry {
+            id: util::random_hex(8),
+            label,
+            target,
+            host_id,
+            notes,
+            created_at: now,
+            updated_at: now,
+            last_connected: None,
+        }),
+    }
+
+    dedupe_address_book(&mut config.address_book);
+    save(config)
+}
+
+/// Record a successful connection. Existing entries keep the label and notes
+/// the user chose; only the connection time (and a missing ID) is updated.
+pub fn touch_address_entry(config: &mut EguiConfig, target: &str, label: &str, host_id: &str) {
+    let Some(target) = util::sanitize_target(target) else {
+        return;
+    };
+    let host_id = util::normalize_id(host_id)
+        .or_else(|| host_id_from_target(&target))
+        .unwrap_or_default();
+    let label = util::sanitize_label(label, 64);
+    let now = util::now_ms();
+
+    let existing = config.address_book.iter_mut().find(|entry| {
+        (!host_id.is_empty() && entry.host_id == host_id)
+            || entry.target.eq_ignore_ascii_case(&target)
+    });
+    match existing {
+        Some(entry) => {
+            entry.last_connected = Some(now);
+            entry.updated_at = now;
+            if entry.label.trim().is_empty() || entry.label == "Unknown" {
+                entry.label = label;
+            }
+            if entry.host_id.is_empty() && !host_id.is_empty() {
+                entry.host_id = host_id;
+            }
+        }
+        None => config.address_book.push(AddressEntry {
+            id: util::random_hex(8),
+            label,
+            target,
+            host_id,
+            notes: String::new(),
+            created_at: now,
+            updated_at: now,
+            last_connected: Some(now),
+        }),
+    }
+
+    dedupe_address_book(&mut config.address_book);
+    let _ = save(config);
+}
+
+/// Remove an address book contact permanently.
+pub fn remove_address_entry(config: &mut EguiConfig, id: &str) -> Result<(), String> {
+    config.address_book.retain(|entry| entry.id != id);
+    save(config)
+}
+
 pub fn remember_recent(config: &mut EguiConfig, target: &str, label: &str, host_id: &str) {
     if let Some(existing) = config
         .recent
@@ -196,4 +373,121 @@ pub fn remember_recent(config: &mut EguiConfig, target: &str, label: &str, host_
         .sort_by_key(|entry| std::cmp::Reverse(entry.at));
     config.recent.truncate(20);
     let _ = save(config);
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_path(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rdesk-egui-config-{tag}-{}", util::random_hex(6)));
+        let _ = fs::create_dir_all(&dir);
+        dir.join("config.json")
+    }
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_config_path<T>(path: &PathBuf, run: impl FnOnce() -> T) -> T {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let previous = std::env::var("RDESK_EGUI_CONFIG").ok();
+        std::env::set_var("RDESK_EGUI_CONFIG", path);
+        let result = run();
+        match previous {
+            Some(value) => std::env::set_var("RDESK_EGUI_CONFIG", value),
+            None => std::env::remove_var("RDESK_EGUI_CONFIG"),
+        }
+        result
+    }
+
+    #[test]
+    fn address_entries_are_saved_deduped_and_removed() {
+        let path = temp_path("address-save");
+        let mut config = EguiConfig::default();
+        with_config_path(&path, || {
+            save_address_entry(&mut config, "", " Lab PC ", "192.168.1.20:47100", "", "")
+                .expect("save");
+            assert_eq!(config.address_book.len(), 1);
+            assert_eq!(config.address_book[0].label, "Lab PC");
+            assert!(config.address_book[0].host_id.is_empty());
+            assert!(config.address_book[0].updated_at > 0);
+
+            // Same address updates instead of duplicating.
+            save_address_entry(&mut config, "", "Lab machine", "192.168.1.20:47100", "", "")
+                .expect("save");
+            assert_eq!(config.address_book.len(), 1);
+            assert_eq!(config.address_book[0].label, "Lab machine");
+
+            // Relay IDs dedupe by normalized host ID.
+            save_address_entry(&mut config, "", "Office", "relay:123456789", "", "").expect("save");
+            assert_eq!(config.address_book.len(), 2);
+            save_address_entry(&mut config, "", "Office PC", "123456789", "", "").expect("save");
+            assert_eq!(config.address_book.len(), 2);
+            let office = config
+                .address_book
+                .iter()
+                .find(|entry| entry.host_id == "123456789")
+                .expect("office");
+            assert_eq!(office.label, "Office PC");
+
+            assert!(save_address_entry(&mut config, "", "Bad", "", "", "").is_err());
+
+            let lab = config
+                .address_book
+                .iter()
+                .find(|entry| entry.label == "Lab machine")
+                .expect("lab")
+                .id
+                .clone();
+            remove_address_entry(&mut config, &lab).expect("remove");
+            assert_eq!(config.address_book.len(), 1);
+        });
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn connecting_touches_entries_without_overwriting_labels() {
+        let path = temp_path("address-touch");
+        let mut config = EguiConfig::default();
+        with_config_path(&path, || {
+            save_address_entry(&mut config, "", "Studio", "relay:123456789", "", "").expect("save");
+            assert_eq!(config.address_book[0].last_connected, None);
+
+            sleep_ms(2);
+            touch_address_entry(&mut config, "relay:123456789", "DESKTOP-ABC", "123456789");
+            assert_eq!(config.address_book.len(), 1);
+            assert_eq!(config.address_book[0].label, "Studio");
+            let touched = config.address_book[0].last_connected.expect("timestamp");
+            assert!(touched > 0);
+
+            // A new successful connection is added automatically.
+            touch_address_entry(&mut config, "192.168.1.50:47100", "Laptop", "");
+            assert_eq!(config.address_book.len(), 2);
+            assert!(config
+                .address_book
+                .iter()
+                .any(|entry| entry.label == "Laptop"));
+        });
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn legacy_address_entries_load_and_validate() {
+        let raw = r#"{
+            "id": "123456789",
+            "password": "secret123",
+            "addressBook": [
+                {"id": "", "label": "Legacy", "target": "relay:555666777", "hostId": "", "notes": "old"}
+            ]
+        }"#;
+        let config: EguiConfig = serde_json::from_str(raw).expect("parse");
+        let config = config.validate();
+        assert_eq!(config.address_book.len(), 1);
+        assert!(!config.address_book[0].id.is_empty());
+        assert_eq!(config.address_book[0].host_id, "555666777");
+        assert_eq!(config.address_book[0].last_connected, None);
+    }
+
+    fn sleep_ms(ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
 }

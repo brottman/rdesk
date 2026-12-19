@@ -183,6 +183,20 @@ fn theme_hover_bg() -> Color32 {
 fn theme_hover_border() -> Color32 {
     palette().hover_border
 }
+fn theme_row_hover_bg() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 9)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 9)
+    }
+}
+fn theme_row_hover_border() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 17)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 31)
+    }
+}
 fn theme_nav_active() -> Color32 {
     palette().nav_active
 }
@@ -522,6 +536,12 @@ pub struct RdeskApp {
     addr_label: String,
     addr_target: String,
     addr_notes: String,
+    addr_search: String,
+    addr_dialog_open: bool,
+    addr_dialog_id: Option<String>,
+    addr_dialog_error: Option<String>,
+    addr_focus_name: bool,
+    addr_delete_id: Option<String>,
     master_dialog_open: bool,
     master_dialog_draft: String,
     master_dialog_confirm: String,
@@ -597,6 +617,12 @@ impl RdeskApp {
             addr_label: String::new(),
             addr_target: String::new(),
             addr_notes: String::new(),
+            addr_search: String::new(),
+            addr_dialog_open: false,
+            addr_dialog_id: None,
+            addr_dialog_error: None,
+            addr_focus_name: false,
+            addr_delete_id: None,
             master_dialog_open: false,
             master_dialog_draft: String::new(),
             master_dialog_confirm: String::new(),
@@ -1434,6 +1460,12 @@ impl RdeskApp {
                 };
                 if !host_id.is_empty() && host_id != self.config.id {
                     config::remember_recent(&mut self.config, &target, &hello.hostname, &host_id);
+                    config::touch_address_entry(
+                        &mut self.config,
+                        &target,
+                        &hello.hostname,
+                        &host_id,
+                    );
                 }
                 let session_id = self.next_session_id;
                 self.next_session_id += 1;
@@ -1581,6 +1613,7 @@ impl RdeskApp {
                 }
                 if !host_id.is_empty() && host_id != self.config.id {
                     config::remember_recent(&mut self.config, &target, &hostname, &host_id);
+                    config::touch_address_entry(&mut self.config, &target, &hostname, &host_id);
                 }
                 if was_reconnecting {
                     self.toast(format!("Reconnected to {hostname}"), false);
@@ -2629,18 +2662,6 @@ impl RdeskApp {
             });
     }
 
-    fn page_header(&self, ui: &mut Ui, kicker: &str, title: &str, subtitle: &str) {
-        ui.label(
-            RichText::new(kicker.to_uppercase())
-                .size(10.5)
-                .color(theme_accent())
-                .strong(),
-        );
-        ui.label(RichText::new(title).size(27.0).strong().color(theme_text()));
-        ui.label(RichText::new(subtitle).size(12.5).color(theme_muted()));
-        ui.add_space(14.0);
-    }
-
     fn home_page(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -3261,7 +3282,26 @@ impl RdeskApp {
             );
             return;
         }
-        let entries = self.config.address_book.clone();
+        let own_id = self.config.id.clone();
+        let entries: Vec<AddressEntry> = self
+            .config
+            .address_book
+            .iter()
+            .filter(|entry| {
+                own_id.is_empty() || (entry.host_id != own_id && entry.target != own_id)
+            })
+            .cloned()
+            .collect();
+        if entries.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No saved hosts yet. Add one in Address Book, or save a recent connection.",
+                )
+                .size(10.5)
+                .color(theme_muted()),
+            );
+            return;
+        }
         let cards: Vec<DeviceCard> = entries
             .iter()
             .map(|entry| {
@@ -3270,11 +3310,25 @@ impl RdeskApp {
                 } else {
                     entry.label.clone()
                 };
-                let detail = if entry.host_id.trim().is_empty() {
+                let mut detail = if entry.host_id.trim().is_empty() {
                     entry.target.clone()
                 } else {
-                    format!("{} · {}", format_id(&entry.host_id), entry.target)
+                    let clean_target = entry
+                        .target
+                        .trim()
+                        .strip_prefix("relay:")
+                        .or_else(|| entry.target.trim().strip_prefix("RELAY:"))
+                        .unwrap_or(entry.target.trim());
+                    let id_text = format_id(&entry.host_id);
+                    if clean_target == entry.host_id {
+                        id_text
+                    } else {
+                        format!("{id_text} · {}", entry.target)
+                    }
                 };
+                if let Some(at) = entry.last_connected {
+                    detail.push_str(&format!(" · connected {}", relative_time(at)));
+                }
                 DeviceCard {
                     key: format!("saved:{}", entry.id),
                     host_id: entry.host_id.clone(),
@@ -3381,11 +3435,12 @@ impl RdeskApp {
                     } else {
                         entry.label.clone()
                     };
-                    let detail = if entry.host_id.trim().is_empty() {
+                    let mut detail = if entry.host_id.trim().is_empty() {
                         entry.target.clone()
                     } else {
                         format!("{} · {}", format_id(&entry.host_id), entry.target)
                     };
+                    detail.push_str(&format!(" · {}", relative_time(entry.at)));
                     DeviceCard {
                         key: format!("recent:{}:{}", entry.target, entry.at),
                         host_id: entry.host_id.clone(),
@@ -3665,144 +3720,585 @@ impl RdeskApp {
         }
     }
 
+    fn open_address_dialog(&mut self, entry: Option<&AddressEntry>) {
+        self.addr_dialog_id = entry.map(|entry| entry.id.clone());
+        self.addr_label = entry.map(|entry| entry.label.clone()).unwrap_or_default();
+        self.addr_target = entry.map(|entry| entry.target.clone()).unwrap_or_default();
+        self.addr_notes = entry.map(|entry| entry.notes.clone()).unwrap_or_default();
+        self.addr_dialog_error = None;
+        self.addr_dialog_open = true;
+        self.addr_focus_name = true;
+    }
+
+    fn address_dialog_modal(&mut self, ctx: &egui::Context) {
+        if !self.addr_dialog_open {
+            return;
+        }
+        let editing = self.addr_dialog_id.is_some();
+        let mut label = self.addr_label.clone();
+        let mut target = self.addr_target.clone();
+        let mut notes = self.addr_notes.clone();
+        let initial_label = label.clone();
+        let initial_target = target.clone();
+        let initial_notes = notes.clone();
+        let error = self.addr_dialog_error.clone();
+        let host_id = target_host_id(&target);
+        let focus_name = std::mem::take(&mut self.addr_focus_name);
+        let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        let mut open = true;
+        let mut cancel = false;
+        let mut save = false;
+        egui::Window::new(if editing { "Edit device" } else { "Add a device" })
+            .open(&mut open)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(
+                    RichText::new("A 9-digit ID works on the LAN and through the relay. You can also store a direct IP:port address.")
+                        .size(11.0)
+                        .color(theme_text_soft()),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("Name").size(10.5).color(theme_muted()));
+                let name_response = ui.add(
+                    egui::TextEdit::singleline(&mut label)
+                        .hint_text("Office PC")
+                        .desired_width(f32::INFINITY),
+                );
+                if focus_name {
+                    name_response.request_focus();
+                }
+                ui.label(
+                    RichText::new("Device ID or address")
+                        .size(10.5)
+                        .color(theme_muted()),
+                );
+                let target_response = ui.add(
+                    egui::TextEdit::singleline(&mut target)
+                        .hint_text("123 456 789 or 192.168.1.20:47100")
+                        .desired_width(f32::INFINITY),
+                );
+                if target_response.lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                {
+                    save = true;
+                }
+                ui.label(RichText::new("Notes (optional)").size(10.5).color(theme_muted()));
+                ui.add(
+                    egui::TextEdit::multiline(&mut notes)
+                        .hint_text("Where it is, what it is used for…")
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                if !host_id.trim().is_empty() {
+                    ui.label(
+                        RichText::new(if editing {
+                            "Replace saved password (optional)"
+                        } else {
+                            "Saved password (optional)"
+                        })
+                        .size(10.5)
+                        .color(theme_muted()),
+                    );
+                    let mut unavailable = String::new();
+                    ui.add_enabled(
+                        false,
+                        egui::TextEdit::singleline(&mut unavailable)
+                            .hint_text("Saved passwords are not available in the egui app yet")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if editing {
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new(
+                                RichText::new("Forget the saved password")
+                                    .size(10.5)
+                                    .color(theme_red()),
+                            )
+                            .frame(false),
+                        );
+                    }
+                }
+                if let Some(message) = error.as_ref() {
+                    ui.label(RichText::new(message).size(10.5).color(theme_red()));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Save device").strong())
+                                .fill(theme_accent()),
+                        )
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+            });
+        if label.chars().count() > 64 {
+            label = label.chars().take(64).collect();
+        }
+        if target.chars().count() > 255 {
+            target = target.chars().take(255).collect();
+        }
+        if notes.chars().count() > 500 {
+            notes = notes.chars().take(500).collect();
+        }
+        let changed = label != initial_label || target != initial_target || notes != initial_notes;
+        self.addr_label = label.clone();
+        self.addr_target = target.clone();
+        self.addr_notes = notes.clone();
+        if !open || escaped {
+            cancel = true;
+        }
+        if cancel {
+            self.addr_dialog_open = false;
+            self.addr_dialog_error = None;
+            return;
+        }
+        if changed {
+            self.addr_dialog_error = None;
+        }
+        if !save {
+            return;
+        }
+        let id = self.addr_dialog_id.clone().unwrap_or_default();
+        if let Err(err) =
+            config::save_address_entry(&mut self.config, &id, &label, &target, &host_id, &notes)
+        {
+            self.addr_dialog_error = Some(err);
+            return;
+        }
+        self.addr_dialog_open = false;
+        self.addr_dialog_error = None;
+        self.addr_focus_name = false;
+        self.toast("Address book updated", false);
+    }
+
+    fn address_delete_modal(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.addr_delete_id.clone() else {
+            return;
+        };
+        let entry = self
+            .config
+            .address_book
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned();
+        let Some(entry) = entry else {
+            self.addr_delete_id = None;
+            return;
+        };
+        let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        let mut open = true;
+        let mut cancel = false;
+        let mut confirm = false;
+        egui::Window::new("Remove from the address book?")
+            .open(&mut open)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} will be removed from this list. A saved password, if any, stays in Settings until you forget it there.",
+                        entry.label
+                    ))
+                    .size(11.5)
+                    .color(theme_text_soft()),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Remove").strong().color(Color32::WHITE),
+                            )
+                            .fill(theme_red()),
+                        )
+                        .clicked()
+                    {
+                        confirm = true;
+                    }
+                });
+            });
+        if !open || escaped {
+            cancel = true;
+        }
+        if cancel {
+            self.addr_delete_id = None;
+            return;
+        }
+        if confirm {
+            if let Err(err) = config::remove_address_entry(&mut self.config, &id) {
+                self.toast(err, true);
+            } else {
+                self.toast("Removed from the address book", false);
+            }
+            self.addr_delete_id = None;
+        }
+    }
+
     fn address_page(&mut self, ui: &mut Ui) {
+        let mut add_new = false;
+        let mut edit_id: Option<String> = None;
+        let mut delete_id: Option<String> = None;
+        let mut connect_entry: Option<AddressEntry> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                self.page_header(
-                    ui,
-                    "Contacts",
-                    "Address Book",
-                    "Devices you can reach by 9-digit ID, LAN address, or your relay.",
-                );
-                card(ui, "ADD DEVICE", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Name").size(10.5).color(theme_muted()));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.addr_label)
-                                    .hint_text("Office PC")
-                                    .desired_width(180.0),
-                            );
-                        });
-                        ui.vertical(|ui| {
+                let count = self.config.address_book.len();
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Device ID or address")
+                                RichText::new("CONTACTS")
                                     .size(10.5)
-                                    .color(theme_muted()),
+                                    .color(theme_accent())
+                                    .strong(),
                             );
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.addr_target)
-                                    .hint_text("123 456 789 or 192.168.1.20:47100")
-                                    .desired_width(230.0),
-                            );
+                            egui::Frame::new()
+                                .fill(theme_inset_bg())
+                                .stroke(Stroke::new(1.0, theme_border()))
+                                .corner_radius(CornerRadius::same(9))
+                                .inner_margin(Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (icon_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(12.0, 12.0),
+                                            Sense::hover(),
+                                        );
+                                        draw_book_user_icon(
+                                            &ui.painter_at(icon_rect),
+                                            icon_rect.center(),
+                                            theme_text_soft(),
+                                            12.0,
+                                        );
+                                        ui.add_space(1.0);
+                                        ui.label(
+                                            RichText::new(format!("{count} saved"))
+                                                .size(10.0)
+                                                .color(theme_text_soft()),
+                                        );
+                                    });
+                                });
                         });
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Notes").size(10.5).color(theme_muted()));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.addr_notes)
-                                    .hint_text("Optional")
-                                    .desired_width(180.0),
-                            );
-                        });
-                        if ui.button("Add").clicked() {
-                            let label = self.addr_label.trim().to_string();
-                            let target = self.addr_target.trim().to_string();
-                            if target.is_empty() {
-                                self.toast("Enter a device ID or address", true);
-                            } else {
-                                let host_id = util::normalize_id(&target).unwrap_or_default();
-                                let entry = AddressEntry::new(
-                                    if label.is_empty() {
-                                        target.clone()
-                                    } else {
-                                        label
-                                    },
-                                    target,
-                                    host_id,
-                                    self.addr_notes.trim().to_string(),
-                                );
-                                self.config.address_book.push(entry);
-                                self.addr_label.clear();
-                                self.addr_target.clear();
-                                self.addr_notes.clear();
-                                self.save_config();
-                                self.toast("Address book updated", false);
-                            }
+                        ui.label(
+                            RichText::new("Address Book")
+                                .size(27.0)
+                                .strong()
+                                .color(theme_text()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Devices you can reach by 9-digit ID, LAN address, or through your relay. Successful connections are added automatically.",
+                            )
+                            .size(12.5)
+                            .color(theme_muted()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("+  Add device").strong().color(Color32::WHITE),
+                                )
+                                .fill(theme_accent()),
+                            )
+                            .clicked()
+                        {
+                            add_new = true;
                         }
                     });
                 });
-                ui.add_space(12.0);
-                if self.config.address_book.is_empty() {
-                    ui.label(
-                        RichText::new("No saved devices yet.")
-                            .size(12.0)
-                            .color(theme_muted()),
-                    );
-                    return;
-                }
+                ui.add_space(14.0);
+
                 let entries = self.config.address_book.clone();
-                for entry in entries {
-                    egui::Frame::new()
-                        .fill(theme_panel())
-                        .stroke(Stroke::new(1.0, theme_border()))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(&entry.label)
-                                            .size(13.0)
-                                            .strong()
-                                            .color(theme_text()),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} · {}",
-                                            format_id(&entry.host_id),
-                                            entry.target
-                                        ))
-                                        .size(10.5)
-                                        .monospace()
-                                        .color(theme_muted()),
-                                    );
-                                    if !entry.notes.is_empty() {
-                                        ui.label(
-                                            RichText::new(&entry.notes)
-                                                .size(10.5)
-                                                .color(theme_muted()),
+                let query = self.addr_search.trim().to_lowercase();
+                let visible: Vec<AddressEntry> = entries
+                    .iter()
+                    .filter(|entry| {
+                        query.is_empty()
+                            || entry.label.to_lowercase().contains(&query)
+                            || entry.target.to_lowercase().contains(&query)
+                            || entry.host_id.to_lowercase().contains(&query)
+                            || entry.notes.to_lowercase().contains(&query)
+                    })
+                    .cloned()
+                    .collect();
+
+                egui::Frame::new()
+                    .fill(theme_panel())
+                    .stroke(Stroke::new(1.0, theme_border()))
+                    .corner_radius(CornerRadius::same(13))
+                    .inner_margin(Margin::same(18))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let mut search_text = self.addr_search.clone();
+                        let mut clear_search = false;
+                        ui.horizontal(|ui| {
+                            let search_width =
+                                (ui.available_width() * 0.56).clamp(220.0, 380.0);
+                            egui::Frame::new()
+                                .fill(theme_inset_bg())
+                                .stroke(Stroke::new(1.0, theme_border()))
+                                .corner_radius(CornerRadius::same(9))
+                                .inner_margin(Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width((search_width - 20.0).max(160.0));
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(16.0, 16.0),
+                                            Sense::hover(),
                                         );
-                                    }
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("Delete").clicked() {
-                                        self.config.address_book.retain(|item| item.id != entry.id);
-                                        self.save_config();
-                                        self.toast("Removed from the address book", false);
-                                    }
-                                    if ui
-                                        .add(egui::Button::new("Connect").fill(theme_accent()))
-                                        .clicked()
-                                    {
-                                        let host_id = if entry.host_id.trim().is_empty() {
-                                            None
-                                        } else {
-                                            Some(entry.host_id.clone())
-                                        };
-                                        self.open_connection(
-                                            entry.target.clone(),
-                                            Some(entry.label.clone()),
-                                            host_id,
-                                            None,
+                                        draw_ui_icon(
+                                            &ui.painter_at(rect),
+                                            UiIcon::Search,
+                                            rect.center(),
+                                            theme_muted(),
                                         );
-                                    }
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut search_text)
+                                                .frame(egui::Frame::new())
+                                                .hint_text("Search name, ID, address, or notes")
+                                                .desired_width(
+                                                    (search_width - 84.0).max(100.0),
+                                                ),
+                                        );
+                                        if !search_text.is_empty() && ui.small_button("×").clicked()
+                                        {
+                                            clear_search = true;
+                                        }
+                                    });
                                 });
+                            if clear_search {
+                                search_text.clear();
+                            }
+                            self.addr_search = search_text.clone();
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let count_text = if query.is_empty() {
+                                    format!(
+                                        "{} device{}",
+                                        visible.len(),
+                                        if visible.len() == 1 { "" } else { "s" }
+                                    )
+                                } else {
+                                    format!("{} of {}", visible.len(), entries.len())
+                                };
+                                ui.label(
+                                    RichText::new(count_text).size(10.5).color(theme_muted()),
+                                );
                             });
                         });
-                    ui.add_space(6.0);
-                }
+                        ui.add_space(4.0);
+                        if entries.is_empty() {
+                            address_empty_state(
+                                ui,
+                                AddressEmptyIcon::BookUser,
+                                "No saved devices yet",
+                                "Add one here, or connect to a device — successful connections are remembered.",
+                            );
+                        } else if visible.is_empty() {
+                            address_empty_state(
+                                ui,
+                                AddressEmptyIcon::Search,
+                                "No matches",
+                                "Try a different name, ID, or address.",
+                            );
+                        } else {
+                            for entry in visible {
+                                let has_id = !entry.host_id.trim().is_empty();
+                                let target_id = target_host_id(&entry.target);
+                                let target_is_id =
+                                    !target_id.is_empty() && target_id == entry.host_id;
+                                let via_relay = entry
+                                    .target
+                                    .trim()
+                                    .to_ascii_lowercase()
+                                    .starts_with("relay:");
+                                let mut location = if has_id {
+                                    format!(
+                                        "{}{}{}",
+                                        if via_relay { "relay · " } else { "" },
+                                        format_id(&entry.host_id),
+                                        if target_is_id {
+                                            String::new()
+                                        } else {
+                                            format!(" · {}", entry.target)
+                                        }
+                                    )
+                                } else {
+                                    entry.target.clone()
+                                };
+                                if let Some(at) = entry.last_connected {
+                                    location.push_str(&format!(
+                                        " · connected {}",
+                                        relative_time(at)
+                                    ));
+                                }
+                                let mut row_connect = false;
+                                let mut row_edit = false;
+                                let mut row_delete = false;
+                                let where_to_put = ui.painter().add(egui::Shape::Noop);
+                                let row_response = egui::Frame::new()
+                                    .inner_margin(Margin::symmetric(12, 10))
+                                    .show(ui, |ui| {
+                                        ui.horizontal_top(|ui| {
+                                            let (avatar, _) = ui.allocate_exact_size(
+                                                egui::vec2(35.0, 35.0),
+                                                Sense::hover(),
+                                            );
+                                            let painter = ui.painter_at(avatar);
+                                            painter.rect(
+                                                avatar,
+                                                CornerRadius::same(9),
+                                                theme_nav_active(),
+                                                Stroke::new(1.0, theme_border()),
+                                                StrokeKind::Inside,
+                                            );
+                                            draw_monitor_icon(
+                                                &painter,
+                                                avatar.center(),
+                                                theme_id_color(),
+                                            );
+                                            ui.add_space(4.0);
+                                            let info_width = (ui.available_width() - 155.0)
+                                                .max(160.0);
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(info_width, 0.0),
+                                                Layout::top_down(Align::Min),
+                                                |ui| {
+                                                    ui.set_width(info_width);
+                                                    ui.set_max_width(info_width);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&entry.label)
+                                                                .size(12.5)
+                                                                .strong()
+                                                                .color(theme_text()),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(location)
+                                                                .size(10.5)
+                                                                .monospace()
+                                                                .color(theme_muted()),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    if !entry.notes.is_empty() {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&entry.notes)
+                                                                    .size(11.0)
+                                                                    .color(theme_text_soft()),
+                                                            )
+                                                            .wrap(),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Min),
+                                                |ui| {
+                                                    if ui_icon_button_danger(
+                                                        ui,
+                                                        UiIcon::Delete,
+                                                        "Remove",
+                                                    ) {
+                                                        row_delete = true;
+                                                    }
+                                                    if ui_icon_button(
+                                                        ui,
+                                                        UiIcon::Edit,
+                                                        "Edit",
+                                                    ) {
+                                                        row_edit = true;
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Connect")
+                                                                    .strong(),
+                                                            )
+                                                            .fill(theme_accent()),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        row_connect = true;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    })
+                                    .response;
+                                if ui.rect_contains_pointer(row_response.rect) {
+                                    ui.painter().set(
+                                        where_to_put,
+                                        egui::Shape::Rect(egui::epaint::RectShape::new(
+                                            row_response.rect,
+                                            CornerRadius::same(9),
+                                            theme_row_hover_bg(),
+                                            Stroke::new(1.0, theme_row_hover_border()),
+                                            StrokeKind::Inside,
+                                        )),
+                                    );
+                                }
+                                ui.add_space(2.0);
+                                if row_edit {
+                                    edit_id = Some(entry.id.clone());
+                                }
+                                if row_delete {
+                                    delete_id = Some(entry.id.clone());
+                                }
+                                if row_connect {
+                                    connect_entry = Some(entry);
+                                }
+                            }
+                        }
+                    });
             });
+        if add_new {
+            self.open_address_dialog(None);
+        }
+        if let Some(id) = edit_id {
+            if let Some(entry) = self
+                .config
+                .address_book
+                .iter()
+                .find(|entry| entry.id == id)
+                .cloned()
+            {
+                self.open_address_dialog(Some(&entry));
+            }
+        }
+        if let Some(id) = delete_id {
+            self.addr_delete_id = Some(id);
+        }
+        if let Some(entry) = connect_entry {
+            let host_id = if entry.host_id.trim().is_empty() {
+                None
+            } else {
+                Some(entry.host_id.clone())
+            };
+            self.open_connection(
+                entry.target.clone(),
+                Some(entry.label.clone()),
+                host_id,
+                None,
+            );
+        }
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {
@@ -4951,6 +5447,8 @@ impl eframe::App for RdeskApp {
         self.host_confirm_modal(&ctx);
         self.relay_setup_modal(&ctx);
         self.settings_confirm_modal(&ctx);
+        self.address_dialog_modal(&ctx);
+        self.address_delete_modal(&ctx);
         self.toasts(&ctx);
         if self.host_handle.is_some()
             || !self.sessions.is_empty()
@@ -6156,24 +6654,6 @@ fn about_fact(ui: &mut Ui, label: &str, value: &str, width: f32) {
         });
 }
 
-fn card(ui: &mut Ui, kicker: &str, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(theme_panel())
-        .stroke(Stroke::new(1.0, theme_border()))
-        .corner_radius(CornerRadius::same(13))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(kicker)
-                    .size(9.5)
-                    .strong()
-                    .color(theme_muted()),
-            );
-            ui.add_space(2.0);
-            add(ui);
-        });
-}
-
 fn flat_section(ui: &mut Ui, kicker: &str, add: impl FnOnce(&mut Ui)) {
     ui.label(
         RichText::new(kicker)
@@ -6402,21 +6882,150 @@ fn status_dot(ui: &mut Ui, color: Color32) {
 }
 
 #[derive(Clone, Copy)]
+enum AddressEmptyIcon {
+    BookUser,
+    Search,
+}
+
+fn draw_book_user_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32, size: f32) {
+    let scale = size / 16.0;
+    let stroke = Stroke::new((1.45 * scale).max(1.15), color);
+    let book = egui::Rect::from_center_size(center, egui::vec2(14.0 * scale, 16.0 * scale));
+    painter.rect_stroke(
+        book,
+        CornerRadius::same((2.4 * scale).round() as u8),
+        stroke,
+        StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(-4.3, -7.2) * scale,
+            center + egui::vec2(-4.3, 7.2) * scale,
+        ],
+        Stroke::new((1.2 * scale).max(1.0), color),
+    );
+    painter.circle_stroke(center + egui::vec2(2.4, -2.6) * scale, 2.4 * scale, stroke);
+    painter.line_segment(
+        [
+            center + egui::vec2(-0.9, 3.0) * scale,
+            center + egui::vec2(5.7, 3.0) * scale,
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(2.4, 0.2) * scale,
+            center + egui::vec2(2.4, 3.0) * scale,
+        ],
+        stroke,
+    );
+}
+
+fn draw_search_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32, size: f32) {
+    let scale = size / 16.0;
+    let stroke = Stroke::new((1.55 * scale).max(1.2), color);
+    painter.circle_stroke(center + egui::vec2(-1.8, -1.8) * scale, 5.8 * scale, stroke);
+    painter.line_segment(
+        [
+            center + egui::vec2(2.4, 2.4) * scale,
+            center + egui::vec2(7.4, 7.4) * scale,
+        ],
+        Stroke::new((1.9 * scale).max(1.3), color),
+    );
+}
+
+fn address_empty_state(ui: &mut Ui, icon: AddressEmptyIcon, title: &str, body: &str) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 210.0),
+        Layout::top_down(Align::Center),
+        |ui| {
+            ui.add_space(38.0);
+            let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::hover());
+            match icon {
+                AddressEmptyIcon::BookUser => {
+                    draw_book_user_icon(
+                        &ui.painter_at(icon_rect),
+                        icon_rect.center(),
+                        theme_muted(),
+                        24.0,
+                    );
+                }
+                AddressEmptyIcon::Search => {
+                    draw_search_icon(
+                        &ui.painter_at(icon_rect),
+                        icon_rect.center(),
+                        theme_muted(),
+                        24.0,
+                    );
+                }
+            }
+            ui.add_space(7.0);
+            ui.label(
+                RichText::new(title)
+                    .size(12.0)
+                    .strong()
+                    .color(theme_muted()),
+            );
+            ui.add_space(2.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(270.0_f32.min(ui.available_width()), 0.0),
+                Layout::top_down(Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(body).size(10.5).color(theme_muted()))
+                            .wrap(),
+                    );
+                },
+            );
+        },
+    );
+}
+
+fn relative_time(timestamp_ms: u64) -> String {
+    let seconds = util::now_ms().saturating_sub(timestamp_ms) / 1000;
+    if seconds < 60 {
+        "just now".to_string()
+    } else if seconds < 3600 {
+        format!("{} min ago", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("{} hr ago", seconds / 3600)
+    } else {
+        let days = seconds / 86_400;
+        if days == 1 {
+            "yesterday".to_string()
+        } else {
+            format!("{days} days ago")
+        }
+    }
+}
+
 enum UiIcon {
     Eye(bool),
     Copy,
     Edit,
     Refresh,
+    Delete,
+    Search,
 }
 
 fn ui_icon_button(ui: &mut Ui, icon: UiIcon, tooltip: &str) -> bool {
+    ui_icon_button_styled(ui, icon, tooltip, false)
+}
+
+fn ui_icon_button_danger(ui: &mut Ui, icon: UiIcon, tooltip: &str) -> bool {
+    ui_icon_button_styled(ui, icon, tooltip, true)
+}
+
+fn ui_icon_button_styled(ui: &mut Ui, icon: UiIcon, tooltip: &str, danger: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(27.0, 27.0), Sense::click());
     let hovered = response.hovered();
     let painter = ui.painter_at(rect);
     if hovered {
         painter.rect_filled(rect, CornerRadius::same(7), theme_hover_bg());
     }
-    let color = if hovered {
+    let color = if danger {
+        theme_red()
+    } else if hovered {
         theme_text()
     } else {
         theme_text_soft()
@@ -6498,6 +7107,60 @@ fn draw_ui_icon(painter: &egui::Painter, icon: UiIcon, center: egui::Pos2, color
         }
         UiIcon::Refresh => {
             draw_refresh_icon(painter, center, color);
+        }
+        UiIcon::Delete => {
+            painter.line_segment(
+                [
+                    center + egui::vec2(-6.0, -4.8),
+                    center + egui::vec2(6.0, -4.8),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    center + egui::vec2(-2.2, -5.0),
+                    center + egui::vec2(-2.2, -6.6),
+                ],
+                Stroke::new(1.3, color),
+            );
+            painter.line_segment(
+                [
+                    center + egui::vec2(2.2, -5.0),
+                    center + egui::vec2(2.2, -6.6),
+                ],
+                Stroke::new(1.3, color),
+            );
+            painter.line_segment(
+                [
+                    center + egui::vec2(-2.2, -6.6),
+                    center + egui::vec2(2.2, -6.6),
+                ],
+                Stroke::new(1.3, color),
+            );
+            let body =
+                egui::Rect::from_min_size(center + egui::vec2(-4.5, -4.2), egui::vec2(9.0, 10.5));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    center + egui::vec2(-1.7, -1.8),
+                    center + egui::vec2(-1.7, 4.0),
+                ],
+                Stroke::new(1.1, color),
+            );
+            painter.line_segment(
+                [
+                    center + egui::vec2(1.7, -1.8),
+                    center + egui::vec2(1.7, 4.0),
+                ],
+                Stroke::new(1.1, color),
+            );
+        }
+        UiIcon::Search => {
+            painter.circle_stroke(center + egui::vec2(-1.5, -1.5), 4.2, stroke);
+            painter.line_segment(
+                [center + egui::vec2(1.8, 1.8), center + egui::vec2(6.0, 6.0)],
+                Stroke::new(1.55, color),
+            );
         }
     }
 }
@@ -6618,7 +7281,14 @@ fn logo(ui: &mut Ui, size: f32) {
 
 fn target_host_id(raw: &str) -> String {
     let trimmed = raw.trim();
-    let candidate = trimmed.strip_prefix("relay:").unwrap_or(trimmed);
+    let candidate = if trimmed
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("relay:"))
+    {
+        &trimmed[6..]
+    } else {
+        trimmed
+    };
     util::normalize_id(candidate).unwrap_or_default()
 }
 
