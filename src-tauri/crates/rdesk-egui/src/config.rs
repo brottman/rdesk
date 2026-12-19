@@ -54,6 +54,7 @@ pub struct EguiConfig {
     pub relay_url: String,
     pub relay_secret: String,
     pub address_book: Vec<AddressEntry>,
+    pub address_book_seeded: bool,
     pub recent: Vec<RecentEntry>,
 }
 
@@ -86,6 +87,7 @@ impl Default for EguiConfig {
             relay_url,
             relay_secret,
             address_book: Vec::new(),
+            address_book_seeded: false,
             recent: Vec::new(),
         }
     }

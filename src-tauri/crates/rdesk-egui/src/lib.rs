@@ -8,6 +8,7 @@
 pub mod app;
 pub mod config;
 pub mod host;
+pub mod secrets;
 pub mod viewer;
 
 pub use app::RdeskApp;

@@ -18,6 +18,7 @@ use rdesk_core::util;
 
 use crate::config::{self, AddressEntry, EguiConfig};
 use crate::host::{HostEvent, HostHandle, HostLaunch};
+use crate::secrets::{self, SavedDevice};
 use crate::viewer::{self, ViewerEvent, ViewerHandle, ViewerHello};
 
 static DARK_MODE: AtomicBool = AtomicBool::new(true);
@@ -377,6 +378,7 @@ struct DeviceCard {
     notice: Option<String>,
     update_label: Option<String>,
     update_enabled: bool,
+    saved_password: bool,
 }
 
 struct DeviceCardAction {
@@ -399,6 +401,8 @@ struct PendingSession {
     error: Option<String>,
     approval_code: Option<String>,
     show_password: bool,
+    remember: bool,
+    saved: bool,
     handle: Option<ViewerHandle>,
     rx: Option<mpsc::UnboundedReceiver<ViewerEvent>>,
     contact_rx: Option<mpsc::UnboundedReceiver<Result<viewer::ContactInfo, String>>>,
@@ -598,6 +602,8 @@ pub struct RdeskApp {
     master_dialog_draft: String,
     master_dialog_confirm: String,
     master_dialog_error: Option<String>,
+    saved_devices: Vec<SavedDevice>,
+    addr_password: String,
     toasts: Vec<Toast>,
     next_toast_id: u64,
     last_view_only_title: bool,
@@ -607,7 +613,40 @@ pub struct RdeskApp {
 
 impl RdeskApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let config = config::load();
+        let mut config = config::load();
+        let saved_devices = secrets::list().unwrap_or_default();
+        if !config.address_book_seeded {
+            for device in &saved_devices {
+                let host_id = device.host_id.trim();
+                if host_id.is_empty() {
+                    continue;
+                }
+                if config.address_book.iter().any(|entry| {
+                    entry.host_id == host_id
+                        || entry.target.eq_ignore_ascii_case(device.target.trim())
+                }) {
+                    continue;
+                }
+                let label = if device.label.trim().is_empty() || device.label == "Unknown" {
+                    format_id(host_id)
+                } else {
+                    device.label.clone()
+                };
+                config.address_book.push(AddressEntry {
+                    id: util::random_hex(8),
+                    label,
+                    target: device.target.clone(),
+                    host_id: host_id.to_string(),
+                    notes: String::new(),
+                    created_at: device.updated_at,
+                    updated_at: device.updated_at,
+                    last_connected: Some(device.updated_at),
+                });
+            }
+            config.address_book_seeded = true;
+            config = config.validate();
+            let _ = config::save(&config);
+        }
         set_dark_mode(&cc.egui_ctx, config.theme != "light");
         let (host_tx, host_rx) = mpsc::unbounded_channel();
         let (update_tx, update_rx) = mpsc::unbounded_channel();
@@ -679,6 +718,8 @@ impl RdeskApp {
             addr_dialog_error: None,
             addr_focus_name: false,
             addr_delete_id: None,
+            addr_password: String::new(),
+            saved_devices,
             master_dialog_open: false,
             master_dialog_draft: String::new(),
             master_dialog_confirm: String::new(),
@@ -721,6 +762,69 @@ impl RdeskApp {
     fn save_config(&mut self) {
         if let Err(err) = config::save(&self.config) {
             self.toast(err, true);
+        }
+    }
+
+    fn saved_password_for_host(&self, host_id: &str, target: &str) -> Option<String> {
+        let trimmed_id = host_id.trim();
+        let trimmed_target = target.trim();
+        let device = self.saved_devices.iter().find(|device| {
+            (!trimmed_id.is_empty() && device.host_id == trimmed_id)
+                || device.target.eq_ignore_ascii_case(trimmed_target)
+        })?;
+        let password = secrets::get_password(&device.host_id).ok().flatten()?;
+        if password.trim().is_empty() {
+            None
+        } else {
+            Some(password)
+        }
+    }
+
+    fn has_saved_password(&self, host_id: &str) -> bool {
+        let trimmed = host_id.trim();
+        !trimmed.is_empty()
+            && self
+                .saved_devices
+                .iter()
+                .any(|device| device.host_id == trimmed)
+    }
+
+    fn save_saved_password(
+        &mut self,
+        host_id: &str,
+        label: &str,
+        target: &str,
+        password: &str,
+    ) -> bool {
+        match secrets::save(host_id, label, target, password) {
+            Ok(saved) => {
+                self.saved_devices = saved;
+                self.toast_success("Password saved for this machine");
+                true
+            }
+            Err(err) => {
+                self.toast(format!("Could not save the password: {err}"), true);
+                false
+            }
+        }
+    }
+
+    fn forget_saved_password(&mut self, host_id: &str) -> bool {
+        let host_id = host_id.trim();
+        if host_id.is_empty() || !self.has_saved_password(host_id) {
+            self.toast("No saved password for this host.", false);
+            return false;
+        }
+        match secrets::forget(host_id) {
+            Ok(saved) => {
+                self.saved_devices = saved;
+                self.toast("Saved password removed", false);
+                true
+            }
+            Err(err) => {
+                self.toast(err, true);
+                false
+            }
         }
     }
 
@@ -1205,6 +1309,8 @@ impl RdeskApp {
             error: None,
             approval_code: None,
             show_password: false,
+            remember: true,
+            saved: false,
             handle: None,
             rx: None,
             contact_rx: None,
@@ -1267,7 +1373,7 @@ impl RdeskApp {
         });
     }
 
-    fn start_pending_connect(&mut self, id: u64, use_password: bool) {
+    fn start_pending_connect(&mut self, id: u64, use_password: bool, from_saved: bool) {
         let Some(index) = self
             .pending_sessions
             .iter()
@@ -1284,6 +1390,7 @@ impl RdeskApp {
             String::new()
         };
         self.pending_sessions[index].connect_password = password.clone();
+        self.pending_sessions[index].saved = from_saved;
         self.pending_sessions[index].phase = PendingPhase::Connecting;
         self.pending_sessions[index].error = None;
         self.pending_sessions[index].approval_code = None;
@@ -1473,6 +1580,23 @@ impl RdeskApp {
             };
             if let Some(result) = contact_result {
                 let mut connect_with_password = false;
+                let mut loaded_saved = false;
+                let saved_lookup = match &result {
+                    Ok(info) => {
+                        let pending = &self.pending_sessions[index];
+                        if pending.password.trim().is_empty() && !pending.saved {
+                            let lookup_id = if !info.host_id.trim().is_empty() {
+                                info.host_id.as_str()
+                            } else {
+                                pending.host_id.as_str()
+                            };
+                            self.saved_password_for_host(lookup_id, &pending.target)
+                        } else {
+                            None
+                        }
+                    }
+                    Err(_) => None,
+                };
                 {
                     let pending = &mut self.pending_sessions[index];
                     pending.contact_rx = None;
@@ -1487,6 +1611,13 @@ impl RdeskApp {
                             pending.address = info.address;
                             pending.error = None;
                             if pending.password.trim().is_empty() {
+                                if let Some(password) = saved_lookup {
+                                    pending.password = password;
+                                    pending.saved = true;
+                                    loaded_saved = true;
+                                }
+                            }
+                            if pending.password.trim().is_empty() {
                                 pending.phase = PendingPhase::Password;
                             } else {
                                 connect_with_password = true;
@@ -1498,8 +1629,11 @@ impl RdeskApp {
                         }
                     }
                 }
+                if loaded_saved {
+                    self.toast_success("Saved password loaded");
+                }
                 if connect_with_password {
-                    self.start_pending_connect(id, true);
+                    self.start_pending_connect(id, true, loaded_saved);
                 }
                 continue;
             }
@@ -1551,6 +1685,9 @@ impl RdeskApp {
                 } else {
                     hello.host_id.clone()
                 };
+                let remember_password = pending.remember;
+                let password_was_saved = pending.saved;
+                let connected_password = pending.connect_password.clone();
                 if !host_id.is_empty() && host_id != self.config.id {
                     config::remember_recent(&mut self.config, &target, &hello.hostname, &host_id);
                     config::touch_address_entry(
@@ -1558,6 +1695,30 @@ impl RdeskApp {
                         &target,
                         &hello.hostname,
                         &host_id,
+                    );
+                }
+                if remember_password && !password_was_saved && !connected_password.trim().is_empty()
+                {
+                    let save_host = if host_id.trim().is_empty() {
+                        target.clone()
+                    } else {
+                        host_id.clone()
+                    };
+                    let save_label = if hello.hostname.trim().is_empty() {
+                        save_host.clone()
+                    } else {
+                        hello.hostname.clone()
+                    };
+                    let save_target = if target.trim().is_empty() {
+                        save_host.clone()
+                    } else {
+                        target.clone()
+                    };
+                    self.save_saved_password(
+                        &save_host,
+                        &save_label,
+                        &save_target,
+                        &connected_password,
                     );
                 }
                 let session_id = self.next_session_id;
@@ -2258,7 +2419,7 @@ impl RdeskApp {
                 });
             }
             HostMenuAction::ForgetPassword => {
-                self.toast("No saved password for this host.", false);
+                self.forget_saved_password(&host_id);
             }
         }
     }
@@ -3567,6 +3728,7 @@ impl RdeskApp {
                     notice: None,
                     update_label: None,
                     update_enabled: false,
+                    saved_password: self.has_saved_password(&entry.host_id),
                 }
             })
             .collect();
@@ -3679,6 +3841,7 @@ impl RdeskApp {
                         notice: None,
                         update_label: None,
                         update_enabled: false,
+                        saved_password: self.has_saved_password(&entry.host_id),
                     }
                 })
                 .collect();
@@ -3754,6 +3917,7 @@ impl RdeskApp {
                         notice: None,
                         update_label: None,
                         update_enabled: false,
+                        saved_password: self.has_saved_password(&peer.id),
                     }
                 })
                 .collect();
@@ -3909,6 +4073,7 @@ impl RdeskApp {
                         .map(|code| format!("Approval code {}", format_code(code))),
                     update_label,
                     update_enabled: !updating,
+                    saved_password: self.has_saved_password(&device.id),
                 }
             })
             .collect();
@@ -3952,6 +4117,7 @@ impl RdeskApp {
         self.addr_label = entry.map(|entry| entry.label.clone()).unwrap_or_default();
         self.addr_target = entry.map(|entry| entry.target.clone()).unwrap_or_default();
         self.addr_notes = entry.map(|entry| entry.notes.clone()).unwrap_or_default();
+        self.addr_password.clear();
         self.addr_dialog_error = None;
         self.addr_dialog_open = true;
         self.addr_focus_name = true;
@@ -3962,17 +4128,31 @@ impl RdeskApp {
             return;
         }
         let editing = self.addr_dialog_id.is_some();
+        let editing_host_id = self
+            .addr_dialog_id
+            .as_ref()
+            .and_then(|id| {
+                self.config
+                    .address_book
+                    .iter()
+                    .find(|entry| &entry.id == id)
+                    .map(|entry| entry.host_id.clone())
+            })
+            .unwrap_or_default();
         let mut label = self.addr_label.clone();
         let mut target = self.addr_target.clone();
         let mut notes = self.addr_notes.clone();
+        let mut password = self.addr_password.clone();
         let initial_label = label.clone();
         let initial_target = target.clone();
         let initial_notes = notes.clone();
+        let initial_password = password.clone();
         let error = self.addr_dialog_error.clone();
-        let host_id = target_host_id(&target);
         let focus_name = std::mem::take(&mut self.addr_focus_name);
+        let saved_devices = self.saved_devices.clone();
         let mut cancel = false;
         let mut save = false;
+        let mut forget_host_id: Option<String> = None;
         let response = rdesk_modal(ctx, "address-entry", 500.0, |ui| {
             let title = if editing {
                 "Edit device"
@@ -4018,31 +4198,46 @@ impl RdeskApp {
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
-            if !host_id.trim().is_empty() {
+            let field_host_id = target_host_id(&target);
+            let saved_host_id = if editing && !editing_host_id.trim().is_empty() {
+                editing_host_id.clone()
+            } else {
+                field_host_id.clone()
+            };
+            let is_saved = !saved_host_id.trim().is_empty()
+                && saved_devices
+                    .iter()
+                    .any(|device| device.host_id == saved_host_id);
+            if !field_host_id.trim().is_empty() {
                 ui.add_space(6.0);
                 modal_field_label(
                     ui,
-                    if editing {
+                    if is_saved {
                         "Replace saved password (optional)"
                     } else {
                         "Saved password (optional)"
                     },
                 );
-                let mut unavailable = String::new();
-                ui.add_enabled(
-                    false,
-                    egui::TextEdit::singleline(&mut unavailable)
-                        .hint_text("Saved passwords are not available in the egui app yet")
+                ui.add(
+                    egui::TextEdit::singleline(&mut password)
+                        .password(true)
+                        .hint_text(if is_saved {
+                            "Leave empty to keep the current one"
+                        } else {
+                            "Leave empty to ask each time"
+                        })
                         .desired_width(f32::INFINITY),
                 );
-                if editing {
+                if editing && is_saved && !saved_host_id.is_empty() {
                     ui.add_space(4.0);
-                    let _ = modal_button(
+                    if modal_button(
                         ui,
                         "Forget the saved password",
                         ModalButtonKind::TextDanger,
-                        false,
-                    );
+                        true,
+                    ) {
+                        forget_host_id = Some(saved_host_id.clone());
+                    }
                 }
             }
             if let Some(message) = error.as_ref() {
@@ -4072,13 +4267,28 @@ impl RdeskApp {
         if notes.chars().count() > 500 {
             notes = notes.chars().take(500).collect();
         }
-        let changed = label != initial_label || target != initial_target || notes != initial_notes;
+        if password.chars().count() > 64 {
+            password = password.chars().take(64).collect();
+        }
+        let changed = label != initial_label
+            || target != initial_target
+            || notes != initial_notes
+            || password != initial_password;
         self.addr_label = label.clone();
         self.addr_target = target.clone();
         self.addr_notes = notes.clone();
+        self.addr_password = password.clone();
+        if let Some(host_id) = forget_host_id {
+            self.forget_saved_password(&host_id);
+            self.addr_dialog_open = false;
+            self.addr_dialog_error = None;
+            self.addr_password.clear();
+            return;
+        }
         if cancel {
             self.addr_dialog_open = false;
             self.addr_dialog_error = None;
+            self.addr_password.clear();
             return;
         }
         if changed {
@@ -4088,6 +4298,8 @@ impl RdeskApp {
             return;
         }
         let id = self.addr_dialog_id.clone().unwrap_or_default();
+        let host_id = target_host_id(&target);
+        let entered_password = password.trim().to_string();
         if let Err(err) =
             config::save_address_entry(&mut self.config, &id, &label, &target, &host_id, &notes)
         {
@@ -4097,7 +4309,16 @@ impl RdeskApp {
         self.addr_dialog_open = false;
         self.addr_dialog_error = None;
         self.addr_focus_name = false;
+        self.addr_password.clear();
         self.toast_success("Address book updated");
+        if !entered_password.is_empty() && !host_id.is_empty() {
+            let save_label = if label.trim().is_empty() {
+                format_id(&host_id)
+            } else {
+                label.trim().to_string()
+            };
+            self.save_saved_password(&host_id, &save_label, &target, &entered_password);
+        }
     }
 
     fn address_delete_modal(&mut self, ctx: &egui::Context) {
@@ -4596,6 +4817,8 @@ impl RdeskApp {
                             self.settings_network(&mut columns[0]);
                             self.settings_display(&mut columns[1]);
                             columns[1].add_space(14.0);
+                            self.settings_saved(&mut columns[1]);
+                            columns[1].add_space(14.0);
                             self.settings_about(&mut columns[1]);
                             columns[1].add_space(14.0);
                             self.settings_local_footer(&mut columns[1]);
@@ -4607,6 +4830,8 @@ impl RdeskApp {
                     self.settings_network(ui);
                     ui.add_space(12.0);
                     self.settings_display(ui);
+                    ui.add_space(12.0);
+                    self.settings_saved(ui);
                     ui.add_space(12.0);
                     self.settings_about(ui);
                     ui.add_space(12.0);
@@ -4951,6 +5176,169 @@ impl RdeskApp {
         }
     }
 
+    fn settings_saved(&mut self, ui: &mut Ui) {
+        let saved = self.saved_devices.clone();
+        let mut forget: Option<String> = None;
+        settings_card(
+            ui,
+            SettingsIcon::Key,
+            "Saved machines",
+            "Remote passwords saved on this machine, encrypted at rest.",
+            |ui| {
+                if saved.is_empty() {
+                    ui.add_space(6.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 0.0),
+                        Layout::top_down(Align::Center),
+                        |ui| {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(22.0, 22.0),
+                                Sense::hover(),
+                            );
+                            draw_settings_icon(
+                                &ui.painter_at(rect),
+                                SettingsIcon::Key,
+                                rect.center(),
+                                theme_muted(),
+                            );
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new("No saved passwords")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(theme_text_soft()),
+                            );
+                            ui.add_space(2.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(280.0_f32.min(ui.available_width()), 0.0),
+                                Layout::top_down(Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(
+                                                "Enable Remember password when connecting. Only the ciphertext is stored on disk.",
+                                            )
+                                            .size(10.5)
+                                            .color(theme_muted()),
+                                        )
+                                        .wrap(),
+                                    );
+                                },
+                            );
+                        },
+                    );
+                    ui.add_space(6.0);
+                } else {
+                    for device in &saved {
+                        egui::Frame::new()
+                            .fill(theme_inset_bg())
+                            .stroke(Stroke::new(1.0, theme_border()))
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (icon_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(28.0, 28.0),
+                                        Sense::hover(),
+                                    );
+                                    let painter = ui.painter_at(icon_rect);
+                                    painter.rect(
+                                        icon_rect,
+                                        CornerRadius::same(8),
+                                        theme_nav_active(),
+                                        Stroke::new(1.0, theme_border()),
+                                        StrokeKind::Inside,
+                                    );
+                                    draw_settings_icon(
+                                        &painter,
+                                        SettingsIcon::Key,
+                                        icon_rect.center(),
+                                        theme_id_color(),
+                                    );
+                                    ui.add_space(2.0);
+                                    let text_width = (ui.available_width() - 74.0).max(100.0);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(text_width, 0.0),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(text_width);
+                                            ui.set_max_width(text_width);
+                                            let name = if device.label.trim().is_empty() {
+                                                "Saved machine"
+                                            } else {
+                                                device.label.as_str()
+                                            };
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(name)
+                                                        .size(11.5)
+                                                        .strong()
+                                                        .color(theme_text()),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "{} · {}",
+                                                        format_id(&device.host_id),
+                                                        device.target
+                                                    ))
+                                                    .size(10.0)
+                                                    .monospace()
+                                                    .color(theme_muted()),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let button = egui::Button::new(
+                                            RichText::new("Forget")
+                                                .size(10.0)
+                                                .color(theme_modal_danger_text()),
+                                        )
+                                        .fill(Color32::from_rgba_unmultiplied(224, 79, 95, 24))
+                                        .stroke(Stroke::new(
+                                            1.0,
+                                            Color32::from_rgba_unmultiplied(224, 79, 95, 72),
+                                        ));
+                                        if ui.add(button).clicked() {
+                                            forget = Some(device.host_id.clone());
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
+                }
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                    draw_settings_icon(
+                        &ui.painter_at(rect),
+                        SettingsIcon::Key,
+                        rect.center(),
+                        theme_muted(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Saved passwords are encrypted for this user on this machine. They are not synced or uploaded. Forgetting one removes it immediately.",
+                            )
+                            .size(10.0)
+                            .color(theme_muted()),
+                        )
+                        .wrap(),
+                    );
+                });
+            },
+        );
+        if let Some(host_id) = forget {
+            self.forget_saved_password(&host_id);
+        }
+    }
+
     fn settings_about(&mut self, ui: &mut Ui) {
         let mut copy_version = false;
         let platform = {
@@ -5104,8 +5492,15 @@ impl RdeskApp {
                                     .unwrap_or_default();
                                 let tab_id = TabId::Session(session.id);
                                 let active = self.active_tab == Some(tab_id);
-                                let action =
-                                    session_tab_widget(ui, tab_id, &title, active, &host_id);
+                                let saved_password = self.has_saved_password(&host_id);
+                                let action = session_tab_widget(
+                                    ui,
+                                    tab_id,
+                                    &title,
+                                    active,
+                                    &host_id,
+                                    saved_password,
+                                );
                                 if action.close {
                                     close = Some(tab_id);
                                 } else if action.select {
@@ -5122,12 +5517,14 @@ impl RdeskApp {
                                 };
                                 let tab_id = TabId::Pending(pending.id);
                                 let active = self.active_tab == Some(tab_id);
+                                let saved_password = self.has_saved_password(&pending.host_id);
                                 let action = session_tab_widget(
                                     ui,
                                     tab_id,
                                     &title,
                                     active,
                                     &pending.host_id,
+                                    saved_password,
                                 );
                                 if action.close {
                                     close = Some(tab_id);
@@ -5376,12 +5773,24 @@ impl RdeskApp {
                                             ui.add_space(6.0);
                                             ui.label(RichText::new("Device password").size(10.5).color(theme_muted()));
                                             ui.horizontal(|ui| {
-                                                ui.add(
+                                                let password_response = ui.add(
                                                     egui::TextEdit::singleline(&mut pending.password)
                                                         .password(!pending.show_password)
                                                         .hint_text("Enter the device password to connect directly")
                                                         .desired_width(f32::INFINITY),
                                                 );
+                                                if password_response.lost_focus()
+                                                    && ui.input(|input| {
+                                                        input.key_pressed(egui::Key::Enter)
+                                                    })
+                                                    && !approval_pending
+                                                {
+                                                    action = if pending.password.trim().is_empty() {
+                                                        PendingAction::AskApproval
+                                                    } else {
+                                                        PendingAction::ConnectPassword
+                                                    };
+                                                }
                                                 if ui
                                                     .small_button(if pending.show_password {
                                                         "Hide"
@@ -5400,6 +5809,30 @@ impl RdeskApp {
                                                 .size(10.0)
                                                 .color(theme_muted()),
                                             );
+                                            ui.add_space(6.0);
+                                            ui.horizontal(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        RichText::new("Remember password")
+                                                            .size(10.5)
+                                                            .strong()
+                                                            .color(theme_text_soft()),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(
+                                                            "Save it after connecting, encrypted at rest on this machine",
+                                                        )
+                                                        .size(10.0)
+                                                        .color(theme_muted()),
+                                                    );
+                                                });
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        toggle_switch(ui, &mut pending.remember);
+                                                    },
+                                                );
+                                            });
                                         }
                                         ui.add_space(10.0);
                                         ui.horizontal(|ui| {
@@ -5474,8 +5907,8 @@ impl RdeskApp {
             PendingAction::None => {}
             PendingAction::Close => self.close_pending(id),
             PendingAction::RetryContact => self.contact_pending(id),
-            PendingAction::ConnectPassword => self.start_pending_connect(id, true),
-            PendingAction::AskApproval => self.start_pending_connect(id, false),
+            PendingAction::ConnectPassword => self.start_pending_connect(id, true, false),
+            PendingAction::AskApproval => self.start_pending_connect(id, false, false),
             PendingAction::UsePassword => self.send_pending_password_proof(id),
         }
     }
@@ -5789,6 +6222,7 @@ fn session_tab_widget(
     title: &str,
     active: bool,
     host_id: &str,
+    saved_password: bool,
 ) -> TabAction {
     let shown = if title.chars().count() > 30 {
         format!("{}…", title.chars().take(29).collect::<String>())
@@ -5875,7 +6309,7 @@ fn session_tab_widget(
     let select = response.clicked() && !close_response.clicked() && !response.middle_clicked();
     let mut menu = None;
     response.context_menu(|ui| {
-        menu = host_context_menu(ui, host_id);
+        menu = host_context_menu(ui, host_id, saved_password);
     });
     TabAction {
         select,
@@ -5910,7 +6344,7 @@ fn session_tab_plus(ui: &mut Ui) -> bool {
     response.on_hover_text("New session").clicked()
 }
 
-fn host_context_menu(ui: &mut Ui, host_id: &str) -> Option<HostMenuAction> {
+fn host_context_menu(ui: &mut Ui, host_id: &str, saved_password: bool) -> Option<HostMenuAction> {
     let mut action = None;
     let item = |ui: &mut Ui, label: &str, color: Color32, enabled: bool| -> bool {
         let button = egui::Button::new(RichText::new(label).size(11.5).color(color))
@@ -5943,7 +6377,12 @@ fn host_context_menu(ui: &mut Ui, host_id: &str) -> Option<HostMenuAction> {
         action = Some(HostMenuAction::WindowsUpdate);
         ui.close();
     }
-    if item(ui, "Forget saved password", theme_red(), false) {
+    if item(
+        ui,
+        "Forget saved password",
+        theme_red(),
+        saved_password && !host_id.trim().is_empty(),
+    ) {
         action = Some(HostMenuAction::ForgetPassword);
         ui.close();
     }
@@ -8110,6 +8549,15 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
         );
     }
 
+    if !card.busy && card.saved_password {
+        draw_settings_icon(
+            &painter,
+            SettingsIcon::Key,
+            egui::pos2(badge_rect.right() + 12.0, badge_rect.center().y),
+            theme_muted(),
+        );
+    }
+
     painter.text(
         egui::pos2(content_right, footer_top + 9.0),
         Align2::RIGHT_CENTER,
@@ -8157,7 +8605,7 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
     let connect_clicked = !card.busy && !update_clicked && response.clicked();
     let mut menu_action = None;
     response.context_menu(|ui| {
-        menu_action = host_context_menu(ui, &card.host_id);
+        menu_action = host_context_menu(ui, &card.host_id, card.saved_password);
     });
     DeviceCardAction {
         connect: connect_clicked,
