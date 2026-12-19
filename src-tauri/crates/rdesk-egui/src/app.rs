@@ -325,10 +325,39 @@ enum ViewerAction {
 struct TabAction {
     select: bool,
     close: bool,
+    menu: Option<HostMenuAction>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostMenuAction {
+    OpenCli,
+    OpenFiles,
+    CopyId,
+    UpdateHost,
+    WindowsUpdate,
+    ForgetPassword,
+    RestartMachine,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemoteTaskKind {
+    Update,
+    Restart,
+    WindowsUpdate,
+}
+
+#[derive(Clone)]
+struct HostConfirmRequest {
+    kind: RemoteTaskKind,
+    target: String,
+    host_id: String,
+    label: String,
+    password: String,
 }
 
 struct DeviceCard {
     key: String,
+    host_id: String,
     name: String,
     detail: String,
     badge: String,
@@ -342,6 +371,7 @@ struct DeviceCard {
 struct DeviceCardAction {
     connect: bool,
     update: bool,
+    menu: Option<HostMenuAction>,
 }
 
 const RECONNECT_DELAYS_SECS: [u64; 9] = [1, 2, 3, 5, 8, 13, 21, 30, 30];
@@ -437,6 +467,8 @@ pub struct RdeskApp {
     update_rx: mpsc::UnboundedReceiver<UpdateTaskEvent>,
     updating_hosts: HashSet<String>,
     update_approval_codes: HashMap<String, String>,
+    task_labels: HashMap<String, String>,
+    confirm_request: Option<HostConfirmRequest>,
     bulk_update: Option<(usize, usize, usize)>,
     local_ip: String,
     hostname: String,
@@ -497,6 +529,8 @@ impl RdeskApp {
             update_rx,
             updating_hosts: HashSet::new(),
             update_approval_codes: HashMap::new(),
+            task_labels: HashMap::new(),
+            confirm_request: None,
             bulk_update: None,
             local_ip: util::local_ip(),
             hostname: util::hostname(),
@@ -1397,16 +1431,16 @@ impl RdeskApp {
                     self.updating_hosts.remove(&id);
                     self.update_approval_codes.remove(&id);
                     let label = self.relay_label(&id);
+                    self.task_labels.remove(&id);
                     let succeeded = result.is_ok();
                     if self.bulk_update.is_none() {
                         match result {
                             Ok(message) => self.toast(format!("{label}: {message}"), false),
-                            Err(err) => {
-                                self.toast(format!("Remote update failed for {label}: {err}"), true)
-                            }
+                            Err(err) => self
+                                .toast(format!("Remote request failed for {label}: {err}"), true),
                         }
                     } else if let Err(err) = &result {
-                        self.toast(format!("Remote update failed for {label}: {err}"), true);
+                        self.toast(format!("Remote request failed for {label}: {err}"), true);
                     }
                     let mut summary = None;
                     if let Some((remaining, _total, successes)) = self.bulk_update.as_mut() {
@@ -1449,6 +1483,9 @@ impl RdeskApp {
     }
 
     fn relay_label(&self, id: &str) -> String {
+        if let Some(label) = self.task_labels.get(id) {
+            return label.clone();
+        }
         self.relay_devices
             .iter()
             .find(|device| device.id == id)
@@ -1500,16 +1537,35 @@ impl RdeskApp {
         } else {
             device.name.clone()
         };
-        let target = format!("relay:{id}");
-        let password = self.password.trim().to_string();
-        let cfg = self.config.clone();
-        self.updating_hosts.insert(id.clone());
-        self.update_approval_codes.remove(&id);
         if !bulk {
             self.toast(format!("Requesting immediate update for {label}…"), false);
         }
+        self.start_remote_task(
+            id.clone(),
+            label,
+            format!("relay:{id}"),
+            self.password.trim().to_string(),
+            RemoteTaskKind::Update,
+        );
+    }
+
+    fn start_remote_task(
+        &mut self,
+        key: String,
+        label: String,
+        target: String,
+        password: String,
+        kind: RemoteTaskKind,
+    ) {
+        if key.is_empty() || self.updating_hosts.contains(&key) {
+            return;
+        }
+        let cfg = self.config.clone();
+        self.updating_hosts.insert(key.clone());
+        self.task_labels.insert(key.clone(), label);
+        self.update_approval_codes.remove(&key);
         let tx = self.update_tx.clone();
-        let task_id = id.clone();
+        let task_id = key;
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1518,25 +1574,184 @@ impl RdeskApp {
                 Ok(runtime) => {
                     let approval_tx = tx.clone();
                     let approval_id = task_id.clone();
-                    runtime.block_on(viewer::remote_update(
-                        &target,
-                        &password,
-                        &cfg,
-                        move |code| {
-                            let _ = approval_tx.send(UpdateTaskEvent::ApprovalCode {
-                                id: approval_id.clone(),
-                                code,
-                            });
-                        },
-                    ))
+                    let notifier = move |code| {
+                        let _ = approval_tx.send(UpdateTaskEvent::ApprovalCode {
+                            id: approval_id.clone(),
+                            code,
+                        });
+                    };
+                    runtime.block_on(async move {
+                        match kind {
+                            RemoteTaskKind::Update => {
+                                viewer::remote_update(&target, &password, &cfg, notifier).await
+                            }
+                            RemoteTaskKind::Restart => {
+                                viewer::remote_restart(&target, &password, &cfg, notifier).await
+                            }
+                            RemoteTaskKind::WindowsUpdate => {
+                                viewer::remote_windows_update(&target, &password, &cfg, notifier)
+                                    .await
+                            }
+                        }
+                    })
                 }
-                Err(err) => Err(format!("Could not start the update request: {err}")),
+                Err(err) => Err(format!("Could not start the remote request: {err}")),
             };
             let _ = tx.send(UpdateTaskEvent::Done {
                 id: task_id,
                 result,
             });
         });
+    }
+
+    fn handle_host_menu(
+        &mut self,
+        ctx: &egui::Context,
+        action: HostMenuAction,
+        target: String,
+        host_id: String,
+        label: String,
+        password: String,
+    ) {
+        match action {
+            HostMenuAction::OpenCli => {
+                self.toast("Remote CLI is not available in the egui app yet.", false);
+            }
+            HostMenuAction::OpenFiles => {
+                self.toast(
+                    "Remote file transfer is not available in the egui app yet.",
+                    false,
+                );
+            }
+            HostMenuAction::CopyId => {
+                if host_id.trim().is_empty() {
+                    self.toast("No device ID is known for this host yet.", true);
+                } else {
+                    ctx.copy_text(format_id(&host_id));
+                    self.toast("Device ID copied", false);
+                }
+            }
+            HostMenuAction::UpdateHost => {
+                let key = format!(
+                    "host:{}",
+                    if host_id.trim().is_empty() {
+                        target.as_str()
+                    } else {
+                        host_id.as_str()
+                    }
+                );
+                if self.updating_hosts.contains(&key) {
+                    return;
+                }
+                self.toast(format!("Requesting immediate update for {label}…"), false);
+                self.start_remote_task(key, label, target, password, RemoteTaskKind::Update);
+            }
+            HostMenuAction::WindowsUpdate => {
+                self.confirm_request = Some(HostConfirmRequest {
+                    kind: RemoteTaskKind::WindowsUpdate,
+                    target,
+                    host_id,
+                    label,
+                    password,
+                });
+            }
+            HostMenuAction::RestartMachine => {
+                self.confirm_request = Some(HostConfirmRequest {
+                    kind: RemoteTaskKind::Restart,
+                    target,
+                    host_id,
+                    label,
+                    password,
+                });
+            }
+            HostMenuAction::ForgetPassword => {
+                self.toast("No saved password for this host.", false);
+            }
+        }
+    }
+
+    fn host_confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(request) = self.confirm_request.clone() else {
+            return;
+        };
+        let mut confirm = false;
+        let mut cancel = false;
+        let (title, description, confirm_label) = match request.kind {
+            RemoteTaskKind::Restart => (
+                format!("Restart {}?", request.label),
+                format!(
+                    "Restart the machine now? Any open applications on {} will close and active sessions will be interrupted.",
+                    request.label
+                ),
+                "Restart machine",
+            ),
+            RemoteTaskKind::WindowsUpdate => (
+                format!("Install Windows updates on {}?", request.label),
+                format!(
+                    "The host service on {} will scan, download, and install available Windows updates. The machine may restart when required.",
+                    request.label
+                ),
+                "Install Windows updates",
+            ),
+            RemoteTaskKind::Update => return,
+        };
+        egui::Window::new(title)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(
+                    RichText::new(description)
+                        .size(11.5)
+                        .color(theme_text_soft()),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(confirm_label).strong().color(Color32::WHITE),
+                            )
+                            .fill(theme_red()),
+                        )
+                        .clicked()
+                    {
+                        confirm = true;
+                    }
+                });
+            });
+        if cancel {
+            self.confirm_request = None;
+            return;
+        }
+        if confirm {
+            let request = self.confirm_request.take().expect("confirm request");
+            let key = format!(
+                "host:{}",
+                if request.host_id.trim().is_empty() {
+                    request.target.as_str()
+                } else {
+                    request.host_id.as_str()
+                }
+            );
+            let noun = match request.kind {
+                RemoteTaskKind::Restart => "machine restart",
+                RemoteTaskKind::WindowsUpdate => "Windows Update",
+                RemoteTaskKind::Update => "host update",
+            };
+            self.toast(format!("Requesting {} for {}…", noun, request.label), false);
+            self.start_remote_task(
+                key,
+                request.label,
+                request.target,
+                request.password,
+                request.kind,
+            );
+        }
     }
 
     fn update_all_relay_hosts(&mut self) {
@@ -2375,6 +2590,7 @@ impl RdeskApp {
                 };
                 DeviceCard {
                     key: format!("saved:{}", entry.id),
+                    host_id: entry.host_id.clone(),
                     name,
                     detail,
                     badge: "Saved".to_string(),
@@ -2386,7 +2602,24 @@ impl RdeskApp {
                 }
             })
             .collect();
-        let (connect, _) = draw_device_grid(ui, &cards);
+        let (connect, _, menu) = draw_device_grid(ui, &cards);
+        if let Some((index, action)) = menu {
+            let entry = &entries[index];
+            let label = if entry.label.trim().is_empty() {
+                entry.target.clone()
+            } else {
+                entry.label.clone()
+            };
+            let ctx = ui.ctx().clone();
+            self.handle_host_menu(
+                &ctx,
+                action,
+                entry.target.clone(),
+                entry.host_id.clone(),
+                label,
+                String::new(),
+            );
+        }
         if let Some(index) = connect {
             let entry = &entries[index];
             let host_id = if entry.host_id.trim().is_empty() {
@@ -2428,6 +2661,7 @@ impl RdeskApp {
                 };
                 DeviceCard {
                     key: format!("recent:{}:{}", entry.target, entry.at),
+                    host_id: entry.host_id.clone(),
                     name,
                     detail,
                     badge: "Recent".to_string(),
@@ -2439,7 +2673,24 @@ impl RdeskApp {
                 }
             })
             .collect();
-        let (connect, _) = draw_device_grid(ui, &cards);
+        let (connect, _, menu) = draw_device_grid(ui, &cards);
+        if let Some((index, action)) = menu {
+            let entry = &recent[index];
+            let label = if entry.label.trim().is_empty() {
+                entry.target.clone()
+            } else {
+                entry.label.clone()
+            };
+            let ctx = ui.ctx().clone();
+            self.handle_host_menu(
+                &ctx,
+                action,
+                entry.target.clone(),
+                entry.host_id.clone(),
+                label,
+                String::new(),
+            );
+        }
         if let Some(index) = connect {
             let entry = &recent[index];
             let hostname = if entry.label.trim().is_empty() {
@@ -2567,6 +2818,7 @@ impl RdeskApp {
                 };
                 DeviceCard {
                     key: format!("relay:{}", device.id),
+                    host_id: device.id.clone(),
                     name,
                     detail,
                     badge: "Online".to_string(),
@@ -2581,7 +2833,18 @@ impl RdeskApp {
                 }
             })
             .collect();
-        let (connect, update) = draw_device_grid(ui, &cards);
+        let (connect, update, menu) = draw_device_grid(ui, &cards);
+        if let Some((index, action)) = menu {
+            let device = &devices[index];
+            let id = device.id.clone();
+            let label = if device.name.trim().is_empty() {
+                "Unnamed device".to_string()
+            } else {
+                device.name.clone()
+            };
+            let ctx = ui.ctx().clone();
+            self.handle_host_menu(&ctx, action, id.clone(), id, label, String::new());
+        }
         if let Some(index) = update {
             let device = devices[index].clone();
             self.request_remote_update(&device, false);
@@ -2986,10 +3249,17 @@ impl RdeskApp {
     fn session_tabs_bar(&mut self, ui: &mut Ui) {
         let mut select: Option<TabId> = None;
         let mut close: Option<TabId> = None;
+        let mut menu: Option<(TabId, HostMenuAction)> = None;
         let mut new_session = false;
-        egui::Frame::new()
+        let ctx = ui.ctx().clone();
+        let bar = egui::Frame::new()
             .fill(theme_sidebar())
-            .inner_margin(Margin::symmetric(10, 6))
+            .inner_margin(Margin {
+                left: 10,
+                right: 10,
+                top: 6,
+                bottom: 1,
+            })
             .show(ui, |ui| {
                 egui::ScrollArea::horizontal()
                     .id_salt("session-tabs-scroll")
@@ -3007,13 +3277,21 @@ impl RdeskApp {
                                 } else {
                                     title
                                 };
+                                let host_id = session
+                                    .hello
+                                    .as_ref()
+                                    .map(|hello| hello.host_id.clone())
+                                    .unwrap_or_default();
                                 let tab_id = TabId::Session(session.id);
                                 let active = self.active_tab == Some(tab_id);
-                                let action = session_tab_widget(ui, tab_id, &title, active);
+                                let action =
+                                    session_tab_widget(ui, tab_id, &title, active, &host_id);
                                 if action.close {
                                     close = Some(tab_id);
                                 } else if action.select {
                                     select = Some(tab_id);
+                                } else if let Some(menu_action) = action.menu {
+                                    menu = Some((tab_id, menu_action));
                                 }
                             }
                             for pending in &self.pending_sessions {
@@ -3024,33 +3302,42 @@ impl RdeskApp {
                                 };
                                 let tab_id = TabId::Pending(pending.id);
                                 let active = self.active_tab == Some(tab_id);
-                                let action = session_tab_widget(ui, tab_id, &title, active);
+                                let action = session_tab_widget(
+                                    ui,
+                                    tab_id,
+                                    &title,
+                                    active,
+                                    &pending.host_id,
+                                );
                                 if action.close {
                                     close = Some(tab_id);
                                 } else if action.select {
                                     select = Some(tab_id);
+                                } else if let Some(menu_action) = action.menu {
+                                    menu = Some((tab_id, menu_action));
                                 }
                             }
-                            let add = egui::Button::new(
-                                RichText::new("+")
-                                    .size(15.0)
-                                    .strong()
-                                    .color(theme_text_soft()),
-                            )
-                            .fill(theme_panel())
-                            .stroke(Stroke::new(1.0, theme_border()))
-                            .min_size(egui::vec2(28.0, 26.0));
-                            if ui.add(add).on_hover_text("New session").clicked() {
+                            if session_tab_plus(ui) {
                                 new_session = true;
                             }
                         });
                     });
             });
+        let bar_rect = bar.response.rect;
+        ui.painter().line_segment(
+            [
+                egui::pos2(bar_rect.left(), bar_rect.bottom()),
+                egui::pos2(bar_rect.right(), bar_rect.bottom()),
+            ],
+            Stroke::new(1.0, theme_border()),
+        );
         if let Some(tab_id) = close {
             match tab_id {
                 TabId::Session(id) => self.close_session(id),
                 TabId::Pending(id) => self.close_pending(id),
             }
+        } else if let Some((tab_id, action)) = menu {
+            self.handle_tab_menu(&ctx, tab_id, action);
         } else if let Some(tab_id) = select {
             self.active_tab = Some(tab_id);
         }
@@ -3058,6 +3345,60 @@ impl RdeskApp {
             self.active_tab = None;
             self.page = Page::Home;
         }
+    }
+
+    fn handle_tab_menu(&mut self, ctx: &egui::Context, tab_id: TabId, action: HostMenuAction) {
+        let (target, host_id, label, password) = match tab_id {
+            TabId::Session(id) => {
+                let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
+                    return;
+                };
+                let host_id = session
+                    .hello
+                    .as_ref()
+                    .map(|hello| hello.host_id.clone())
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| session.target.clone());
+                let label = session
+                    .hello
+                    .as_ref()
+                    .map(|hello| hello.hostname.clone())
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| session.target.clone());
+                (
+                    session.target.clone(),
+                    host_id,
+                    label,
+                    session.password.clone(),
+                )
+            }
+            TabId::Pending(id) => {
+                let Some(pending) = self
+                    .pending_sessions
+                    .iter()
+                    .find(|pending| pending.id == id)
+                else {
+                    return;
+                };
+                let label = if pending.hostname.trim().is_empty() {
+                    pending.target.clone()
+                } else {
+                    pending.hostname.clone()
+                };
+                let host_id = if pending.host_id.trim().is_empty() {
+                    target_host_id(&pending.target)
+                } else {
+                    pending.host_id.clone()
+                };
+                let password = if pending.connect_password.is_empty() {
+                    pending.password.clone()
+                } else {
+                    pending.connect_password.clone()
+                };
+                (pending.target.clone(), host_id, label, password)
+            }
+        };
+        self.handle_host_menu(ctx, action, target, host_id, label, password);
     }
 
     fn draw_pending_page(&mut self, ui: &mut Ui, id: u64) {
@@ -3494,6 +3835,7 @@ impl eframe::App for RdeskApp {
             .show(ui, |ui| self.central_area(ui, &ctx));
         self.approval_modal(&ctx);
         self.master_password_modal(&ctx);
+        self.host_confirm_modal(&ctx);
         self.toasts(&ctx);
         if self.host_handle.is_some()
             || !self.sessions.is_empty()
@@ -3544,24 +3886,27 @@ fn release_session_input(session: &mut ViewerSession) {
     }
 }
 
-fn session_tab_widget(ui: &mut Ui, tab_id: TabId, title: &str, active: bool) -> TabAction {
-    let shown = if title.chars().count() > 28 {
-        format!("{}…", title.chars().take(27).collect::<String>())
+fn session_tab_widget(
+    ui: &mut Ui,
+    tab_id: TabId,
+    title: &str,
+    active: bool,
+    host_id: &str,
+) -> TabAction {
+    let shown = if title.chars().count() > 30 {
+        format!("{}…", title.chars().take(29).collect::<String>())
     } else {
         title.to_string()
     };
-    let font = egui::FontId::proportional(11.5);
-    let text_color = if active {
-        theme_text()
-    } else {
-        theme_text_soft()
-    };
-    let galley = ui.painter().layout_no_wrap(shown, font, text_color);
-    let width = (18.0 + galley.size().x + 28.0).max(86.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
+    let font = egui::FontId::proportional(12.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(shown.clone(), font.clone(), theme_text());
+    let width = (61.0 + galley.size().x).clamp(90.0, 250.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 33.0), Sense::click());
     let close_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - 12.0, rect.center().y),
-        egui::vec2(17.0, 17.0),
+        egui::pos2(rect.right() - 14.0, rect.center().y),
+        egui::vec2(20.0, 20.0),
     );
     let close_response = ui.interact(
         close_rect,
@@ -3569,30 +3914,60 @@ fn session_tab_widget(ui: &mut Ui, tab_id: TabId, title: &str, active: bool) -> 
         Sense::click(),
     );
     let painter = ui.painter_at(rect);
+    let radius = CornerRadius {
+        nw: 8,
+        ne: 8,
+        sw: 0,
+        se: 0,
+    };
     let fill = if active {
-        theme_nav_active()
+        theme_bg()
+    } else if response.hovered() {
+        theme_hover_bg()
     } else {
-        theme_panel()
+        Color32::TRANSPARENT
     };
     let stroke = if active {
-        Stroke::new(1.0, theme_nav_stroke())
-    } else {
         Stroke::new(1.0, theme_border())
+    } else {
+        Stroke::NONE
     };
-    painter.rect(
-        rect,
-        CornerRadius::same(7),
-        fill,
-        stroke,
-        StrokeKind::Inside,
-    );
-    let text_pos = egui::pos2(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0);
+    painter.rect(rect, radius, fill, stroke, StrokeKind::Inside);
+    if active {
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() + 1.0, rect.bottom() - 0.5),
+                egui::pos2(rect.right() - 1.0, rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0, theme_bg()),
+        );
+    }
+    let icon_center = egui::pos2(rect.left() + 18.0, rect.center().y);
+    let icon_color = if active {
+        theme_id_color()
+    } else if response.hovered() {
+        theme_text_soft()
+    } else {
+        theme_muted()
+    };
+    draw_monitor_icon(&painter, icon_center, icon_color);
+    let text_color = if active {
+        theme_text()
+    } else if response.hovered() {
+        theme_text_soft()
+    } else {
+        theme_muted()
+    };
+    let text_pos = egui::pos2(rect.left() + 31.0, rect.center().y - galley.size().y / 2.0);
     painter.galley(text_pos, galley, text_color);
+    if close_response.hovered() {
+        painter.rect_filled(close_rect, CornerRadius::same(5), theme_hover_bg());
+    }
     painter.text(
         close_rect.center(),
         Align2::CENTER_CENTER,
         "×",
-        egui::FontId::proportional(12.0),
+        egui::FontId::proportional(13.0),
         if close_response.hovered() {
             theme_text()
         } else {
@@ -3601,7 +3976,85 @@ fn session_tab_widget(ui: &mut Ui, tab_id: TabId, title: &str, active: bool) -> 
     );
     let close = close_response.clicked() || response.middle_clicked();
     let select = response.clicked() && !close_response.clicked() && !response.middle_clicked();
-    TabAction { select, close }
+    let mut menu = None;
+    response.context_menu(|ui| {
+        menu = host_context_menu(ui, host_id);
+    });
+    TabAction {
+        select,
+        close,
+        menu,
+    }
+}
+
+fn session_tab_plus(ui: &mut Ui) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::click());
+    let hovered = response.hovered();
+    let painter = ui.painter_at(rect);
+    if hovered {
+        painter.rect_filled(rect, CornerRadius::same(7), theme_hover_bg());
+    }
+    let center = rect.center();
+    let color = if hovered { theme_text() } else { theme_muted() };
+    painter.line_segment(
+        [
+            center + egui::vec2(-5.0, 0.0),
+            center + egui::vec2(5.0, 0.0),
+        ],
+        Stroke::new(1.4, color),
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(0.0, -5.0),
+            center + egui::vec2(0.0, 5.0),
+        ],
+        Stroke::new(1.4, color),
+    );
+    response.on_hover_text("New session").clicked()
+}
+
+fn host_context_menu(ui: &mut Ui, host_id: &str) -> Option<HostMenuAction> {
+    let mut action = None;
+    let item = |ui: &mut Ui, label: &str, color: Color32, enabled: bool| -> bool {
+        let button = egui::Button::new(RichText::new(label).size(11.5).color(color))
+            .frame(false)
+            .min_size(egui::vec2(190.0, 25.0));
+        ui.add_enabled(enabled, button).clicked()
+    };
+    if item(ui, "Open CLI", theme_text_soft(), true) {
+        action = Some(HostMenuAction::OpenCli);
+        ui.close();
+    }
+    if item(ui, "Open files", theme_text_soft(), true) {
+        action = Some(HostMenuAction::OpenFiles);
+        ui.close();
+    }
+    if item(
+        ui,
+        "Copy device ID",
+        theme_text_soft(),
+        !host_id.trim().is_empty(),
+    ) {
+        action = Some(HostMenuAction::CopyId);
+        ui.close();
+    }
+    if item(ui, "Update host now", theme_text_soft(), true) {
+        action = Some(HostMenuAction::UpdateHost);
+        ui.close();
+    }
+    if item(ui, "Install Windows updates", theme_red(), true) {
+        action = Some(HostMenuAction::WindowsUpdate);
+        ui.close();
+    }
+    if item(ui, "Forget saved password", theme_red(), false) {
+        action = Some(HostMenuAction::ForgetPassword);
+        ui.close();
+    }
+    if item(ui, "Restart machine", theme_red(), true) {
+        action = Some(HostMenuAction::RestartMachine);
+        ui.close();
+    }
+    action
 }
 
 fn draw_viewer_session(
@@ -4269,15 +4722,27 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
         }
     }
     let connect_clicked = !card.busy && !update_clicked && response.clicked();
+    let mut menu_action = None;
+    response.context_menu(|ui| {
+        menu_action = host_context_menu(ui, &card.host_id);
+    });
     DeviceCardAction {
         connect: connect_clicked,
         update: update_clicked,
+        menu: menu_action,
     }
 }
 
-fn draw_device_grid(ui: &mut Ui, cards: &[DeviceCard]) -> (Option<usize>, Option<usize>) {
+fn draw_device_grid(
+    ui: &mut Ui,
+    cards: &[DeviceCard],
+) -> (
+    Option<usize>,
+    Option<usize>,
+    Option<(usize, HostMenuAction)>,
+) {
     if cards.is_empty() {
-        return (None, None);
+        return (None, None, None);
     }
     let available = ui.available_width().max(160.0);
     let gap = 8.0;
@@ -4288,6 +4753,7 @@ fn draw_device_grid(ui: &mut Ui, cards: &[DeviceCard]) -> (Option<usize>, Option
         .max(150.0);
     let mut connect = None;
     let mut update = None;
+    let mut menu = None;
     for (row_index, row) in cards.chunks(columns).enumerate() {
         let height = if row.iter().any(|card| card.notice.is_some()) {
             114.0
@@ -4305,6 +4771,9 @@ fn draw_device_grid(ui: &mut Ui, cards: &[DeviceCard]) -> (Option<usize>, Option
                 if action.update {
                     update = Some(index);
                 }
+                if let Some(menu_action) = action.menu {
+                    menu = Some((index, menu_action));
+                }
                 if column_index + 1 < row.len() {
                     ui.add_space(gap);
                 }
@@ -4312,7 +4781,7 @@ fn draw_device_grid(ui: &mut Ui, cards: &[DeviceCard]) -> (Option<usize>, Option
         });
         ui.add_space(gap);
     }
-    (connect, update)
+    (connect, update, menu)
 }
 
 fn card(ui: &mut Ui, kicker: &str, add: impl FnOnce(&mut Ui)) {

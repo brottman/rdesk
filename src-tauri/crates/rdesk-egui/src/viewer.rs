@@ -652,31 +652,55 @@ pub async fn list_relay_devices(config: &EguiConfig) -> Result<Vec<RelayDevice>,
     relay::list_devices(&relay_cfg).await
 }
 
-/// Ask a host to update immediately without opening a screen session. The
-/// normal handshake authenticates the request, then `RemoteUpdate` is sent
-/// instead of `Start`; the host answers with `UpdateResult` and closes.
-pub async fn remote_update(
+async fn remote_command(
     target: &str,
     password: &str,
     config: &EguiConfig,
     mut on_approval_code: impl FnMut(String),
-) -> Result<String, String> {
+    command: ClientMsg,
+    action: &str,
+) -> Result<ServerMsg, String> {
     let ViewerConnection {
         mut reader,
         mut writer,
         channel,
         ..
-    } = open_viewer_connection(target, password, config, &mut on_approval_code, None, None)
-        .await
-        .map_err(OpenFailure::message)?;
-    write_client_message(&mut writer, &channel, &ClientMsg::RemoteUpdate).await?;
-    let reply = timeout(
+    } = open_viewer_connection(
+        target,
+        password,
+        config,
+        &mut on_approval_code,
+        None,
+        None,
+    )
+    .await
+    .map_err(OpenFailure::message)?;
+    write_client_message(&mut writer, &channel, &command).await?;
+    timeout(
         Duration::from_secs(20),
         read_json_message(&mut reader, &channel),
     )
     .await
-    .map_err(|_| "The host did not answer the update request in time".to_string())?
-    .map_err(|err| format!("Could not read the update answer: {err}"))?;
+    .map_err(|_| format!("The host did not answer the {action} request in time"))?
+    .map_err(|err| format!("Could not read the {action} answer: {err}"))
+}
+
+/// Ask a host to update immediately without opening a screen session.
+pub async fn remote_update(
+    target: &str,
+    password: &str,
+    config: &EguiConfig,
+    on_approval_code: impl FnMut(String),
+) -> Result<String, String> {
+    let reply = remote_command(
+        target,
+        password,
+        config,
+        on_approval_code,
+        ClientMsg::RemoteUpdate,
+        "update",
+    )
+    .await?;
     match reply {
         ServerMsg::UpdateResult { ok: true, message } => Ok(if message.is_empty() {
             "Host update started".to_string()
@@ -685,6 +709,75 @@ pub async fn remote_update(
         }),
         ServerMsg::UpdateResult { ok: false, message } => Err(if message.is_empty() {
             "The host refused the update request".to_string()
+        } else {
+            message
+        }),
+        other => Err(format!(
+            "The host sent an unexpected reply: {}",
+            server_message_label(&other)
+        )),
+    }
+}
+
+/// Ask a host to restart immediately without opening a screen session.
+pub async fn remote_restart(
+    target: &str,
+    password: &str,
+    config: &EguiConfig,
+    on_approval_code: impl FnMut(String),
+) -> Result<String, String> {
+    let reply = remote_command(
+        target,
+        password,
+        config,
+        on_approval_code,
+        ClientMsg::RemoteRestart,
+        "restart",
+    )
+    .await?;
+    match reply {
+        ServerMsg::RestartResult { ok: true, message } => Ok(if message.is_empty() {
+            "Machine restart requested".to_string()
+        } else {
+            message
+        }),
+        ServerMsg::RestartResult { ok: false, message } => Err(if message.is_empty() {
+            "The host refused the restart request".to_string()
+        } else {
+            message
+        }),
+        other => Err(format!(
+            "The host sent an unexpected reply: {}",
+            server_message_label(&other)
+        )),
+    }
+}
+
+/// Ask a Windows host service to install Windows updates without opening a
+/// screen session.
+pub async fn remote_windows_update(
+    target: &str,
+    password: &str,
+    config: &EguiConfig,
+    on_approval_code: impl FnMut(String),
+) -> Result<String, String> {
+    let reply = remote_command(
+        target,
+        password,
+        config,
+        on_approval_code,
+        ClientMsg::RemoteWindowsUpdate,
+        "Windows Update",
+    )
+    .await?;
+    match reply {
+        ServerMsg::WindowsUpdateResult { ok: true, message } => Ok(if message.is_empty() {
+            "Windows Update started".to_string()
+        } else {
+            message
+        }),
+        ServerMsg::WindowsUpdateResult { ok: false, message } => Err(if message.is_empty() {
+            "The host refused the Windows Update request".to_string()
         } else {
             message
         }),
