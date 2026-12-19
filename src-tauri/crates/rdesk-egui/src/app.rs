@@ -474,6 +474,15 @@ pub struct RdeskApp {
     hostname: String,
     monitors: Vec<Monitor>,
     show_password: bool,
+    editing_password: bool,
+    password_draft: String,
+    password_error: Option<String>,
+    relay_check_rx: Option<mpsc::UnboundedReceiver<Result<rdesk_core::relay::RelayCheck, String>>>,
+    relay_checking: bool,
+    relay_check_error: Option<String>,
+    lan_peers: Vec<rdesk_core::discovery::Peer>,
+    lan_scanning: bool,
+    lan_scan_rx: Option<mpsc::UnboundedReceiver<Result<Vec<rdesk_core::discovery::Peer>, String>>>,
 
     host_tx: mpsc::UnboundedSender<HostEvent>,
     host_rx: mpsc::UnboundedReceiver<HostEvent>,
@@ -536,6 +545,15 @@ impl RdeskApp {
             hostname: util::hostname(),
             monitors,
             show_password: false,
+            editing_password: false,
+            password_draft: String::new(),
+            password_error: None,
+            relay_check_rx: None,
+            relay_checking: false,
+            relay_check_error: None,
+            lan_peers: Vec::new(),
+            lan_scanning: false,
+            lan_scan_rx: None,
             host_tx,
             host_rx,
             host_handle: None,
@@ -596,6 +614,64 @@ impl RdeskApp {
             },
             false,
         );
+    }
+
+    fn apply_host_password(&mut self, password: String) {
+        self.config.password = password;
+        if let Some(handle) = self.host_handle.as_ref() {
+            handle.set_password(self.config.password.clone());
+        }
+        self.save_config();
+    }
+
+    fn test_host_relay(&mut self) {
+        if self.relay_checking {
+            return;
+        }
+        let Some(config) = self.config.relay() else {
+            self.toast("Set up a relay server first.", true);
+            return;
+        };
+        let id = self.config.id.clone();
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.relay_check_rx = Some(rx);
+        self.relay_checking = true;
+        self.relay_check_error = None;
+        std::thread::spawn(move || {
+            let result = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(rdesk_core::relay::check(&config, &id)),
+                Err(err) => Err(format!("Could not start the relay check: {err}")),
+            };
+            let _ = tx.send(result);
+        });
+    }
+
+    fn scan_lan(&mut self) {
+        if self.lan_scanning {
+            return;
+        }
+        let discovery_port = self.config.discovery_port;
+        let local_id = self.config.id.clone();
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.lan_scan_rx = Some(rx);
+        self.lan_scanning = true;
+        std::thread::spawn(move || {
+            let result = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(rdesk_core::discovery::discover(
+                    2400,
+                    discovery_port,
+                    Some(&local_id),
+                )),
+                Err(err) => Err(format!("Could not start the LAN scan: {err}")),
+            };
+            let _ = tx.send(result);
+        });
     }
 
     fn direct_address(&self) -> String {
@@ -1409,6 +1485,71 @@ impl RdeskApp {
             }
         }
 
+        let mut relay_check_result = None;
+        if let Some(rx) = self.relay_check_rx.as_mut() {
+            match rx.try_recv() {
+                Ok(result) => relay_check_result = Some(result),
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    relay_check_result =
+                        Some(Err("The relay check stopped unexpectedly".to_string()));
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(result) = relay_check_result {
+            self.relay_checking = false;
+            self.relay_check_rx = None;
+            match result {
+                Ok(check) => {
+                    self.relay_check_error = None;
+                    self.toast(
+                        format!(
+                            "Relay accepted the connection in {} ms{}",
+                            check.latency_ms,
+                            if check.online {
+                                " · this device is registered"
+                            } else {
+                                ""
+                            }
+                        ),
+                        false,
+                    );
+                }
+                Err(err) => {
+                    self.relay_check_error = Some(err.clone());
+                    self.toast(format!("Relay check failed: {err}"), true);
+                }
+            }
+        }
+
+        let mut lan_result = None;
+        if let Some(rx) = self.lan_scan_rx.as_mut() {
+            match rx.try_recv() {
+                Ok(result) => lan_result = Some(result),
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    lan_result = Some(Err("The LAN scan stopped unexpectedly".to_string()));
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(result) = lan_result {
+            self.lan_scanning = false;
+            self.lan_scan_rx = None;
+            match result {
+                Ok(peers) => {
+                    let empty = peers.is_empty();
+                    self.lan_peers = peers;
+                    if empty {
+                        self.toast(
+                            "No nearby devices answered. Ask the other device to start remote control.",
+                            false,
+                        );
+                    }
+                }
+                Err(err) => self.toast(format!("LAN scan failed: {err}"), true),
+            }
+        }
+
         let mut updates = Vec::new();
         while let Ok(event) = self.update_rx.try_recv() {
             updates.push(event);
@@ -2196,6 +2337,64 @@ impl RdeskApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                if self.host_connected {
+                    let mut end_session = false;
+                    let peer = self
+                        .host_peer
+                        .clone()
+                        .unwrap_or_else(|| "A viewer".to_string());
+                    let mut detail = format!("{peer} is connected");
+                    if self.host_stats.width > 0 && self.host_stats.height > 0 {
+                        detail.push_str(&format!(
+                            " · {}×{} · {} fps",
+                            self.host_stats.width,
+                            self.host_stats.height,
+                            self.host_stats.fps.round()
+                        ));
+                    }
+                    egui::Frame::new()
+                        .fill(theme_panel_raised())
+                        .stroke(Stroke::new(1.0, theme_amber()))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                status_dot(ui, theme_amber());
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new("Remote session in progress")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(theme_text()),
+                                    );
+                                    ui.label(
+                                        RichText::new(detail.clone())
+                                            .size(10.5)
+                                            .color(theme_muted()),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("End session")
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(theme_red()),
+                                        )
+                                        .clicked()
+                                    {
+                                        end_session = true;
+                                    }
+                                });
+                            });
+                        });
+                    if end_session {
+                        self.stop_host();
+                    }
+                    ui.add_space(12.0);
+                }
                 let available = ui.available_width();
                 let gutter = if available >= 820.0 { 28.0 } else { 16.0 };
                 let left_total = if available >= 820.0 {
@@ -2263,83 +2462,216 @@ impl RdeskApp {
                             }
                         });
                 });
+                ui.add_space(14.0);
+                ui.separator();
+                ui.add_space(6.0);
+                let running = self.host_running;
+                let address = self.direct_address();
+                let mut open_settings = false;
+                ui.horizontal(|ui| {
+                    status_dot(
+                        ui,
+                        if running {
+                            theme_green()
+                        } else {
+                            theme_muted()
+                        },
+                    );
+                    ui.label(
+                        RichText::new(if running {
+                            format!("Host ready on {address}")
+                        } else {
+                            "Host is not listening. Start remote control when you are ready."
+                                .to_string()
+                        })
+                        .size(10.5)
+                        .color(theme_muted()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Connection settings →")
+                                        .size(10.5)
+                                        .color(theme_accent()),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            open_settings = true;
+                        }
+                    });
+                });
+                if open_settings {
+                    self.active_tab = None;
+                    self.page = Page::Settings;
+                }
             });
     }
 
     fn device_card(&mut self, ui: &mut Ui) {
-        flat_section(ui, "THIS DEVICE", |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(if self.host_connected {
-                        "In session"
-                    } else if self.host_running {
-                        "Online"
-                    } else {
-                        "Offline"
-                    })
-                    .size(10.5)
-                    .color(if self.host_running {
-                        theme_green()
-                    } else {
-                        theme_muted()
-                    })
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("THIS DEVICE")
+                    .size(9.5)
+                    .strong()
+                    .color(theme_muted()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                device_status_chip(ui, self.host_connected, self.host_running);
+            });
+        });
+        ui.add_space(4.0);
+
+        ui.label(RichText::new("Your ID").size(11.0).color(theme_muted()));
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format_id(&self.config.id))
+                    .size(27.0)
+                    .monospace()
+                    .color(theme_id_color())
                     .strong(),
-                );
-            });
-            ui.label(RichText::new("Your ID").size(11.0).color(theme_muted()));
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format_id(&self.config.id))
-                        .size(27.0)
-                        .monospace()
-                        .color(theme_id_color())
-                        .strong(),
-                );
-                if ui.small_button("Copy").clicked() {
-                    ui.ctx().copy_text(format_id(&self.config.id));
-                    self.toast("ID copied", false);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Direct address")
-                        .size(10.5)
-                        .color(theme_muted()),
-                );
-                ui.label(
-                    RichText::new(self.direct_address())
-                        .size(10.5)
-                        .monospace()
-                        .color(theme_text_soft()),
-                );
-                if ui.small_button("Copy address").clicked() {
-                    ui.ctx().copy_text(self.direct_address());
-                    self.toast("Address copied", false);
-                }
-            });
-            let relay_label = if self.config.relay_url.trim().is_empty() {
-                "not configured".to_string()
-            } else if self.host_running {
-                if self.host_relay {
-                    "connected".to_string()
-                } else {
-                    "offline".to_string()
-                }
+            );
+            if ui_icon_button(ui, UiIcon::Copy, "Copy device ID") {
+                ui.ctx().copy_text(format_id(&self.config.id));
+                self.toast("ID copied", false);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Direct address")
+                    .size(10.5)
+                    .color(theme_muted()),
+            );
+            egui::Frame::new()
+                .fill(theme_inset_bg())
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(self.direct_address())
+                            .size(10.5)
+                            .monospace()
+                            .color(theme_text_soft()),
+                    );
+                });
+            if ui_icon_button(ui, UiIcon::Copy, "Copy direct address") {
+                ui.ctx().copy_text(self.direct_address());
+                self.toast("Address copied", false);
+            }
+        });
+
+        let relay_configured = !self.config.relay_url.trim().is_empty();
+        let relay_label = if !relay_configured {
+            "not configured".to_string()
+        } else if self.host_running {
+            if self.host_relay {
+                "connected".to_string()
             } else {
-                self.config.relay_url.clone()
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Relay").size(10.5).color(theme_muted()));
-                ui.label(RichText::new(relay_label).size(10.5).monospace().color(
-                    if self.host_relay {
+                "offline".to_string()
+            }
+        } else {
+            self.config.relay_url.clone()
+        };
+        let mut test_relay = false;
+        let mut change_relay = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Relay").size(10.5).color(theme_muted()));
+            ui.label(
+                RichText::new(relay_label)
+                    .size(10.5)
+                    .monospace()
+                    .color(if self.host_relay {
                         theme_green()
                     } else {
                         theme_muted()
-                    },
-                ));
+                    }),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button(if relay_configured { "Change" } else { "Set up" })
+                    .clicked()
+                {
+                    change_relay = true;
+                }
+                if relay_configured {
+                    let can_test = !self.relay_checking
+                        && self.config.relay_secret.trim().len() >= 16
+                        && self.config.relay().is_some();
+                    let label = if self.relay_checking {
+                        "Testing…"
+                    } else {
+                        "Test"
+                    };
+                    if ui
+                        .add_enabled(can_test, egui::Button::new(RichText::new(label).size(10.5)))
+                        .clicked()
+                    {
+                        test_relay = true;
+                    }
+                }
             });
-            ui.separator();
-            ui.label(RichText::new("Password").size(11.0).color(theme_muted()));
+        });
+        if test_relay {
+            self.test_host_relay();
+        }
+        if change_relay {
+            self.active_tab = None;
+            self.page = Page::Settings;
+        }
+        if let Some(err) = self.relay_check_error.clone() {
+            if relay_configured && !self.host_running {
+                ui.label(
+                    RichText::new(format!("Relay test failed: {err}"))
+                        .size(10.0)
+                        .color(theme_red()),
+                );
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Password").size(11.0).color(theme_muted()));
+        if self.editing_password {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.password_draft).desired_width(f32::INFINITY),
+            );
+            if let Some(error) = self.password_error.as_ref() {
+                ui.label(RichText::new(error).size(10.0).color(theme_red()));
+            }
+            let mut cancel_edit = false;
+            let mut save_password = false;
+            ui.horizontal(|ui| {
+                if ui.small_button("Cancel").clicked() {
+                    cancel_edit = true;
+                }
+                if ui
+                    .add(egui::Button::new(RichText::new("Save").strong()).fill(theme_accent()))
+                    .clicked()
+                {
+                    save_password = true;
+                }
+            });
+            if cancel_edit {
+                self.editing_password = false;
+                self.password_draft.clear();
+                self.password_error = None;
+            } else if save_password {
+                let draft = self.password_draft.trim().to_string();
+                if draft.len() < 6 || draft.len() > 64 {
+                    self.password_error = Some("Use between 6 and 64 characters.".to_string());
+                } else {
+                    self.apply_host_password(draft);
+                    self.editing_password = false;
+                    self.password_draft.clear();
+                    self.password_error = None;
+                    self.toast("Host password updated", false);
+                }
+            }
+        } else {
+            let mut toggle_show = false;
+            let mut copy_password = false;
+            let mut edit_password = false;
+            let mut new_password = false;
             ui.horizontal(|ui| {
                 let display = if self.show_password {
                     self.config.password.clone()
@@ -2352,130 +2684,177 @@ impl RdeskApp {
                         .monospace()
                         .color(theme_text_soft()),
                 );
-                if ui
-                    .small_button(if self.show_password { "Hide" } else { "Show" })
-                    .clicked()
-                {
-                    self.show_password = !self.show_password;
-                }
-                if ui.small_button("Copy").clicked() {
-                    ui.ctx().copy_text(self.config.password.clone());
-                    self.toast("Password copied", false);
-                }
-                if ui.small_button("New").clicked() {
-                    self.config.password = util::generate_password();
-                    self.save_config();
-                    self.toast("A new host password was generated", false);
-                }
-            });
-            ui.label(
-                RichText::new("Optional fallback. The normal flow is an on-device approval.")
-                    .size(10.0)
-                    .color(theme_muted()),
-            );
-            ui.separator();
-            ui.horizontal(|ui| {
-                status_dot(
-                    ui,
-                    if self.host_running {
-                        theme_green()
-                    } else {
-                        theme_muted()
-                    },
-                );
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(if self.host_running {
-                            "Ready for connections"
-                        } else {
-                            "Remote control is off"
-                        })
-                        .size(12.5)
-                        .strong()
-                        .color(theme_text()),
-                    );
-                    ui.label(
-                        RichText::new(if self.host_running {
-                            format!("Listening on {}", self.direct_address())
-                        } else {
-                            "Start hosting to accept encrypted sessions.".to_string()
-                        })
-                        .size(10.0)
-                        .color(theme_muted()),
-                    );
-                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let label = if self.host_running { "Stop" } else { "Start" };
-                    let button = egui::Button::new(RichText::new(label).strong()).fill(
-                        if self.host_running {
-                            theme_panel_raised()
+                    if ui_icon_button(ui, UiIcon::Refresh, "Generate a new host password") {
+                        new_password = true;
+                    }
+                    if ui_icon_button(ui, UiIcon::Edit, "Change the host password") {
+                        edit_password = true;
+                    }
+                    if ui_icon_button(ui, UiIcon::Copy, "Copy the host password") {
+                        copy_password = true;
+                    }
+                    if ui_icon_button(
+                        ui,
+                        UiIcon::Eye(self.show_password),
+                        if self.show_password {
+                            "Hide the host password"
                         } else {
-                            theme_accent()
+                            "Show the host password"
                         },
-                    );
-                    if ui.add(button).clicked() {
-                        if self.host_running {
-                            self.stop_host();
-                        } else {
-                            self.start_host();
-                        }
+                    ) {
+                        toggle_show = true;
                     }
                 });
             });
-            ui.separator();
-            egui::Frame::new()
-                .fill(theme_inset_bg())
-                .stroke(Stroke::new(1.0, theme_border()))
-                .corner_radius(CornerRadius::same(9))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new("Default display")
-                            .size(10.5)
-                            .color(theme_muted()),
-                    );
-                    let current = self
-                        .monitors
-                        .iter()
-                        .find(|monitor| monitor.index == self.config.monitor_index)
-                        .or_else(|| self.monitors.first());
-                    let current_text = current
-                        .map(monitor_label)
-                        .unwrap_or_else(|| "Primary display".to_string());
-                    egui::ComboBox::from_id_salt("home-monitor")
-                        .selected_text(current_text)
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            if self.monitors.is_empty() {
-                                ui.selectable_value(
-                                    &mut self.config.monitor_index,
-                                    0,
-                                    "Primary display",
-                                );
-                            }
-                            for monitor in &self.monitors {
-                                ui.selectable_value(
-                                    &mut self.config.monitor_index,
-                                    monitor.index,
-                                    monitor_label(monitor),
-                                );
-                            }
-                        });
-                    ui.add_space(4.0);
-                    ui.checkbox(
-                        &mut self.config.allow_multiple_viewers,
-                        RichText::new("Allow multiple viewers (extra viewers join view-only)")
-                            .size(11.0)
-                            .color(theme_text_soft()),
-                    );
-                });
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("Keys never leave this device in plaintext.")
-                    .size(9.5)
-                    .color(theme_muted()),
+            if toggle_show {
+                self.show_password = !self.show_password;
+            }
+            if copy_password {
+                ui.ctx().copy_text(self.config.password.clone());
+                self.toast("Password copied", false);
+            }
+            if edit_password {
+                self.editing_password = true;
+                self.password_draft = self.config.password.clone();
+                self.password_error = None;
+            }
+            if new_password {
+                let password = util::generate_password();
+                self.apply_host_password(password);
+                self.editing_password = false;
+                self.password_draft.clear();
+                self.password_error = None;
+                self.toast("A new host password was generated", false);
+            }
+        }
+        ui.label(
+            RichText::new("Optional fallback. The normal flow is an on-device approval.")
+                .size(10.0)
+                .color(theme_muted()),
+        );
+        ui.separator();
+        ui.horizontal(|ui| {
+            status_dot(
+                ui,
+                if self.host_running {
+                    theme_green()
+                } else {
+                    theme_muted()
+                },
             );
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(if self.host_running {
+                        "Ready for connections"
+                    } else {
+                        "Remote control is off"
+                    })
+                    .size(12.5)
+                    .strong()
+                    .color(theme_text()),
+                );
+                ui.label(
+                    RichText::new(if self.host_running {
+                        format!("Listening on {}", self.direct_address())
+                    } else {
+                        "Start hosting to accept encrypted sessions.".to_string()
+                    })
+                    .size(10.0)
+                    .color(theme_muted()),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if self.host_running { "Stop" } else { "Start" };
+                let button =
+                    egui::Button::new(RichText::new(label).strong()).fill(if self.host_running {
+                        theme_panel_raised()
+                    } else {
+                        theme_accent()
+                    });
+                if ui.add(button).clicked() {
+                    if self.host_running {
+                        self.stop_host();
+                    } else {
+                        self.start_host();
+                    }
+                }
+            });
         });
+        ui.separator();
+        egui::Frame::new()
+            .fill(theme_inset_bg())
+            .stroke(Stroke::new(1.0, theme_border()))
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("Default display")
+                        .size(10.5)
+                        .color(theme_muted()),
+                );
+                let current = self
+                    .monitors
+                    .iter()
+                    .find(|monitor| monitor.index == self.config.monitor_index)
+                    .or_else(|| self.monitors.first());
+                let current_text = current
+                    .map(monitor_label)
+                    .unwrap_or_else(|| "Primary display".to_string());
+                egui::ComboBox::from_id_salt("home-monitor")
+                    .selected_text(current_text)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        if self.monitors.is_empty() {
+                            ui.selectable_value(
+                                &mut self.config.monitor_index,
+                                0,
+                                "Primary display",
+                            );
+                        }
+                        for monitor in &self.monitors {
+                            ui.selectable_value(
+                                &mut self.config.monitor_index,
+                                monitor.index,
+                                monitor_label(monitor),
+                            );
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+                let mut allow_multiple = self.config.allow_multiple_viewers;
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Allow multiple viewers")
+                                .size(11.0)
+                                .color(theme_text_soft()),
+                        );
+                        ui.label(
+                            RichText::new("Extra viewers join view-only")
+                                .size(10.0)
+                                .color(theme_muted()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        toggle_switch(ui, &mut allow_multiple);
+                    });
+                });
+                if allow_multiple != self.config.allow_multiple_viewers {
+                    self.config.allow_multiple_viewers = allow_multiple;
+                    if let Some(handle) = self.host_handle.as_ref() {
+                        handle.set_allow_multiple(allow_multiple);
+                    }
+                    self.save_config();
+                }
+            });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Keys never leave this device in plaintext.")
+                .size(9.5)
+                .color(theme_muted()),
+        );
     }
 
     fn connect_card(&mut self, ui: &mut Ui) {
@@ -2637,73 +3016,183 @@ impl RdeskApp {
     }
 
     fn recent_hosts_list(&mut self, ui: &mut Ui) {
-        if self.config.recent.is_empty() {
+        let mut scan = false;
+        ui.horizontal(|ui| {
+            let count = self.config.recent.len();
             ui.label(
-                RichText::new("No recent hosts yet. Devices you connect to appear here.")
+                RichText::new(if count > 0 {
+                    format!("Recent ({count})")
+                } else {
+                    "Recent".to_string()
+                })
+                .size(11.5)
+                .color(theme_text_soft())
+                .strong(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if self.lan_scanning {
+                    "Scanning…"
+                } else {
+                    "Scan LAN"
+                };
+                if ui
+                    .add_enabled(
+                        !self.lan_scanning,
+                        egui::Button::new(RichText::new(label).size(10.5)),
+                    )
+                    .clicked()
+                {
+                    scan = true;
+                }
+            });
+        });
+        if scan {
+            self.scan_lan();
+        }
+        ui.add_space(4.0);
+
+        let recent: Vec<_> = self.config.recent.iter().take(10).cloned().collect();
+        if recent.is_empty() {
+            if self.lan_peers.is_empty() {
+                ui.label(
+                    RichText::new(if self.lan_scanning {
+                        "Looking for devices…"
+                    } else {
+                        "No recent hosts yet. Devices you connect to appear here."
+                    })
                     .size(10.5)
                     .color(theme_muted()),
-            );
-            return;
-        }
-        let recent: Vec<_> = self.config.recent.iter().take(10).cloned().collect();
-        let cards: Vec<DeviceCard> = recent
-            .iter()
-            .map(|entry| {
-                let name = if entry.label.trim().is_empty() {
+                );
+            }
+        } else {
+            let cards: Vec<DeviceCard> = recent
+                .iter()
+                .map(|entry| {
+                    let name = if entry.label.trim().is_empty() {
+                        entry.target.clone()
+                    } else {
+                        entry.label.clone()
+                    };
+                    let detail = if entry.host_id.trim().is_empty() {
+                        entry.target.clone()
+                    } else {
+                        format!("{} · {}", format_id(&entry.host_id), entry.target)
+                    };
+                    DeviceCard {
+                        key: format!("recent:{}:{}", entry.target, entry.at),
+                        host_id: entry.host_id.clone(),
+                        name,
+                        detail,
+                        badge: "Recent".to_string(),
+                        online: false,
+                        busy: false,
+                        notice: None,
+                        update_label: None,
+                        update_enabled: false,
+                    }
+                })
+                .collect();
+            let (connect, _, menu) = draw_device_grid(ui, &cards);
+            if let Some((index, action)) = menu {
+                let entry = &recent[index];
+                let label = if entry.label.trim().is_empty() {
                     entry.target.clone()
                 } else {
                     entry.label.clone()
                 };
-                let detail = if entry.host_id.trim().is_empty() {
-                    entry.target.clone()
+                let ctx = ui.ctx().clone();
+                self.handle_host_menu(
+                    &ctx,
+                    action,
+                    entry.target.clone(),
+                    entry.host_id.clone(),
+                    label,
+                    String::new(),
+                );
+            }
+            if let Some(index) = connect {
+                let entry = &recent[index];
+                let hostname = if entry.label.trim().is_empty() {
+                    None
                 } else {
-                    format!("{} · {}", format_id(&entry.host_id), entry.target)
+                    Some(entry.label.clone())
                 };
-                DeviceCard {
-                    key: format!("recent:{}:{}", entry.target, entry.at),
-                    host_id: entry.host_id.clone(),
-                    name,
-                    detail,
-                    badge: "Recent".to_string(),
-                    online: false,
-                    busy: false,
-                    notice: None,
-                    update_label: None,
-                    update_enabled: false,
-                }
-            })
-            .collect();
-        let (connect, _, menu) = draw_device_grid(ui, &cards);
-        if let Some((index, action)) = menu {
-            let entry = &recent[index];
-            let label = if entry.label.trim().is_empty() {
-                entry.target.clone()
-            } else {
-                entry.label.clone()
-            };
-            let ctx = ui.ctx().clone();
-            self.handle_host_menu(
-                &ctx,
-                action,
-                entry.target.clone(),
-                entry.host_id.clone(),
-                label,
-                String::new(),
-            );
+                let host_id = if entry.host_id.trim().is_empty() {
+                    None
+                } else {
+                    Some(entry.host_id.clone())
+                };
+                self.open_connection(entry.target.clone(), hostname, host_id, None);
+            }
         }
-        if let Some(index) = connect {
-            let entry = &recent[index];
-            let hostname = if entry.label.trim().is_empty() {
-                None
-            } else {
-                Some(entry.label.clone())
-            };
-            let host_id = if entry.host_id.trim().is_empty() {
-                None
-            } else {
-                Some(entry.host_id.clone())
-            };
-            self.open_connection(entry.target.clone(), hostname, host_id, None);
+
+        let peers = self.lan_peers.clone();
+        if !peers.is_empty() {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(format!("On your network ({})", peers.len()))
+                    .size(11.5)
+                    .color(theme_text_soft())
+                    .strong(),
+            );
+            let cards: Vec<DeviceCard> = peers
+                .iter()
+                .map(|peer| {
+                    let version = if peer.version.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · v{}", peer.version.trim_start_matches('v'))
+                    };
+                    DeviceCard {
+                        key: format!("nearby:{}", peer.id),
+                        host_id: peer.id.clone(),
+                        name: if peer.hostname.trim().is_empty() {
+                            format_id(&peer.id)
+                        } else {
+                            peer.hostname.clone()
+                        },
+                        detail: format!(
+                            "{} · {}:{}{}",
+                            format_id(&peer.id),
+                            peer.ip,
+                            peer.port,
+                            version
+                        ),
+                        badge: "Online".to_string(),
+                        online: true,
+                        busy: false,
+                        notice: None,
+                        update_label: None,
+                        update_enabled: false,
+                    }
+                })
+                .collect();
+            let (connect, _, menu) = draw_device_grid(ui, &cards);
+            if let Some((index, action)) = menu {
+                let peer = &peers[index];
+                let target = format!("{}:{}", peer.ip, peer.port);
+                let label = if peer.hostname.trim().is_empty() {
+                    format_id(&peer.id)
+                } else {
+                    peer.hostname.clone()
+                };
+                let ctx = ui.ctx().clone();
+                self.handle_host_menu(&ctx, action, target, peer.id.clone(), label, String::new());
+            }
+            if let Some(index) = connect {
+                let peer = &peers[index];
+                let hostname = if peer.hostname.trim().is_empty() {
+                    None
+                } else {
+                    Some(peer.hostname.clone())
+                };
+                self.open_connection(
+                    format!("{}:{}", peer.ip, peer.port),
+                    hostname,
+                    Some(peer.id.clone()),
+                    None,
+                );
+            }
         }
     }
 
@@ -3122,10 +3611,23 @@ impl RdeskApp {
                     self.toast("A new host password was generated", false);
                 }
             });
-            ui.checkbox(
-                &mut self.config.allow_multiple_viewers,
-                "Allow up to four viewers (extra viewers join view-only)",
-            );
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Allow multiple viewers")
+                            .size(11.0)
+                            .color(theme_text_soft()),
+                    );
+                    ui.label(
+                        RichText::new("Extra viewers join view-only")
+                            .size(10.0)
+                            .color(theme_muted()),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    toggle_switch(ui, &mut self.config.allow_multiple_viewers);
+                });
+            });
         });
     }
 
@@ -3241,6 +3743,7 @@ impl RdeskApp {
             } else {
                 Some(self.config.master_password.clone())
             });
+            handle.set_allow_multiple(self.config.allow_multiple_viewers);
         }
         self.save_config();
         self.toast("Settings saved", false);
@@ -5027,6 +5530,155 @@ fn sidebar_update_link(ui: &mut Ui) -> bool {
 fn status_dot(ui: &mut Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
     ui.painter().circle_filled(rect.center(), 4.0, color);
+}
+
+#[derive(Clone, Copy)]
+enum UiIcon {
+    Eye(bool),
+    Copy,
+    Edit,
+    Refresh,
+}
+
+fn ui_icon_button(ui: &mut Ui, icon: UiIcon, tooltip: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(27.0, 27.0), Sense::click());
+    let hovered = response.hovered();
+    let painter = ui.painter_at(rect);
+    if hovered {
+        painter.rect_filled(rect, CornerRadius::same(7), theme_hover_bg());
+    }
+    let color = if hovered {
+        theme_text()
+    } else {
+        theme_text_soft()
+    };
+    draw_ui_icon(&painter, icon, rect.center(), color);
+    response.on_hover_text(tooltip).clicked()
+}
+
+fn draw_ui_icon(painter: &egui::Painter, icon: UiIcon, center: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.45, color);
+    match icon {
+        UiIcon::Eye(visible) => {
+            let mut points = Vec::with_capacity(26);
+            for step in 0..=12 {
+                let x = -7.0 + 14.0 * (step as f32 / 12.0);
+                let y = -4.2 * (1.0 - (x / 7.0).powi(2));
+                points.push(center + egui::vec2(x, y));
+            }
+            for step in (0..=12).rev() {
+                let x = -7.0 + 14.0 * (step as f32 / 12.0);
+                let y = 4.2 * (1.0 - (x / 7.0).powi(2));
+                points.push(center + egui::vec2(x, y));
+            }
+            painter.add(egui::Shape::closed_line(points, stroke));
+            if visible {
+                painter.circle_filled(center, 2.2, color);
+            } else {
+                painter.line_segment(
+                    [
+                        center + egui::vec2(-6.8, 6.8),
+                        center + egui::vec2(6.8, -6.8),
+                    ],
+                    Stroke::new(1.55, color),
+                );
+            }
+        }
+        UiIcon::Copy => {
+            let back =
+                egui::Rect::from_min_size(center + egui::vec2(-6.0, -6.5), egui::vec2(8.5, 11.0));
+            let front =
+                egui::Rect::from_min_size(center + egui::vec2(-2.5, -3.5), egui::vec2(9.0, 11.5));
+            painter.rect_stroke(back, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.rect_filled(
+                egui::Rect::from_min_size(center + egui::vec2(-4.2, -5.2), egui::vec2(11.0, 12.0)),
+                CornerRadius::same(2),
+                theme_panel(),
+            );
+            painter.rect_stroke(front, CornerRadius::same(2), stroke, StrokeKind::Inside);
+        }
+        UiIcon::Edit => {
+            painter.line_segment(
+                [
+                    center + egui::vec2(-5.5, 5.5),
+                    center + egui::vec2(3.8, -3.8),
+                ],
+                Stroke::new(1.55, color),
+            );
+            painter.line_segment(
+                [
+                    center + egui::vec2(3.8, -3.8),
+                    center + egui::vec2(6.0, -1.6),
+                ],
+                Stroke::new(1.4, color),
+            );
+            painter.line_segment(
+                [
+                    center + egui::vec2(3.8, -3.8),
+                    center + egui::vec2(1.6, -6.0),
+                ],
+                Stroke::new(1.4, color),
+            );
+            painter.line_segment(
+                [
+                    center + egui::vec2(-5.5, 5.5),
+                    center + egui::vec2(-3.0, 3.9),
+                ],
+                Stroke::new(1.4, color),
+            );
+        }
+        UiIcon::Refresh => {
+            draw_refresh_icon(painter, center, color);
+        }
+    }
+}
+
+fn toggle_switch(ui: &mut Ui, checked: &mut bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(40.0, 22.0), Sense::click());
+    let clicked = response.clicked();
+    if clicked {
+        *checked = !*checked;
+    }
+    let on = *checked;
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        CornerRadius::same(11),
+        if on { theme_accent() } else { theme_border() },
+        Stroke::NONE,
+        StrokeKind::Inside,
+    );
+    let knob_x = if on {
+        rect.right() - 11.0
+    } else {
+        rect.left() + 11.0
+    };
+    painter.circle_filled(egui::pos2(knob_x, rect.center().y), 8.0, Color32::WHITE);
+    let _ = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    clicked
+}
+
+fn device_status_chip(ui: &mut Ui, connected: bool, running: bool) {
+    let (text, color) = if connected {
+        ("In session", theme_amber())
+    } else if running {
+        ("Online", theme_green())
+    } else {
+        ("Offline", theme_muted())
+    };
+    egui::Frame::new()
+        .fill(theme_inset_bg())
+        .stroke(Stroke::new(1.0, color))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.0, color);
+                ui.label(RichText::new(text).size(10.0).strong().color(color));
+            });
+        });
 }
 
 fn theme_toggle_button(ui: &mut Ui, dark: bool) -> bool {

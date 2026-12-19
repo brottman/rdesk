@@ -57,6 +57,7 @@ pub struct HostHandle {
     thread: Option<JoinHandle<()>>,
     password: Arc<Mutex<String>>,
     master_password: Arc<Mutex<Option<String>>>,
+    allow_multiple: Arc<AtomicBool>,
 }
 
 impl HostHandle {
@@ -68,8 +69,10 @@ impl HostHandle {
         let thread_cancel = cancel.clone();
         let password = Arc::new(Mutex::new(launch.password.clone()));
         let master_password = Arc::new(Mutex::new(launch.master_password.clone()));
+        let allow_multiple = Arc::new(AtomicBool::new(launch.allow_multiple));
         let thread_password = password.clone();
         let thread_master_password = master_password.clone();
+        let thread_allow_multiple = allow_multiple.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<u16, String>>(1);
         let thread = std::thread::Builder::new()
             .name("rdesk-host".to_string())
@@ -112,6 +115,7 @@ impl HostHandle {
                         events,
                         thread_password,
                         thread_master_password,
+                        thread_allow_multiple,
                     )
                     .await;
                 });
@@ -126,6 +130,7 @@ impl HostHandle {
                 thread: Some(thread),
                 password,
                 master_password,
+                allow_multiple,
             },
             port,
         ))
@@ -141,6 +146,10 @@ impl HostHandle {
         if let Ok(mut current) = self.master_password.lock() {
             *current = master_password;
         }
+    }
+
+    pub fn set_allow_multiple(&self, allow_multiple: bool) {
+        self.allow_multiple.store(allow_multiple, Ordering::Relaxed);
     }
 
     pub fn stop(&mut self) {
@@ -230,6 +239,7 @@ async fn run_host(
     event_tx: mpsc::UnboundedSender<HostEvent>,
     password: Arc<Mutex<String>>,
     master_password: Arc<Mutex<Option<String>>>,
+    allow_multiple: Arc<AtomicBool>,
 ) {
     let active: Arc<Mutex<Vec<ActiveSession>>> = Arc::new(Mutex::new(Vec::new()));
     let next_id = Arc::new(AtomicU64::new(1));
@@ -238,7 +248,6 @@ async fn run_host(
     });
 
     let allow_input = Arc::new(AtomicBool::new(launch.allow_input));
-    let allow_multiple = Arc::new(AtomicBool::new(launch.allow_multiple));
 
     let discovery_token = cancel.child_token();
     let discovery_cfg = rdesk_core::discovery::AnnouncementConfig {
