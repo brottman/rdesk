@@ -47,7 +47,6 @@ struct Palette {
     active_bg: Color32,
     nav_active: Color32,
     id_color: Color32,
-    toast_error_bg: Color32,
     inset_bg: Color32,
 }
 
@@ -75,7 +74,6 @@ const DARK_PALETTE: Palette = Palette {
     active_bg: Color32::from_rgb(26, 78, 148),
     nav_active: Color32::from_rgb(26, 65, 116),
     id_color: Color32::from_rgb(57, 181, 240),
-    toast_error_bg: Color32::from_rgb(64, 24, 30),
     inset_bg: Color32::from_rgb(17, 22, 30),
 };
 
@@ -103,7 +101,6 @@ const LIGHT_PALETTE: Palette = Palette {
     active_bg: Color32::from_rgb(207, 226, 255),
     nav_active: Color32::from_rgb(216, 232, 255),
     id_color: Color32::from_rgb(8, 112, 184),
-    toast_error_bg: Color32::from_rgb(251, 221, 225),
     inset_bg: Color32::from_rgb(246, 248, 251),
 };
 
@@ -156,6 +153,9 @@ fn theme_muted() -> Color32 {
 fn theme_accent() -> Color32 {
     palette().accent
 }
+fn theme_hyperlink() -> Color32 {
+    palette().hyperlink
+}
 fn theme_green() -> Color32 {
     palette().green
 }
@@ -196,9 +196,6 @@ fn theme_nav_active() -> Color32 {
 }
 fn theme_id_color() -> Color32 {
     palette().id_color
-}
-fn theme_toast_error_bg() -> Color32 {
-    palette().toast_error_bg
 }
 fn theme_inset_bg() -> Color32 {
     palette().inset_bg
@@ -498,10 +495,18 @@ struct PendingApproval {
     decision: tokio::sync::oneshot::Sender<bool>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToastKind {
+    Info,
+    Success,
+    Error,
+}
+
 #[derive(Clone)]
 struct Toast {
+    id: u64,
     text: String,
-    error: bool,
+    kind: ToastKind,
     at: Instant,
 }
 
@@ -590,6 +595,7 @@ pub struct RdeskApp {
     master_dialog_confirm: String,
     master_dialog_error: Option<String>,
     toasts: Vec<Toast>,
+    next_toast_id: u64,
     last_view_only_title: bool,
     applied_fullscreen: bool,
 }
@@ -673,18 +679,37 @@ impl RdeskApp {
             master_dialog_confirm: String::new(),
             master_dialog_error: None,
             toasts: Vec::new(),
+            next_toast_id: 1,
             last_view_only_title: false,
             applied_fullscreen: false,
         }
     }
 
     fn toast(&mut self, text: impl Into<String>, error: bool) {
+        self.push_toast(
+            text.into(),
+            if error {
+                ToastKind::Error
+            } else {
+                ToastKind::Info
+            },
+        );
+    }
+
+    fn toast_success(&mut self, text: impl Into<String>) {
+        self.push_toast(text.into(), ToastKind::Success);
+    }
+
+    fn push_toast(&mut self, text: String, kind: ToastKind) {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
         self.toasts.push(Toast {
-            text: text.into(),
-            error,
+            id,
+            text,
+            kind,
             at: Instant::now(),
         });
-        self.toasts.truncate(4);
+        self.toasts.truncate(3);
     }
 
     fn save_config(&mut self) {
@@ -808,82 +833,102 @@ impl RdeskApp {
         let mut test = false;
         let mut save = false;
         let mut remove = false;
-        egui::Window::new(if configured { "Change relay" } else { "Set up relay" })
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(430.0);
+        let response = rdesk_modal(ctx, "relay-setup", 470.0, |ui| {
+            let title = if configured {
+                "Change relay"
+            } else {
+                "Set up relay"
+            };
+            let close_clicked = modal_header(
+                ui,
+                ModalTone::Accent,
+                ModalIcon::Server,
+                title,
+                "Relay setup in one screen: server + secret, one Connect button. The relay forwards encrypted bytes only.",
+                !checking,
+            );
+            if close_clicked {
+                cancel = true;
+            }
+            ui.add_space(12.0);
+            modal_field_label(ui, "Relay server");
+            ui.add(
+                egui::TextEdit::singleline(&mut url)
+                    .hint_text("wss://relay.example.com")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(6.0);
+            modal_field_label(ui, "Relay secret");
+            ui.add(
+                egui::TextEdit::singleline(&mut secret)
+                    .password(true)
+                    .hint_text("Shared RELAY_SECRET (at least 16 characters)")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(6.0);
+            if let Some(error) = dialog_error.as_ref() {
+                modal_error_text(ui, error);
+            } else if let Some(error) = check_error.as_ref() {
+                modal_error_text(ui, &format!("Relay check failed: {error}"));
+            } else if checking {
                 ui.label(
-                    RichText::new("Relay setup in one screen: server + secret, one Connect button. The relay forwards encrypted bytes only.")
+                    RichText::new("Testing relay connection…")
                         .size(11.0)
-                        .color(theme_text_soft()),
+                        .color(theme_muted()),
                 );
-                ui.add_space(8.0);
-                ui.label(RichText::new("Relay server").size(10.5).color(theme_muted()));
-                ui.add(
-                    egui::TextEdit::singleline(&mut url)
-                        .hint_text("wss://relay.example.com")
-                        .desired_width(f32::INFINITY),
+            } else if let Some(ok) = check_ok.as_ref() {
+                let width = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(ok).size(11.0).color(theme_modal_green_text()),
+                            )
+                            .wrap(),
+                        );
+                    },
                 );
-                ui.label(RichText::new("Relay secret").size(10.5).color(theme_muted()));
-                ui.add(
-                    egui::TextEdit::singleline(&mut secret)
-                        .password(true)
-                        .hint_text("Shared RELAY_SECRET (at least 16 characters)")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(4.0);
-                if let Some(error) = dialog_error.as_ref() {
-                    ui.label(RichText::new(error).size(10.5).color(theme_red()));
-                } else if let Some(error) = check_error.as_ref() {
-                    ui.label(
-                        RichText::new(format!("Relay check failed: {error}"))
-                            .size(10.5)
-                            .color(theme_red()),
-                    );
-                } else if checking {
-                    ui.label(
-                        RichText::new("Testing relay connection…")
-                            .size(10.5)
-                            .color(theme_muted()),
-                    );
-                } else if let Some(ok) = check_ok.as_ref() {
-                    ui.label(RichText::new(ok).size(10.5).color(theme_green()));
-                } else {
-                    ui.label(RichText::new("not checked").size(10.5).color(theme_muted()));
+            } else {
+                ui.label(RichText::new("not checked").size(11.0).color(theme_muted()));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if configured && modal_button(ui, "Remove relay", ModalButtonKind::Text, !checking)
+                {
+                    remove = true;
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if configured && ui.button("Remove relay").clicked() {
-                        remove = true;
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if modal_button(
+                        ui,
+                        if configured {
+                            "Connect"
+                        } else {
+                            "Set up relay"
+                        },
+                        ModalButtonKind::Primary,
+                        !checking,
+                    ) {
+                        save = true;
                     }
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .add_enabled(!checking, egui::Button::new(RichText::new("Test")))
-                        .clicked()
-                    {
+                    if modal_button(ui, "Test", ModalButtonKind::Secondary, !checking) {
                         test = true;
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(if configured { "Connect" } else { "Set up relay" })
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(theme_accent()),
-                        )
-                        .clicked()
-                    {
-                        save = true;
+                    if modal_button(ui, "Cancel", ModalButtonKind::Secondary, !checking) {
+                        cancel = true;
                     }
                 });
             });
+        });
         self.relay_dialog_url = url;
         self.relay_dialog_secret = secret;
+        if !checking && response.should_close() {
+            cancel = true;
+        }
         if cancel {
             self.relay_dialog_open = false;
             self.relay_dialog_error = None;
@@ -906,7 +951,7 @@ impl RdeskApp {
             self.save_config();
             self.relay_dialog_open = false;
             self.relay_dialog_error = None;
-            self.toast("Relay removed", false);
+            self.toast_success("Relay removed");
             return;
         }
         if !save {
@@ -938,65 +983,55 @@ impl RdeskApp {
         self.save_config();
         self.relay_dialog_open = false;
         self.relay_dialog_error = None;
-        self.toast(
-            if self.config.relay_url.is_empty() {
-                "Relay removed"
-            } else if self.host_running {
-                "Relay settings saved — stop and start hosting to apply"
-            } else {
-                "Relay settings saved"
-            },
-            false,
-        );
+        self.toast_success(if self.config.relay_url.is_empty() {
+            "Relay removed"
+        } else if self.host_running {
+            "Relay settings saved — stop and start hosting to apply"
+        } else {
+            "Relay settings saved"
+        });
     }
 
     fn settings_confirm_modal(&mut self, ctx: &egui::Context) {
         let Some(kind) = self.settings_confirm else {
             return;
         };
-        let (title, description, confirm_label) = match kind {
+        let (title, description, confirm_label, tone, confirm_kind) = match kind {
             SettingsConfirm::NewId => (
                 "Generate a new device ID?",
                 "The current ID will stop working immediately. Any active viewer will stay connected, but new sessions will need the new ID.",
                 "Generate ID",
+                ModalTone::Danger,
+                ModalButtonKind::Danger,
             ),
             SettingsConfirm::NewPassword => (
                 "Generate a new password?",
                 "The current password will stop working immediately. Any active viewer will stay connected, but new sessions will need the new password.",
                 "Generate password",
+                ModalTone::Warning,
+                ModalButtonKind::Primary,
             ),
         };
         let mut cancel = false;
         let mut confirm = false;
-        egui::Window::new(title)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(400.0);
-                ui.label(
-                    RichText::new(description)
-                        .size(11.5)
-                        .color(theme_text_soft()),
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(confirm_label).strong().color(Color32::WHITE),
-                            )
-                            .fill(theme_red()),
-                        )
-                        .clicked()
-                    {
-                        confirm = true;
-                    }
-                });
+        let response = rdesk_modal(ctx, "settings-confirm", 470.0, |ui| {
+            if modal_header(ui, tone, ModalIcon::Alert, title, description, true) {
+                cancel = true;
+            }
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if modal_button(ui, confirm_label, confirm_kind, true) {
+                    confirm = true;
+                }
+                if modal_button(ui, "Cancel", ModalButtonKind::Secondary, true) {
+                    cancel = true;
+                }
             });
+        });
+        if response.should_close() {
+            cancel = true;
+        }
         if cancel {
             self.settings_confirm = None;
             return;
@@ -1016,7 +1051,7 @@ impl RdeskApp {
                     snapshot.id = self.config.id.clone();
                 }
                 self.save_config();
-                self.toast("A new device ID was generated", false);
+                self.toast_success("A new device ID was generated");
             }
             SettingsConfirm::NewPassword => {
                 let password = util::generate_password();
@@ -1024,7 +1059,7 @@ impl RdeskApp {
                 if let Some(snapshot) = self.settings_snapshot.as_mut() {
                     snapshot.password = self.config.password.clone();
                 }
-                self.toast("A new host password was generated", false);
+                self.toast_success("A new host password was generated");
             }
         }
     }
@@ -1560,7 +1595,7 @@ impl RdeskApp {
                     fullscreen: false,
                 });
                 self.active_tab = Some(TabId::Session(session_id));
-                self.toast(format!("Connected to {}", hello.hostname), false);
+                self.toast_success(format!("Connected to {}", hello.hostname));
             }
             ViewerEvent::Error(message) => {
                 let pending = &mut self.pending_sessions[index];
@@ -1679,7 +1714,7 @@ impl RdeskApp {
                     config::touch_address_entry(&mut self.config, &target, &hostname, &host_id);
                 }
                 if was_reconnecting {
-                    self.toast(format!("Reconnected to {hostname}"), false);
+                    self.toast_success(format!("Reconnected to {hostname}"));
                 }
                 true
             }
@@ -1926,7 +1961,7 @@ impl RdeskApp {
                     );
                     self.relay_check_error = None;
                     self.relay_check_ok = Some(message.clone());
-                    self.toast(message, false);
+                    self.toast_success(message);
                 }
                 Err(err) => {
                     self.relay_check_error = Some(err.clone());
@@ -2012,13 +2047,10 @@ impl RdeskApp {
                     if let Some((total, successes)) = summary {
                         let failed = total.saturating_sub(successes);
                         if failed == 0 {
-                            self.toast(
-                                format!(
-                                    "Update started on {successes} machine{}",
-                                    if successes == 1 { "" } else { "s" }
-                                ),
-                                false,
-                            );
+                            self.toast_success(format!(
+                                "Update started on {successes} machine{}",
+                                if successes == 1 { "" } else { "s" }
+                            ));
                         } else {
                             self.toast(
                                 format!(
@@ -2183,7 +2215,7 @@ impl RdeskApp {
                     self.toast("No device ID is known for this host yet.", true);
                 } else {
                     ctx.copy_text(format_id(&host_id));
-                    self.toast("Device ID copied", false);
+                    self.toast_success("Device ID copied");
                 }
             }
             HostMenuAction::UpdateHost => {
@@ -2250,35 +2282,31 @@ impl RdeskApp {
             ),
             RemoteTaskKind::Update => return,
         };
-        egui::Window::new(title)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(400.0);
-                ui.label(
-                    RichText::new(description)
-                        .size(11.5)
-                        .color(theme_text_soft()),
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(confirm_label).strong().color(Color32::WHITE),
-                            )
-                            .fill(theme_red()),
-                        )
-                        .clicked()
-                    {
-                        confirm = true;
-                    }
-                });
+        let response = rdesk_modal(ctx, "host-confirm", 470.0, |ui| {
+            if modal_header(
+                ui,
+                ModalTone::Danger,
+                ModalIcon::Alert,
+                &title,
+                &description,
+                true,
+            ) {
+                cancel = true;
+            }
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if modal_button(ui, confirm_label, ModalButtonKind::Danger, true) {
+                    confirm = true;
+                }
+                if modal_button(ui, "Cancel", ModalButtonKind::Secondary, true) {
+                    cancel = true;
+                }
             });
+        });
+        if response.should_close() {
+            cancel = true;
+        }
         if cancel {
             self.confirm_request = None;
             return;
@@ -2410,75 +2438,66 @@ impl RdeskApp {
         }
         let draft = &mut self.master_dialog_draft;
         let confirm = &mut self.master_dialog_confirm;
-        let error = &mut self.master_dialog_error;
+        let error = self.master_dialog_error.clone();
         let mut cancel = false;
         let mut submit = false;
-        egui::Window::new("Change master password")
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(400.0);
-                ui.label(
-                    RichText::new(
-                        "Enter a new hidden system master password for this computer. It is kept separate from the host password shown on Home and works as an alternate password for connections. Anyone who knows it can connect without an approval prompt. Active viewers stay connected.",
-                    )
-                    .size(11.5)
-                    .color(theme_text_soft()),
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new("Master password").size(10.5).color(theme_muted()));
-                ui.add(
-                    egui::TextEdit::singleline(&mut *draft)
-                        .password(true)
-                        .hint_text("At least 12 characters")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.label(
-                    RichText::new("Confirm master password")
-                        .size(10.5)
-                        .color(theme_muted()),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut *confirm)
-                        .password(true)
-                        .desired_width(f32::INFINITY),
-                );
-                if !draft.is_empty() && draft.len() < 12 {
-                    ui.label(
-                        RichText::new("Use at least 12 characters.")
-                            .size(10.5)
-                            .color(theme_red()),
-                    );
+        let response = rdesk_modal(ctx, "master-password", 470.0, |ui| {
+            let close_clicked = modal_header(
+                ui,
+                ModalTone::Accent,
+                ModalIcon::Key,
+                "Change master password",
+                "Enter a new hidden system master password for this computer. It is kept separate from the host password shown on Home and works as an alternate password for connections. Anyone who knows it can connect without an approval prompt. Active viewers stay connected.",
+                true,
+            );
+            if close_clicked {
+                cancel = true;
+            }
+            ui.add_space(12.0);
+            modal_field_label(ui, "Master password");
+            ui.add(
+                egui::TextEdit::singleline(&mut *draft)
+                    .password(true)
+                    .hint_text("At least 12 characters")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(8.0);
+            modal_field_label(ui, "Confirm master password");
+            ui.add(
+                egui::TextEdit::singleline(&mut *confirm)
+                    .password(true)
+                    .desired_width(f32::INFINITY),
+            );
+            if !draft.is_empty() && draft.len() < 12 {
+                ui.add_space(5.0);
+                modal_error_text(ui, "Use at least 12 characters.");
+            }
+            if !confirm.is_empty() && *draft != *confirm {
+                ui.add_space(5.0);
+                modal_error_text(ui, "Passwords do not match.");
+            }
+            if let Some(message) = error.as_ref() {
+                ui.add_space(5.0);
+                modal_error_text(ui, message);
+            }
+            ui.add_space(10.0);
+            let can_submit = draft.len() >= 12 && *draft == *confirm;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if modal_button(ui, "Cancel", ModalButtonKind::Secondary, true) {
+                    cancel = true;
                 }
-                if !confirm.is_empty() && *draft != *confirm {
-                    ui.label(
-                        RichText::new("Passwords do not match.")
-                            .size(10.5)
-                            .color(theme_red()),
-                    );
-                }
-                if let Some(message) = error.as_ref() {
-                    ui.label(RichText::new(message).size(10.5).color(theme_red()));
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    let can_submit = draft.len() >= 12 && *draft == *confirm;
-                    if ui
-                        .add_enabled(
-                            can_submit,
-                            egui::Button::new(RichText::new("Change password").strong())
-                                .fill(theme_accent()),
-                        )
-                        .clicked()
-                    {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if modal_button(ui, "Change password", ModalButtonKind::Primary, can_submit) {
                         submit = true;
                     }
                 });
             });
+        });
+        if response.should_close() {
+            cancel = true;
+        }
         if cancel {
             self.close_master_dialog();
             return;
@@ -2502,10 +2521,7 @@ impl RdeskApp {
             handle.set_master_password(if draft.is_empty() { None } else { Some(draft) });
         }
         self.close_master_dialog();
-        self.toast(
-            "Master password changed. The host password on Home was not changed.",
-            false,
-        );
+        self.toast_success("Master password changed. The host password on Home was not changed.");
     }
 
     fn decode_pending_frames(&mut self, ctx: &egui::Context) {
@@ -3070,7 +3086,7 @@ impl RdeskApp {
             );
             if ui_icon_button(ui, UiIcon::Copy, "Copy device ID") {
                 ui.ctx().copy_text(format_id(&self.config.id));
-                self.toast("ID copied", false);
+                self.toast_success("ID copied");
             }
         });
         ui.horizontal(|ui| {
@@ -3093,7 +3109,7 @@ impl RdeskApp {
                 });
             if ui_icon_button(ui, UiIcon::Copy, "Copy direct address") {
                 ui.ctx().copy_text(self.direct_address());
-                self.toast("Address copied", false);
+                self.toast_success("Address copied");
             }
         });
 
@@ -3152,8 +3168,7 @@ impl RdeskApp {
             self.test_host_relay();
         }
         if change_relay {
-            self.active_tab = None;
-            self.page = Page::Settings;
+            self.open_relay_dialog();
         }
         if let Some(err) = self.relay_check_error.clone() {
             if relay_configured && !self.host_running {
@@ -3199,7 +3214,7 @@ impl RdeskApp {
                     self.editing_password = false;
                     self.password_draft.clear();
                     self.password_error = None;
-                    self.toast("Host password updated", false);
+                    self.toast_success("Host password updated");
                 }
             }
         } else {
@@ -3247,7 +3262,7 @@ impl RdeskApp {
             }
             if copy_password {
                 ui.ctx().copy_text(self.config.password.clone());
-                self.toast("Password copied", false);
+                self.toast_success("Password copied");
             }
             if edit_password {
                 self.editing_password = true;
@@ -3260,7 +3275,7 @@ impl RdeskApp {
                 self.editing_password = false;
                 self.password_draft.clear();
                 self.password_error = None;
-                self.toast("A new host password was generated", false);
+                self.toast_success("A new host password was generated");
             }
         }
         ui.label(
@@ -3950,102 +3965,98 @@ impl RdeskApp {
         let error = self.addr_dialog_error.clone();
         let host_id = target_host_id(&target);
         let focus_name = std::mem::take(&mut self.addr_focus_name);
-        let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        let mut open = true;
         let mut cancel = false;
         let mut save = false;
-        egui::Window::new(if editing { "Edit device" } else { "Add a device" })
-            .open(&mut open)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(460.0);
-                ui.label(
-                    RichText::new("A 9-digit ID works on the LAN and through the relay. You can also store a direct IP:port address.")
-                        .size(11.0)
-                        .color(theme_text_soft()),
+        let response = rdesk_modal(ctx, "address-entry", 500.0, |ui| {
+            let title = if editing {
+                "Edit device"
+            } else {
+                "Add a device"
+            };
+            if modal_header(
+                ui,
+                ModalTone::Accent,
+                ModalIcon::BookUser,
+                title,
+                "A 9-digit ID works on the LAN and through the relay. You can also store a direct IP:port address.",
+                true,
+            ) {
+                cancel = true;
+            }
+            ui.add_space(12.0);
+            modal_field_label(ui, "Name");
+            let name_response = ui.add(
+                egui::TextEdit::singleline(&mut label)
+                    .hint_text("Office PC")
+                    .desired_width(f32::INFINITY),
+            );
+            if focus_name {
+                name_response.request_focus();
+            }
+            ui.add_space(6.0);
+            modal_field_label(ui, "Device ID or address");
+            let target_response = ui.add(
+                egui::TextEdit::singleline(&mut target)
+                    .hint_text("123 456 789 or 192.168.1.20:47100")
+                    .desired_width(f32::INFINITY),
+            );
+            if target_response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
+            {
+                save = true;
+            }
+            ui.add_space(6.0);
+            modal_field_label(ui, "Notes (optional)");
+            ui.add(
+                egui::TextEdit::multiline(&mut notes)
+                    .hint_text("Where it is, what it is used for…")
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if !host_id.trim().is_empty() {
+                ui.add_space(6.0);
+                modal_field_label(
+                    ui,
+                    if editing {
+                        "Replace saved password (optional)"
+                    } else {
+                        "Saved password (optional)"
+                    },
                 );
-                ui.add_space(8.0);
-                ui.label(RichText::new("Name").size(10.5).color(theme_muted()));
-                let name_response = ui.add(
-                    egui::TextEdit::singleline(&mut label)
-                        .hint_text("Office PC")
+                let mut unavailable = String::new();
+                ui.add_enabled(
+                    false,
+                    egui::TextEdit::singleline(&mut unavailable)
+                        .hint_text("Saved passwords are not available in the egui app yet")
                         .desired_width(f32::INFINITY),
                 );
-                if focus_name {
-                    name_response.request_focus();
+                if editing {
+                    ui.add_space(4.0);
+                    let _ = modal_button(
+                        ui,
+                        "Forget the saved password",
+                        ModalButtonKind::TextDanger,
+                        false,
+                    );
                 }
-                ui.label(
-                    RichText::new("Device ID or address")
-                        .size(10.5)
-                        .color(theme_muted()),
-                );
-                let target_response = ui.add(
-                    egui::TextEdit::singleline(&mut target)
-                        .hint_text("123 456 789 or 192.168.1.20:47100")
-                        .desired_width(f32::INFINITY),
-                );
-                if target_response.lost_focus()
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                {
+            }
+            if let Some(message) = error.as_ref() {
+                ui.add_space(8.0);
+                modal_form_error(ui, message);
+            }
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if modal_button(ui, "Save device", ModalButtonKind::Primary, true) {
                     save = true;
                 }
-                ui.label(RichText::new("Notes (optional)").size(10.5).color(theme_muted()));
-                ui.add(
-                    egui::TextEdit::multiline(&mut notes)
-                        .hint_text("Where it is, what it is used for…")
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                );
-                if !host_id.trim().is_empty() {
-                    ui.label(
-                        RichText::new(if editing {
-                            "Replace saved password (optional)"
-                        } else {
-                            "Saved password (optional)"
-                        })
-                        .size(10.5)
-                        .color(theme_muted()),
-                    );
-                    let mut unavailable = String::new();
-                    ui.add_enabled(
-                        false,
-                        egui::TextEdit::singleline(&mut unavailable)
-                            .hint_text("Saved passwords are not available in the egui app yet")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if editing {
-                        ui.add_enabled(
-                            false,
-                            egui::Button::new(
-                                RichText::new("Forget the saved password")
-                                    .size(10.5)
-                                    .color(theme_red()),
-                            )
-                            .frame(false),
-                        );
-                    }
+                if modal_button(ui, "Cancel", ModalButtonKind::Secondary, true) {
+                    cancel = true;
                 }
-                if let Some(message) = error.as_ref() {
-                    ui.label(RichText::new(message).size(10.5).color(theme_red()));
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Save device").strong())
-                                .fill(theme_accent()),
-                        )
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                });
             });
+        });
+        if response.should_close() {
+            cancel = true;
+        }
         if label.chars().count() > 64 {
             label = label.chars().take(64).collect();
         }
@@ -4059,9 +4070,6 @@ impl RdeskApp {
         self.addr_label = label.clone();
         self.addr_target = target.clone();
         self.addr_notes = notes.clone();
-        if !open || escaped {
-            cancel = true;
-        }
         if cancel {
             self.addr_dialog_open = false;
             self.addr_dialog_error = None;
@@ -4083,7 +4091,7 @@ impl RdeskApp {
         self.addr_dialog_open = false;
         self.addr_dialog_error = None;
         self.addr_focus_name = false;
-        self.toast("Address book updated", false);
+        self.toast_success("Address book updated");
     }
 
     fn address_delete_modal(&mut self, ctx: &egui::Context) {
@@ -4100,44 +4108,35 @@ impl RdeskApp {
             self.addr_delete_id = None;
             return;
         };
-        let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        let mut open = true;
         let mut cancel = false;
         let mut confirm = false;
-        egui::Window::new("Remove from the address book?")
-            .open(&mut open)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(400.0);
-                ui.label(
-                    RichText::new(format!(
-                        "{} will be removed from this list. A saved password, if any, stays in Settings until you forget it there.",
-                        entry.label
-                    ))
-                    .size(11.5)
-                    .color(theme_text_soft()),
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Remove").strong().color(Color32::WHITE),
-                            )
-                            .fill(theme_red()),
-                        )
-                        .clicked()
-                    {
-                        confirm = true;
-                    }
-                });
+        let response = rdesk_modal(ctx, "address-delete", 470.0, |ui| {
+            let copy = format!(
+                "{} will be removed from this list. A saved password, if any, stays in Settings until you forget it there.",
+                entry.label
+            );
+            if modal_header(
+                ui,
+                ModalTone::Danger,
+                ModalIcon::Alert,
+                "Remove from the address book?",
+                &copy,
+                true,
+            ) {
+                cancel = true;
+            }
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if modal_button(ui, "Remove", ModalButtonKind::Danger, true) {
+                    confirm = true;
+                }
+                if modal_button(ui, "Cancel", ModalButtonKind::Secondary, true) {
+                    cancel = true;
+                }
             });
-        if !open || escaped {
+        });
+        if response.should_close() {
             cancel = true;
         }
         if cancel {
@@ -5031,7 +5030,7 @@ impl RdeskApp {
         if copy_version {
             ui.ctx()
                 .copy_text(format!("rDesk v{}", rdesk_core::APP_VERSION));
-            self.toast("Version copied", false);
+            self.toast_success("Version copied");
         }
     }
 
@@ -5058,7 +5057,7 @@ impl RdeskApp {
         }
         self.save_config();
         self.settings_snapshot = Some(self.config.clone());
-        self.toast("Settings saved", false);
+        self.toast_success("Settings saved");
     }
 
     fn session_tabs_bar(&mut self, ui: &mut Ui) {
@@ -5525,51 +5524,40 @@ impl RdeskApp {
         let Some(index) = self.approvals.len().checked_sub(1) else {
             return;
         };
-        let mut decision = None;
         let approval = &self.approvals[index];
-        egui::Window::new("Connection request")
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(380.0);
-                ui.label(
-                    RichText::new(format!("Accept connection from {}?", approval.name))
-                        .size(16.0)
-                        .strong()
-                        .color(theme_text()),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "A viewer at {} wants to control this device.",
-                        approval.peer
-                    ))
-                    .color(theme_muted()),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "Compare the verification code {} with the code shown on the viewer.",
-                        format_code(&approval.code)
-                    ))
-                    .color(theme_text_soft()),
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Deny").clicked() {
-                        decision = Some(false);
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Accept").strong())
-                                .fill(theme_accent()),
-                        )
-                        .clicked()
-                    {
-                        decision = Some(true);
-                    }
-                });
+        let name = approval.name.clone();
+        let peer = approval.peer.clone();
+        let code = format_code(&approval.code);
+        let mut decision = None;
+        let response = rdesk_modal(ctx, "approval", 470.0, |ui| {
+            let title = format!("Accept connection from {name}?");
+            let copy = format!(
+                "A viewer at {peer} wants to control this device. Compare the verification code {code} with the code shown on the viewer. Accept only if you expect this connection."
+            );
+            if modal_header(
+                ui,
+                ModalTone::Accent,
+                ModalIcon::UserCheck,
+                &title,
+                &copy,
+                true,
+            ) {
+                decision = Some(false);
+            }
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if modal_button(ui, "Accept", ModalButtonKind::Primary, true) {
+                    decision = Some(true);
+                }
+                if modal_button(ui, "Deny", ModalButtonKind::Secondary, true) {
+                    decision = Some(false);
+                }
             });
+        });
+        if response.should_close() && decision.is_none() {
+            decision = Some(false);
+        }
         if let Some(accept) = decision {
             let approval = self.approvals.remove(index);
             let _ = approval.decision.send(accept);
@@ -5579,39 +5567,106 @@ impl RdeskApp {
     fn toasts(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.toasts
-            .retain(|toast| now.duration_since(toast.at) < Duration::from_secs(5));
+            .retain(|toast| now.duration_since(toast.at) < Duration::from_millis(4800));
         if self.toasts.is_empty() {
             return;
         }
+        let screen_width = ctx.content_rect().width();
+        let stack_max = 390.0_f32.min((screen_width - 40.0).max(220.0));
+        let text_max = (stack_max - 73.0).max(90.0);
+        let toasts = self.toasts.clone();
+        let mut dismissed: Vec<u64> = Vec::new();
         egui::Area::new(egui::Id::unique("rdesk-toasts"))
-            .anchor(Align2::RIGHT_BOTTOM, [-14.0, -14.0])
+            .order(egui::Order::Tooltip)
+            .anchor(Align2::RIGHT_BOTTOM, [-20.0, -20.0])
             .show(ctx, |ui| {
-                for toast in &self.toasts {
-                    egui::Frame::new()
-                        .fill(if toast.error {
-                            theme_toast_error_bg()
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 8.0);
+                let stack_width = toasts
+                    .iter()
+                    .map(|toast| {
+                        let galley = ui.painter().layout(
+                            toast.text.clone(),
+                            egui::FontId::proportional(11.5),
+                            theme_text_soft(),
+                            text_max,
+                        );
+                        (73.0 + galley.size().x).min(stack_max)
+                    })
+                    .fold(0.0_f32, f32::max)
+                    .max(120.0);
+                for toast in &toasts {
+                    let galley = ui.painter().layout(
+                        toast.text.clone(),
+                        egui::FontId::proportional(11.5),
+                        theme_text_soft(),
+                        text_max,
+                    );
+                    let card_height = galley.size().y.max(18.0) + 22.0;
+                    let (rect, _) = ui
+                        .allocate_exact_size(egui::vec2(stack_width, card_height), Sense::hover());
+                    let painter = ui.painter_at(rect);
+                    let shadow = egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 34,
+                        spread: 0,
+                        color: Color32::from_rgba_unmultiplied(
+                            0,
+                            0,
+                            0,
+                            if is_dark_mode() { 120 } else { 45 },
+                        ),
+                    };
+                    painter.add(shadow.as_shape(rect, CornerRadius::same(10)));
+                    painter.rect(
+                        rect,
+                        CornerRadius::same(10),
+                        theme_toast_bg(),
+                        Stroke::new(1.0, theme_modal_border()),
+                        StrokeKind::Inside,
+                    );
+                    let icon_center = egui::pos2(rect.left() + 12.0 + 9.0, rect.top() + 11.0 + 9.0);
+                    draw_toast_icon(&painter, toast.kind, icon_center);
+                    let text_x = rect.left() + 12.0 + 18.0 + 9.0;
+                    painter.galley(
+                        egui::pos2(text_x, rect.top() + 11.0),
+                        galley,
+                        theme_text_soft(),
+                    );
+                    let close_rect = egui::Rect::from_center_size(
+                        egui::pos2(rect.right() - 12.0 - 8.0, rect.top() + 11.0 + 8.0),
+                        egui::vec2(22.0, 22.0),
+                    );
+                    let close_response = ui.interact(
+                        close_rect,
+                        ui.make_persistent_id(("toast-close", toast.id)),
+                        Sense::click(),
+                    );
+                    let close_hovered = close_response.hovered();
+                    if close_hovered {
+                        painter.rect_filled(close_rect, CornerRadius::same(5), theme_hover_bg());
+                    }
+                    draw_viewer_icon(
+                        &painter,
+                        ViewerIcon::Close,
+                        close_rect.center(),
+                        if close_hovered {
+                            theme_text()
                         } else {
-                            theme_panel_raised()
-                        })
-                        .stroke(Stroke::new(
-                            1.0,
-                            if toast.error {
-                                theme_red()
-                            } else {
-                                theme_border()
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(9))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(&toast.text).size(11.5).color(if toast.error {
-                                theme_red()
-                            } else {
-                                theme_text()
-                            }));
-                        });
+                            theme_muted()
+                        },
+                        15.0,
+                    );
+                    let response = close_response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Dismiss notification");
+                    if response.clicked() {
+                        dismissed.push(toast.id);
+                    }
                 }
             });
+        if !dismissed.is_empty() {
+            self.toasts.retain(|toast| !dismissed.contains(&toast.id));
+        }
     }
 }
 
@@ -8155,6 +8210,537 @@ enum SettingsIcon {
     Sliders,
     Info,
     Shield,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalTone {
+    Warning,
+    Danger,
+    Accent,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalIcon {
+    Alert,
+    Key,
+    Server,
+    BookUser,
+    UserCheck,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalButtonKind {
+    Primary,
+    Secondary,
+    Danger,
+    Text,
+    TextDanger,
+}
+
+fn theme_scrim() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgba_unmultiplied(3, 5, 9, 150)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 107)
+    }
+}
+
+fn theme_modal_border() -> Color32 {
+    if is_dark_mode() {
+        theme_border()
+    } else {
+        Color32::from_rgb(179, 191, 206)
+    }
+}
+
+fn theme_modal_input_bg() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgb(13, 17, 24)
+    } else {
+        Color32::from_rgb(240, 243, 248)
+    }
+}
+
+fn theme_modal_input_border() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgb(52, 54, 64)
+    } else {
+        Color32::from_rgb(177, 190, 206)
+    }
+}
+
+fn theme_modal_danger_text() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgb(255, 143, 154)
+    } else {
+        Color32::from_rgb(166, 30, 47)
+    }
+}
+
+fn theme_modal_green_text() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgb(90, 220, 186)
+    } else {
+        Color32::from_rgb(5, 101, 87)
+    }
+}
+
+fn theme_toast_bg() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgb(30, 36, 48)
+    } else {
+        Color32::from_rgb(235, 239, 245)
+    }
+}
+
+fn draw_toast_icon(painter: &egui::Painter, kind: ToastKind, center: egui::Pos2) {
+    let (color, symbol) = match kind {
+        ToastKind::Success => (theme_green(), 0),
+        ToastKind::Error => (theme_modal_danger_text(), 1),
+        ToastKind::Info => (theme_accent(), 2),
+    };
+    let stroke = Stroke::new(1.55, color);
+    painter.circle_stroke(center, 8.5, stroke);
+    match symbol {
+        0 => {
+            painter.add(egui::Shape::line(
+                vec![
+                    center + egui::vec2(-4.0, 0.0),
+                    center + egui::vec2(-1.2, 3.0),
+                    center + egui::vec2(4.2, -3.2),
+                ],
+                Stroke::new(1.7, color),
+            ));
+        }
+        1 => {
+            painter.line_segment(
+                [
+                    center + egui::vec2(0.0, -4.2),
+                    center + egui::vec2(0.0, 0.2),
+                ],
+                stroke,
+            );
+            painter.circle_filled(center + egui::vec2(0.0, 3.4), 1.1, color);
+        }
+        _ => {
+            painter.circle_filled(center + egui::vec2(0.0, -3.6), 1.1, color);
+            painter.line_segment(
+                [
+                    center + egui::vec2(0.0, -0.6),
+                    center + egui::vec2(0.0, 4.0),
+                ],
+                stroke,
+            );
+        }
+    }
+}
+
+fn modal_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme_panel_raised())
+        .stroke(Stroke::new(1.0, theme_modal_border()))
+        .corner_radius(CornerRadius::same(15))
+        .inner_margin(Margin::same(20))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 18],
+            blur: 45,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, if is_dark_mode() { 155 } else { 75 }),
+        })
+}
+
+fn rdesk_modal<T>(
+    ctx: &egui::Context,
+    id_salt: &'static str,
+    total_width: f32,
+    add: impl FnOnce(&mut Ui) -> T,
+) -> egui::ModalResponse<T> {
+    let screen_width = ctx.content_rect().width();
+    let total = total_width.min((screen_width - 40.0).max(240.0));
+    let content_width = (total - 42.0).max(180.0);
+    egui::Modal::new(egui::Id::unique(("rdesk-modal", id_salt)))
+        .backdrop_color(theme_scrim())
+        .frame(modal_frame())
+        .show(ctx, |ui| {
+            ui.set_width(content_width);
+            ui.set_min_width(content_width);
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+            let visuals = ui.visuals_mut();
+            visuals.extreme_bg_color = theme_modal_input_bg();
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme_modal_input_border());
+            visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, theme_text());
+            visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme_hover_border());
+            visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, theme_text());
+            visuals.widgets.active.bg_stroke = Stroke::new(1.0, theme_accent());
+            visuals.widgets.active.fg_stroke = Stroke::new(1.0, theme_text());
+            add(ui)
+        })
+}
+
+fn draw_modal_icon(painter: &egui::Painter, icon: ModalIcon, center: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.65, color);
+    let p = |x: f32, y: f32| center + egui::vec2(x, y);
+    match icon {
+        ModalIcon::Alert => {
+            let points = vec![p(0.0, -8.0), p(8.2, 7.0), p(-8.2, 7.0)];
+            painter.add(egui::Shape::closed_line(points, stroke));
+            painter.line_segment([p(0.0, -2.2), p(0.0, 2.1)], stroke);
+            painter.circle_filled(p(0.0, 4.7), 1.15, color);
+        }
+        ModalIcon::Key => {
+            painter.circle_stroke(p(-4.0, -2.0), 4.0, stroke);
+            painter.circle_filled(p(-4.0, -2.0), 1.1, color);
+            painter.line_segment([p(0.0, -2.0), p(8.4, -2.0)], stroke);
+            painter.line_segment([p(4.8, -2.0), p(4.8, 1.4)], stroke);
+            painter.line_segment([p(7.6, -2.0), p(7.6, 0.9)], stroke);
+        }
+        ModalIcon::Server => {
+            painter.rect_stroke(
+                egui::Rect::from_min_size(p(-7.5, -7.5), egui::vec2(15.0, 6.2)),
+                CornerRadius::same(2),
+                stroke,
+                StrokeKind::Inside,
+            );
+            painter.rect_stroke(
+                egui::Rect::from_min_size(p(-7.5, 1.3), egui::vec2(15.0, 6.2)),
+                CornerRadius::same(2),
+                stroke,
+                StrokeKind::Inside,
+            );
+            painter.circle_filled(p(-4.8, -4.4), 0.9, color);
+            painter.circle_filled(p(-4.8, 4.4), 0.9, color);
+        }
+        ModalIcon::BookUser => {
+            draw_book_user_icon(painter, center, color, 20.0);
+        }
+        ModalIcon::UserCheck => {
+            painter.circle_stroke(p(-1.2, -4.0), 3.4, stroke);
+            painter.add(egui::Shape::line(
+                vec![p(-7.4, 7.0), p(-5.0, 3.0), p(-1.2, 1.4), p(2.0, 3.0)],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![p(2.8, 1.2), p(4.8, 3.3), p(8.3, -1.4)],
+                Stroke::new(1.8, color),
+            ));
+        }
+    }
+}
+
+fn modal_header(
+    ui: &mut Ui,
+    tone: ModalTone,
+    icon: ModalIcon,
+    title: &str,
+    copy: &str,
+    closable: bool,
+) -> bool {
+    let total = ui.available_width();
+    let icon_size = 38.0;
+    let close_size = 31.0;
+    let gap = 12.0;
+    let text_width = (total - icon_size - close_size - gap * 2.0).max(80.0);
+    let mut close_clicked = false;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        let (icon_rect, _) =
+            ui.allocate_exact_size(egui::vec2(icon_size, icon_size), Sense::hover());
+        let (fill, border, color) = match tone {
+            ModalTone::Warning => (
+                Color32::from_rgba_unmultiplied(229, 163, 59, 26),
+                Color32::from_rgba_unmultiplied(229, 163, 59, 61),
+                theme_amber_text(),
+            ),
+            ModalTone::Danger => (
+                Color32::from_rgba_unmultiplied(224, 79, 95, 36),
+                Color32::from_rgba_unmultiplied(224, 79, 95, 66),
+                theme_modal_danger_text(),
+            ),
+            ModalTone::Accent => (
+                Color32::from_rgba_unmultiplied(50, 190, 166, 26),
+                Color32::from_rgba_unmultiplied(50, 190, 166, 61),
+                theme_modal_green_text(),
+            ),
+        };
+        let painter = ui.painter_at(icon_rect);
+        painter.rect(
+            icon_rect,
+            CornerRadius::same(9),
+            fill,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+        draw_modal_icon(&painter, icon, icon_rect.center(), color);
+        ui.allocate_ui_with_layout(
+            egui::vec2(text_width, 0.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_width(text_width);
+                ui.set_max_width(text_width);
+                ui.add_space(1.0);
+                ui.label(RichText::new(title).size(16.0).strong().color(theme_text()));
+                ui.add_space(2.0);
+                if !copy.is_empty() {
+                    ui.add(
+                        egui::Label::new(RichText::new(copy).size(11.5).color(theme_muted()))
+                            .wrap(),
+                    );
+                }
+            },
+        );
+        let (close_rect, close_response) = ui.allocate_exact_size(
+            egui::vec2(close_size, close_size),
+            if closable {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let close_hovered = closable && close_response.hovered();
+        let close_painter = ui.painter_at(close_rect);
+        if close_hovered {
+            close_painter.rect(
+                close_rect,
+                CornerRadius::same(7),
+                theme_hover_bg(),
+                Stroke::new(1.0, theme_row_hover_border()),
+                StrokeKind::Inside,
+            );
+        }
+        let close_color = if !closable {
+            theme_muted().gamma_multiply(0.5)
+        } else if close_hovered {
+            theme_text()
+        } else {
+            theme_muted()
+        };
+        draw_viewer_icon(
+            &close_painter,
+            ViewerIcon::Close,
+            close_rect.center(),
+            close_color,
+            16.0,
+        );
+        if closable {
+            let response = close_response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Close");
+            if response.clicked() {
+                close_clicked = true;
+            }
+        }
+    });
+    close_clicked
+}
+
+fn modal_button(ui: &mut Ui, label: &str, kind: ModalButtonKind, enabled: bool) -> bool {
+    let text = matches!(kind, ModalButtonKind::Text | ModalButtonKind::TextDanger);
+    let font = egui::FontId::proportional(if text { 11.5 } else { 12.5 });
+    let text_color = match kind {
+        ModalButtonKind::Primary => Color32::WHITE,
+        ModalButtonKind::Secondary => {
+            if enabled {
+                theme_text_soft()
+            } else {
+                theme_muted()
+            }
+        }
+        ModalButtonKind::Danger => theme_modal_danger_text(),
+        ModalButtonKind::TextDanger => theme_modal_danger_text(),
+        ModalButtonKind::Text => theme_accent(),
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, text_color);
+    let (width, height) = if text {
+        (galley.size().x + 4.0, 28.0)
+    } else {
+        ((galley.size().x + 32.0).max(46.0), 40.0)
+    };
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, height),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = enabled && response.hovered();
+    let painter = ui.painter_at(rect);
+    if text {
+        let color = if !enabled {
+            theme_muted().gamma_multiply(0.7)
+        } else if hovered {
+            match kind {
+                ModalButtonKind::TextDanger => theme_red(),
+                _ => theme_hyperlink(),
+            }
+        } else {
+            text_color
+        };
+        let galley =
+            painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.5), color);
+        painter.galley(
+            egui::pos2(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            color,
+        );
+    } else {
+        let (fill, stroke, text_color) = match kind {
+            ModalButtonKind::Primary => {
+                let fill = if !enabled {
+                    Color32::from_rgba_unmultiplied(
+                        theme_accent().r(),
+                        theme_accent().g(),
+                        theme_accent().b(),
+                        105,
+                    )
+                } else if hovered {
+                    Color32::from_rgb(
+                        theme_accent().r().saturating_add(14),
+                        theme_accent().g().saturating_add(17),
+                        theme_accent().b().saturating_add(8),
+                    )
+                } else {
+                    theme_accent()
+                };
+                (
+                    fill,
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(90, 164, 255, 128)),
+                    if enabled {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 150)
+                    },
+                )
+            }
+            ModalButtonKind::Secondary => {
+                let fill = if hovered {
+                    if is_dark_mode() {
+                        Color32::from_rgb(46, 52, 66)
+                    } else {
+                        Color32::from_rgb(216, 224, 233)
+                    }
+                } else if is_dark_mode() {
+                    Color32::from_rgb(38, 43, 55)
+                } else {
+                    Color32::from_rgb(226, 232, 239)
+                };
+                let border = if hovered {
+                    theme_hover_border()
+                } else if is_dark_mode() {
+                    theme_border()
+                } else {
+                    Color32::from_rgb(177, 190, 206)
+                };
+                (
+                    fill,
+                    Stroke::new(1.0, border),
+                    if !enabled {
+                        theme_muted()
+                    } else if hovered {
+                        theme_text()
+                    } else {
+                        theme_text_soft()
+                    },
+                )
+            }
+            ModalButtonKind::Danger => {
+                let alpha = if hovered { 55 } else { 36 };
+                (
+                    Color32::from_rgba_unmultiplied(224, 79, 95, alpha),
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(224, 79, 95, 82)),
+                    if enabled {
+                        theme_modal_danger_text()
+                    } else {
+                        theme_muted()
+                    },
+                )
+            }
+            ModalButtonKind::Text | ModalButtonKind::TextDanger => unreachable!(),
+        };
+        if enabled && matches!(kind, ModalButtonKind::Primary) {
+            let shadow = egui::epaint::Shadow {
+                offset: [0, 6],
+                blur: 18,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 74, 190, 75),
+            };
+            painter.add(shadow.as_shape(rect, CornerRadius::same(9)));
+        }
+        painter.rect(
+            rect,
+            CornerRadius::same(9),
+            fill,
+            stroke,
+            StrokeKind::Inside,
+        );
+        let text_galley = painter.layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(12.5),
+            text_color,
+        );
+        painter.galley(
+            egui::pos2(
+                rect.center().x - text_galley.size().x / 2.0,
+                rect.center().y - text_galley.size().y / 2.0,
+            ),
+            text_galley,
+            text_color,
+        );
+    }
+    if enabled {
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.clicked()
+    } else {
+        false
+    }
+}
+
+fn modal_field_label(ui: &mut Ui, label: &str) {
+    ui.label(RichText::new(label).size(11.0).color(theme_muted()));
+    ui.add_space(1.0);
+}
+
+fn modal_form_error(ui: &mut Ui, message: &str) {
+    egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(224, 79, 95, 24))
+        .stroke(Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(224, 79, 95, 72),
+        ))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            ui.set_width(width);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(message)
+                        .size(11.0)
+                        .color(theme_modal_danger_text()),
+                )
+                .wrap(),
+            );
+        });
+}
+
+fn modal_error_text(ui: &mut Ui, message: &str) {
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        ui.add(
+            egui::Label::new(
+                RichText::new(message)
+                    .size(11.0)
+                    .color(theme_modal_danger_text()),
+            )
+            .wrap(),
+        );
+    });
 }
 
 fn settings_card(
