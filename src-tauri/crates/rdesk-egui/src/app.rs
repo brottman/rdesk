@@ -598,6 +598,7 @@ pub struct RdeskApp {
     next_toast_id: u64,
     last_view_only_title: bool,
     applied_fullscreen: bool,
+    maximize_after_frames: u8,
 }
 
 impl RdeskApp {
@@ -682,6 +683,7 @@ impl RdeskApp {
             next_toast_id: 1,
             last_view_only_title: false,
             applied_fullscreen: false,
+            maximize_after_frames: 2,
         }
     }
 
@@ -5677,6 +5679,14 @@ impl eframe::App for RdeskApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.maximize_after_frames > 0 {
+            self.maximize_after_frames -= 1;
+            if self.maximize_after_frames == 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            } else {
+                ctx.request_repaint();
+            }
+        }
         self.process_host_events();
         self.process_pending_events();
         self.process_session_events();

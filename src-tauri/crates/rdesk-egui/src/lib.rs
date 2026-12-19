@@ -18,7 +18,8 @@ pub fn run() -> eframe::Result<()> {
             .with_title("rDesk")
             .with_app_id("com.rdesk.desktop")
             .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([760.0, 640.0]),
+            .with_min_inner_size([760.0, 640.0])
+            .with_maximized(true),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
