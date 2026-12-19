@@ -5731,94 +5731,102 @@ impl RdeskApp {
         let mut menu: Option<(TabId, HostMenuAction)> = None;
         let mut new_session = false;
         let ctx = ui.ctx().clone();
-        let bar = egui::Frame::new()
-            .fill(theme_tab_bg())
-            .inner_margin(Margin {
-                left: 10,
-                right: 10,
-                top: 6,
-                bottom: 1,
-            })
-            .show(ui, |ui| {
-                egui::ScrollArea::horizontal()
-                    .id_salt("session-tabs-scroll")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for session in &self.sessions {
-                                let title = session
-                                    .hello
-                                    .as_ref()
-                                    .map(|hello| hello.hostname.clone())
-                                    .filter(|name| !name.trim().is_empty())
-                                    .unwrap_or_else(|| session.target.clone());
-                                let title = if session.reconnecting {
-                                    format!("{title} · reconnecting")
-                                } else {
-                                    title
-                                };
-                                let host_id = session
-                                    .hello
-                                    .as_ref()
-                                    .map(|hello| hello.host_id.clone())
-                                    .unwrap_or_default();
-                                let tab_id = TabId::Session(session.id);
-                                let active = self.active_tab == Some(tab_id);
-                                let saved_password = self.has_saved_password(&host_id);
-                                let action = session_tab_widget(
-                                    ui,
-                                    tab_id,
-                                    &title,
-                                    active,
-                                    &host_id,
-                                    saved_password,
-                                );
-                                if action.close {
-                                    close = Some(tab_id);
-                                } else if action.select {
-                                    select = Some(tab_id);
-                                } else if let Some(menu_action) = action.menu {
-                                    menu = Some((tab_id, menu_action));
-                                }
-                            }
-                            for pending in &self.pending_sessions {
-                                let title = if pending.hostname.trim().is_empty() {
-                                    pending.target.clone()
-                                } else {
-                                    pending.hostname.clone()
-                                };
-                                let tab_id = TabId::Pending(pending.id);
-                                let active = self.active_tab == Some(tab_id);
-                                let saved_password = self.has_saved_password(&pending.host_id);
-                                let action = session_tab_widget(
-                                    ui,
-                                    tab_id,
-                                    &title,
-                                    active,
-                                    &pending.host_id,
-                                    saved_password,
-                                );
-                                if action.close {
-                                    close = Some(tab_id);
-                                } else if action.select {
-                                    select = Some(tab_id);
-                                } else if let Some(menu_action) = action.menu {
-                                    menu = Some((tab_id, menu_action));
-                                }
-                            }
-                            if session_tab_plus(ui) {
-                                new_session = true;
-                            }
-                        });
-                    });
-            });
-        let bar_rect = bar.response.rect;
-        ui.painter().line_segment(
+        let width = ui.available_width();
+        let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::hover());
+        let painter = ui.painter_at(bar_rect);
+        painter.rect_filled(bar_rect, CornerRadius::ZERO, theme_tab_bg());
+        painter.line_segment(
             [
-                egui::pos2(bar_rect.left(), bar_rect.bottom()),
-                egui::pos2(bar_rect.right(), bar_rect.bottom()),
+                egui::pos2(bar_rect.left(), bar_rect.bottom() - 0.5),
+                egui::pos2(bar_rect.right(), bar_rect.bottom() - 0.5),
             ],
-            Stroke::new(1.0, theme_border()),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(15, 23, 42, 31)),
         );
+        let content_rect = egui::Rect::from_min_max(
+            egui::pos2(bar_rect.left() + 10.0, bar_rect.top() + 8.0),
+            egui::pos2(bar_rect.right() - 10.0, bar_rect.bottom() - 1.0),
+        );
+        let mut content_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(content_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        content_ui.set_clip_rect(content_rect);
+        content_ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("session-tabs-scroll")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(&mut content_ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
+                    for session in &self.sessions {
+                        let title = session
+                            .hello
+                            .as_ref()
+                            .map(|hello| hello.hostname.clone())
+                            .filter(|name| !name.trim().is_empty())
+                            .unwrap_or_else(|| session.target.clone());
+                        let title = if session.reconnecting {
+                            format!("{title} · reconnecting")
+                        } else {
+                            title
+                        };
+                        let host_id = session
+                            .hello
+                            .as_ref()
+                            .map(|hello| hello.host_id.clone())
+                            .unwrap_or_default();
+                        let tab_id = TabId::Session(session.id);
+                        let active = self.active_tab == Some(tab_id);
+                        let saved_password = self.has_saved_password(&host_id);
+                        let action = session_tab_widget(
+                            ui,
+                            tab_id,
+                            &title,
+                            active,
+                            &host_id,
+                            saved_password,
+                        );
+                        if action.close {
+                            close = Some(tab_id);
+                        } else if action.select {
+                            select = Some(tab_id);
+                        } else if let Some(menu_action) = action.menu {
+                            menu = Some((tab_id, menu_action));
+                        }
+                    }
+                    for pending in &self.pending_sessions {
+                        let title = if pending.hostname.trim().is_empty() {
+                            pending.target.clone()
+                        } else {
+                            pending.hostname.clone()
+                        };
+                        let tab_id = TabId::Pending(pending.id);
+                        let active = self.active_tab == Some(tab_id);
+                        let saved_password = self.has_saved_password(&pending.host_id);
+                        let action = session_tab_widget(
+                            ui,
+                            tab_id,
+                            &title,
+                            active,
+                            &pending.host_id,
+                            saved_password,
+                        );
+                        if action.close {
+                            close = Some(tab_id);
+                        } else if action.select {
+                            select = Some(tab_id);
+                        } else if let Some(menu_action) = action.menu {
+                            menu = Some((tab_id, menu_action));
+                        }
+                    }
+                    if session_tab_plus(ui) {
+                        new_session = true;
+                    }
+                });
+            });
         if let Some(tab_id) = close {
             match tab_id {
                 TabId::Session(id) => self.close_session(id),
@@ -6206,7 +6214,10 @@ impl RdeskApp {
 
     fn central_area(&mut self, ui: &mut Ui, ctx: &egui::Context, show_tabs: bool) {
         if show_tabs && (!self.sessions.is_empty() || !self.pending_sessions.is_empty()) {
+            let spacing = ui.spacing().item_spacing;
+            ui.spacing_mut().item_spacing.y = 0.0;
             self.session_tabs_bar(ui);
+            ui.spacing_mut().item_spacing = spacing;
         }
         if self.active_tab.is_some() && !self.active_tab_exists() {
             self.select_fallback_tab();
@@ -6550,7 +6561,7 @@ fn session_tab_widget(
         Color32::TRANSPARENT
     };
     let stroke = if active {
-        Stroke::new(1.0, theme_border())
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(15, 23, 42, 31))
     } else {
         Stroke::NONE
     };
@@ -6566,7 +6577,7 @@ fn session_tab_widget(
     }
     let icon_center = egui::pos2(rect.left() + 18.0, rect.center().y);
     let icon_color = if active {
-        theme_id_color()
+        theme_accent_text()
     } else if response.hovered() {
         theme_text_soft()
     } else {
