@@ -1,7 +1,6 @@
 //! Native egui UI for the pure-Rust rDesk app.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -21,8 +20,6 @@ use crate::host::{HostEvent, HostHandle, HostLaunch};
 use crate::secrets::{self, SavedDevice};
 use crate::viewer::{self, ViewerEvent, ViewerHandle, ViewerHello};
 
-static DARK_MODE: AtomicBool = AtomicBool::new(true);
-
 #[derive(Clone, Copy)]
 struct Palette {
     bg: Color32,
@@ -33,102 +30,58 @@ struct Palette {
     text: Color32,
     text_soft: Color32,
     muted: Color32,
+    muted_2: Color32,
     accent: Color32,
+    accent_text: Color32,
+    accent_text_strong: Color32,
     green: Color32,
+    green_text: Color32,
     amber: Color32,
     amber_text: Color32,
-    amber_bg: Color32,
     red: Color32,
+    red_text: Color32,
     extreme_bg: Color32,
     faint_bg: Color32,
     code_bg: Color32,
     hyperlink: Color32,
-    hover_bg: Color32,
-    hover_border: Color32,
     active_bg: Color32,
     nav_active: Color32,
     id_color: Color32,
     inset_bg: Color32,
 }
 
-const DARK_PALETTE: Palette = Palette {
-    // Soft slate theme: lifted well off near-black so cards, chrome, and
-    // inputs stay readable without turning into a black wall.
-    bg: Color32::from_rgb(30, 32, 39),
-    sidebar: Color32::from_rgb(25, 27, 33),
-    panel: Color32::from_rgb(39, 42, 51),
-    panel_raised: Color32::from_rgb(47, 51, 62),
-    border: Color32::from_rgb(65, 70, 84),
-    text: Color32::from_rgb(236, 239, 245),
-    text_soft: Color32::from_rgb(194, 200, 212),
-    muted: Color32::from_rgb(143, 151, 166),
-    accent: Color32::from_rgb(0, 113, 255),
-    green: Color32::from_rgb(50, 190, 166),
-    amber: Color32::from_rgb(229, 163, 59),
-    amber_text: Color32::from_rgb(255, 213, 146),
-    amber_bg: Color32::from_rgb(74, 50, 22),
-    red: Color32::from_rgb(224, 79, 95),
-    extreme_bg: Color32::from_rgb(25, 27, 33),
-    faint_bg: Color32::from_rgb(35, 37, 45),
-    code_bg: Color32::from_rgb(25, 27, 33),
-    hyperlink: Color32::from_rgb(122, 182, 255),
-    hover_bg: Color32::from_rgb(56, 61, 74),
-    hover_border: Color32::from_rgb(92, 100, 118),
-    active_bg: Color32::from_rgb(29, 78, 140),
-    nav_active: Color32::from_rgb(34, 67, 112),
-    id_color: Color32::from_rgb(0, 182, 240),
-    inset_bg: Color32::from_rgb(33, 35, 43),
-};
-
-const LIGHT_PALETTE: Palette = Palette {
-    // Soft light theme from the Tauri stylesheet: blue-grey surfaces rather
-    // than white, so large panels stay comfortable to look at.
-    bg: Color32::from_rgb(219, 225, 234),
-    sidebar: Color32::from_rgb(213, 220, 230),
-    panel: Color32::from_rgb(231, 236, 242),
-    panel_raised: Color32::from_rgb(238, 242, 247),
-    border: Color32::from_rgb(184, 196, 210),
-    text: Color32::from_rgb(27, 36, 48),
-    text_soft: Color32::from_rgb(56, 68, 84),
-    muted: Color32::from_rgb(92, 105, 123),
-    accent: Color32::from_rgb(0, 98, 214),
-    green: Color32::from_rgb(10, 138, 118),
-    amber: Color32::from_rgb(165, 106, 22),
-    amber_text: Color32::from_rgb(125, 80, 8),
-    amber_bg: Color32::from_rgb(246, 231, 209),
-    red: Color32::from_rgb(192, 48, 66),
-    extreme_bg: Color32::from_rgb(240, 243, 248),
-    faint_bg: Color32::from_rgb(225, 231, 238),
-    code_bg: Color32::from_rgb(217, 224, 233),
-    hyperlink: Color32::from_rgb(0, 76, 158),
-    hover_bg: Color32::from_rgb(216, 224, 233),
-    hover_border: Color32::from_rgb(149, 166, 186),
+/// The exact soft-light palette from the Tauri app's `src/styles.css` (:root).
+const PALETTE: Palette = Palette {
+    bg: Color32::from_rgb(219, 225, 234),           // --bg #dbe1ea
+    sidebar: Color32::from_rgb(213, 220, 230),      // --sidebar #d5dce6
+    panel: Color32::from_rgb(231, 236, 242),        // --panel #e7ecf2
+    panel_raised: Color32::from_rgb(238, 242, 247), // --card-top #eef2f7
+    border: Color32::from_rgb(184, 196, 210),       // --border #b8c4d2
+    text: Color32::from_rgb(27, 36, 48),            // --text #1b2430
+    text_soft: Color32::from_rgb(56, 68, 84),       // --text-soft #384454
+    muted: Color32::from_rgb(92, 105, 123),         // --muted #5c697b
+    muted_2: Color32::from_rgb(122, 135, 152),      // --muted-2 #7a8798
+    accent: Color32::from_rgb(0, 98, 214),          // --accent #0062d6
+    accent_text: Color32::from_rgb(0, 76, 158),     // --accent-text #004c9e
+    accent_text_strong: Color32::from_rgb(0, 60, 124), // --accent-text-strong #003c7c
+    green: Color32::from_rgb(10, 138, 118),         // --green #0a8a76
+    green_text: Color32::from_rgb(5, 101, 87),      // --green-text #056557
+    amber: Color32::from_rgb(165, 106, 22),         // --amber #a56a16
+    amber_text: Color32::from_rgb(125, 80, 8),      // --amber-text #7d5008
+    red: Color32::from_rgb(192, 48, 66),            // --red #c03042
+    red_text: Color32::from_rgb(166, 30, 47),       // --red-text #a61e2f
+    extreme_bg: Color32::from_rgb(240, 243, 248),   // --input-bg / --modal-top #f0f3f8
+    faint_bg: Color32::from_rgb(225, 231, 238),     // --panel-2 #e1e7ee
+    code_bg: Color32::from_rgb(217, 224, 233),      // --panel-3 #d9e0e9
+    hyperlink: Color32::from_rgb(0, 76, 158),       // --accent-text #004c9e
     active_bg: Color32::from_rgb(207, 222, 239),
-    nav_active: Color32::from_rgb(211, 225, 242),
-    id_color: Color32::from_rgb(0, 119, 159),
-    inset_bg: Color32::from_rgb(218, 223, 230),
+    nav_active: Color32::from_rgb(210, 225, 243), // accent 0.09 over --panel
+    id_color: Color32::from_rgb(0, 119, 159),     // --id #00779f
+    inset_bg: Color32::from_rgb(218, 223, 230),   // --inset-bg over --panel
 };
 
 fn palette() -> Palette {
-    if DARK_MODE.load(Ordering::Relaxed) {
-        DARK_PALETTE
-    } else {
-        LIGHT_PALETTE
-    }
-}
-
-pub fn is_dark_mode() -> bool {
-    DARK_MODE.load(Ordering::Relaxed)
-}
-
-pub fn set_dark_mode(ctx: &egui::Context, dark: bool) {
-    DARK_MODE.store(dark, Ordering::Relaxed);
-    ctx.set_theme(if dark {
-        egui::ThemePreference::Dark
-    } else {
-        egui::ThemePreference::Light
-    });
-    ctx.request_repaint();
+    PALETTE
 }
 
 fn theme_bg() -> Color32 {
@@ -155,14 +108,26 @@ fn theme_text_soft() -> Color32 {
 fn theme_muted() -> Color32 {
     palette().muted
 }
+fn theme_muted_2() -> Color32 {
+    palette().muted_2
+}
 fn theme_accent() -> Color32 {
     palette().accent
 }
-fn theme_hyperlink() -> Color32 {
-    palette().hyperlink
+fn theme_accent_text() -> Color32 {
+    palette().accent_text
+}
+fn theme_accent_text_strong() -> Color32 {
+    palette().accent_text_strong
+}
+fn theme_accent_soft() -> Color32 {
+    Color32::from_rgba_unmultiplied(0, 98, 214, 31) // rgba(0,98,214,0.12)
 }
 fn theme_green() -> Color32 {
     palette().green
+}
+fn theme_green_text() -> Color32 {
+    palette().green_text
 }
 fn theme_amber() -> Color32 {
     palette().amber
@@ -171,30 +136,28 @@ fn theme_amber_text() -> Color32 {
     palette().amber_text
 }
 fn theme_amber_bg() -> Color32 {
-    palette().amber_bg
+    Color32::from_rgba_unmultiplied(229, 163, 59, 26) // rgba(229,163,59,0.1)
 }
 fn theme_red() -> Color32 {
     palette().red
 }
+fn theme_red_text() -> Color32 {
+    palette().red_text
+}
 fn theme_hover_bg() -> Color32 {
-    palette().hover_bg
+    Color32::from_rgba_unmultiplied(15, 23, 42, 15) // rgba(15,23,42,0.06)
 }
 fn theme_hover_border() -> Color32 {
-    palette().hover_border
+    Color32::from_rgba_unmultiplied(15, 23, 42, 31) // --border-soft
+}
+fn theme_surface_hover() -> Color32 {
+    Color32::from_rgba_unmultiplied(15, 23, 42, 9) // rgba(15,23,42,0.035)
 }
 fn theme_row_hover_bg() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 9)
-    } else {
-        Color32::from_rgba_unmultiplied(15, 23, 42, 9)
-    }
+    Color32::from_rgba_unmultiplied(15, 23, 42, 9)
 }
 fn theme_row_hover_border() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 17)
-    } else {
-        Color32::from_rgba_unmultiplied(15, 23, 42, 31)
-    }
+    Color32::from_rgba_unmultiplied(15, 23, 42, 31)
 }
 fn theme_nav_active() -> Color32 {
     palette().nav_active
@@ -205,23 +168,28 @@ fn theme_id_color() -> Color32 {
 fn theme_inset_bg() -> Color32 {
     palette().inset_bg
 }
-
+fn theme_tab_bg() -> Color32 {
+    Color32::from_rgb(211, 218, 228) // --tab-bg #d3dae4
+}
+fn theme_secondary_bg() -> Color32 {
+    Color32::from_rgb(226, 232, 239) // --secondary-bg #e2e8ef
+}
+fn theme_secondary_hover() -> Color32 {
+    Color32::from_rgb(216, 224, 233) // --secondary-hover #d8e0e9
+}
+fn theme_secondary_border() -> Color32 {
+    Color32::from_rgb(177, 190, 206) // --secondary-border #b1bece
+}
+fn theme_secondary_hover_border() -> Color32 {
+    Color32::from_rgb(149, 166, 186) // --secondary-hover-border #95a6ba
+}
 fn theme_nav_stroke() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgba_unmultiplied(60, 145, 255, 110)
-    } else {
-        Color32::from_rgba_unmultiplied(23, 105, 224, 145)
-    }
+    Color32::from_rgba_unmultiplied(0, 113, 255, 66) // rgba(0,113,255,0.26)
 }
 
 fn apply_theme_style(ctx: &egui::Context, theme: egui::Theme, p: Palette) {
     let mut style = (*ctx.style_of(theme)).clone();
-    let dark = matches!(theme, egui::Theme::Dark);
-    let mut visuals = if dark {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
-    };
+    let mut visuals = egui::Visuals::light();
     visuals.panel_fill = p.bg;
     visuals.window_fill = p.panel;
     visuals.extreme_bg_color = p.extreme_bg;
@@ -233,12 +201,7 @@ fn apply_theme_style(ctx: &egui::Context, theme: egui::Theme, p: Palette) {
     visuals.hyperlink_color = p.hyperlink;
     visuals.error_fg_color = p.red;
     visuals.warn_fg_color = p.amber;
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
-        p.accent.r(),
-        p.accent.g(),
-        p.accent.b(),
-        if dark { 100 } else { 80 },
-    );
+    visuals.selection.bg_fill = theme_accent_soft();
     visuals.selection.stroke = Stroke::new(1.0, p.accent);
     visuals.weak_text_color = Some(p.muted);
 
@@ -248,15 +211,15 @@ fn apply_theme_style(ctx: &egui::Context, theme: egui::Theme, p: Palette) {
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_soft);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(9);
 
-    visuals.widgets.inactive.bg_fill = p.panel_raised;
-    visuals.widgets.inactive.weak_bg_fill = p.panel_raised;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+    visuals.widgets.inactive.bg_fill = theme_secondary_bg();
+    visuals.widgets.inactive.weak_bg_fill = theme_secondary_bg();
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme_secondary_border());
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_soft);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.hovered.bg_fill = p.hover_bg;
-    visuals.widgets.hovered.weak_bg_fill = p.hover_bg;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.hover_border);
+    visuals.widgets.hovered.bg_fill = theme_secondary_hover();
+    visuals.widgets.hovered.weak_bg_fill = theme_secondary_hover();
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme_secondary_hover_border());
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
@@ -266,9 +229,9 @@ fn apply_theme_style(ctx: &egui::Context, theme: egui::Theme, p: Palette) {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
     visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.open.bg_fill = p.panel_raised;
-    visuals.widgets.open.weak_bg_fill = p.panel_raised;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.border);
+    visuals.widgets.open.bg_fill = theme_secondary_bg();
+    visuals.widgets.open.weak_bg_fill = theme_secondary_bg();
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, theme_secondary_border());
     visuals.widgets.open.corner_radius = CornerRadius::same(8);
 
     style.visuals = visuals;
@@ -279,9 +242,10 @@ fn apply_theme_style(ctx: &egui::Context, theme: egui::Theme, p: Palette) {
 }
 
 pub fn install_theme(ctx: &egui::Context) {
-    apply_theme_style(ctx, egui::Theme::Dark, DARK_PALETTE);
-    apply_theme_style(ctx, egui::Theme::Light, LIGHT_PALETTE);
-    set_dark_mode(ctx, true);
+    // The egui app follows the Tauri shell's default soft-light theme only.
+    apply_theme_style(ctx, egui::Theme::Light, palette());
+    apply_theme_style(ctx, egui::Theme::Dark, palette());
+    ctx.set_theme(egui::ThemePreference::Light);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -612,7 +576,7 @@ pub struct RdeskApp {
 }
 
 impl RdeskApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let mut config = config::load();
         let saved_devices = secrets::list().unwrap_or_default();
         if !config.address_book_seeded {
@@ -647,7 +611,6 @@ impl RdeskApp {
             config = config.validate();
             let _ = config::save(&config);
         }
-        set_dark_mode(&cc.egui_ctx, config.theme != "light");
         let (host_tx, host_rx) = mpsc::unbounded_channel();
         let (update_tx, update_rx) = mpsc::unbounded_channel();
         let monitors = capture::list_monitors().unwrap_or_default();
@@ -826,24 +789,6 @@ impl RdeskApp {
                 false
             }
         }
-    }
-
-    fn toggle_theme(&mut self, ctx: &egui::Context) {
-        let dark = !is_dark_mode();
-        set_dark_mode(ctx, dark);
-        self.config.theme = if dark { "dark" } else { "light" }.to_string();
-        if let Some(snapshot) = self.settings_snapshot.as_mut() {
-            snapshot.theme = self.config.theme.clone();
-        }
-        self.save_config();
-        self.toast(
-            if dark {
-                "Dark mode enabled"
-            } else {
-                "Light mode enabled"
-            },
-            false,
-        );
     }
 
     fn apply_host_password(&mut self, password: String) {
@@ -2896,12 +2841,6 @@ impl RdeskApp {
                         .strong(),
                 );
             });
-            let ctx = ui.ctx().clone();
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme_toggle_button(ui, is_dark_mode()) {
-                    self.toggle_theme(&ctx);
-                }
-            });
         });
         ui.add_space(22.0);
         ui.horizontal(|ui| {
@@ -3211,7 +3150,7 @@ impl RdeskApp {
                                 egui::Button::new(
                                     RichText::new("Connection settings →")
                                         .size(10.5)
-                                        .color(theme_accent()),
+                                        .color(theme_accent_text()),
                                 )
                                 .frame(false),
                             )
@@ -4395,7 +4334,7 @@ impl RdeskApp {
                             ui.label(
                                 RichText::new("CONTACTS")
                                     .size(10.5)
-                                    .color(theme_accent())
+                                    .color(theme_accent_text())
                                     .strong(),
                             );
                             egui::Frame::new()
@@ -4750,7 +4689,7 @@ impl RdeskApp {
                         ui.label(
                             RichText::new("PREFERENCES")
                                 .size(10.5)
-                                .color(theme_accent())
+                                .color(theme_accent_text())
                                 .strong(),
                         );
                         ui.label(
@@ -5071,7 +5010,6 @@ impl RdeskApp {
     }
 
     fn settings_display(&mut self, ui: &mut Ui) {
-        let mut theme_change: Option<bool> = None;
         let running = self.host_running;
         settings_card(
             ui,
@@ -5079,24 +5017,6 @@ impl RdeskApp {
             "Display & streaming",
             "Defaults for outgoing captures and new viewer sessions.",
             |ui| {
-                settings_row(
-                    ui,
-                    "Theme",
-                    "Soft light is the default low-glare theme; Dark keeps the original look.",
-                    |ui| {
-                        let mut dark = is_dark_mode();
-                        egui::ComboBox::from_id_salt("settings-theme")
-                            .selected_text(if dark { "Dark" } else { "Soft light" })
-                            .width(180.0)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut dark, true, "Dark");
-                                ui.selectable_value(&mut dark, false, "Soft light");
-                            });
-                        if dark != is_dark_mode() {
-                            theme_change = Some(dark);
-                        }
-                    },
-                );
                 settings_row(
                     ui,
                     "Default display",
@@ -5168,12 +5088,6 @@ impl RdeskApp {
                 );
             },
         );
-        if let Some(dark) = theme_change {
-            if dark != is_dark_mode() {
-                let ctx = ui.ctx().clone();
-                self.toggle_theme(&ctx);
-            }
-        }
     }
 
     fn settings_saved(&mut self, ui: &mut Ui) {
@@ -5298,10 +5212,10 @@ impl RdeskApp {
                                                 .size(10.0)
                                                 .color(theme_modal_danger_text()),
                                         )
-                                        .fill(Color32::from_rgba_unmultiplied(224, 79, 95, 24))
+                                        .fill(Color32::from_rgba_unmultiplied(192, 48, 66, 33))
                                         .stroke(Stroke::new(
                                             1.0,
-                                            Color32::from_rgba_unmultiplied(224, 79, 95, 72),
+                                            Color32::from_rgba_unmultiplied(224, 79, 95, 82),
                                         ));
                                         if ui.add(button).clicked() {
                                             forget = Some(device.host_id.clone());
@@ -5409,7 +5323,7 @@ impl RdeskApp {
                                 egui::Button::new(
                                     RichText::new("Copy version")
                                         .size(10.5)
-                                        .color(theme_accent()),
+                                        .color(theme_accent_text()),
                                 )
                                 .frame(false),
                             )
@@ -5461,7 +5375,7 @@ impl RdeskApp {
         let mut new_session = false;
         let ctx = ui.ctx().clone();
         let bar = egui::Frame::new()
-            .fill(theme_sidebar())
+            .fill(theme_tab_bg())
             .inner_margin(Margin {
                 left: 10,
                 right: 10,
@@ -5650,7 +5564,7 @@ impl RdeskApp {
                                                 ui.label(
                                                     RichText::new("CONNECTING")
                                                         .size(9.5)
-                                                        .color(theme_accent())
+                                                        .color(theme_accent_text())
                                                         .strong(),
                                                 );
                                                 let title = if pending.hostname.trim().is_empty() {
@@ -6048,12 +5962,7 @@ impl RdeskApp {
                         offset: [0, 12],
                         blur: 34,
                         spread: 0,
-                        color: Color32::from_rgba_unmultiplied(
-                            0,
-                            0,
-                            0,
-                            if is_dark_mode() { 120 } else { 45 },
-                        ),
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 102),
                     };
                     painter.add(shadow.as_shape(rect, CornerRadius::same(10)));
                     painter.rect(
@@ -6254,7 +6163,7 @@ fn session_tab_widget(
     let fill = if active {
         theme_bg()
     } else if response.hovered() {
-        theme_hover_bg()
+        theme_surface_hover()
     } else {
         Color32::TRANSPARENT
     };
@@ -8374,12 +8283,12 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
     let hovered = response.hovered() && !card.busy;
     let fill = if hovered {
-        theme_hover_bg()
+        theme_surface_hover()
     } else {
         Color32::TRANSPARENT
     };
     let stroke = if hovered {
-        Stroke::new(1.0, theme_hover_border())
+        Stroke::new(1.0, theme_row_hover_border())
     } else {
         Stroke::new(1.0, Color32::TRANSPARENT)
     };
@@ -8566,7 +8475,7 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
         if card.busy {
             theme_muted()
         } else {
-            theme_accent()
+            theme_accent_text()
         },
     );
 
@@ -8700,66 +8609,43 @@ enum ModalButtonKind {
 }
 
 fn theme_scrim() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgba_unmultiplied(8, 10, 15, 140)
-    } else {
-        Color32::from_rgba_unmultiplied(15, 23, 42, 107)
-    }
+    Color32::from_rgba_unmultiplied(15, 23, 42, 107) // --scrim rgba(15,23,42,0.42)
+}
+
+fn theme_modal_bg() -> Color32 {
+    // Midway between --modal-top (#f0f3f8) and --modal-bottom (#e1e6ee).
+    Color32::from_rgb(233, 237, 243)
 }
 
 fn theme_modal_border() -> Color32 {
-    if is_dark_mode() {
-        theme_border()
-    } else {
-        Color32::from_rgb(179, 191, 206)
-    }
+    Color32::from_rgb(179, 191, 206) // --modal-border #b3bfce
 }
 
 fn theme_modal_input_bg() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgb(25, 27, 33)
-    } else {
-        Color32::from_rgb(240, 243, 248)
-    }
+    Color32::from_rgb(240, 243, 248) // --input-bg #f0f3f8
 }
 
 fn theme_modal_input_border() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgb(65, 70, 84)
-    } else {
-        Color32::from_rgb(177, 190, 206)
-    }
+    Color32::from_rgb(177, 190, 206) // --input-border #b1bece
 }
 
 fn theme_modal_danger_text() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgb(255, 143, 154)
-    } else {
-        Color32::from_rgb(166, 30, 47)
-    }
+    theme_red_text()
 }
 
 fn theme_modal_green_text() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgb(90, 220, 186)
-    } else {
-        Color32::from_rgb(5, 101, 87)
-    }
+    theme_green_text()
 }
 
 fn theme_toast_bg() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgb(47, 51, 62)
-    } else {
-        Color32::from_rgb(235, 239, 245)
-    }
+    Color32::from_rgb(235, 239, 245) // --toast-bg #ebeff5
 }
 
 fn draw_toast_icon(painter: &egui::Painter, kind: ToastKind, center: egui::Pos2) {
     let (color, symbol) = match kind {
         ToastKind::Success => (theme_green(), 0),
         ToastKind::Error => (theme_modal_danger_text(), 1),
-        ToastKind::Info => (theme_accent(), 2),
+        ToastKind::Info => (theme_accent_text(), 2),
     };
     let stroke = Stroke::new(1.55, color);
     painter.circle_stroke(center, 8.5, stroke);
@@ -8799,15 +8685,15 @@ fn draw_toast_icon(painter: &egui::Painter, kind: ToastKind, center: egui::Pos2)
 
 fn modal_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(theme_panel_raised())
+        .fill(theme_modal_bg())
         .stroke(Stroke::new(1.0, theme_modal_border()))
         .corner_radius(CornerRadius::same(15))
         .inner_margin(Margin::same(20))
         .shadow(egui::epaint::Shadow {
-            offset: [0, 18],
-            blur: 45,
+            offset: [0, 20],
+            blur: 55,
             spread: 0,
-            color: Color32::from_rgba_unmultiplied(0, 0, 0, if is_dark_mode() { 155 } else { 75 }),
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, 128),
         })
 }
 
@@ -8914,7 +8800,7 @@ fn modal_header(
                 theme_amber_text(),
             ),
             ModalTone::Danger => (
-                Color32::from_rgba_unmultiplied(224, 79, 95, 36),
+                Color32::from_rgba_unmultiplied(192, 48, 66, 33),
                 Color32::from_rgba_unmultiplied(224, 79, 95, 66),
                 theme_modal_danger_text(),
             ),
@@ -9009,7 +8895,7 @@ fn modal_button(ui: &mut Ui, label: &str, kind: ModalButtonKind, enabled: bool) 
         }
         ModalButtonKind::Danger => theme_modal_danger_text(),
         ModalButtonKind::TextDanger => theme_modal_danger_text(),
-        ModalButtonKind::Text => theme_accent(),
+        ModalButtonKind::Text => theme_accent_text(),
     };
     let galley = ui
         .painter()
@@ -9035,7 +8921,7 @@ fn modal_button(ui: &mut Ui, label: &str, kind: ModalButtonKind, enabled: bool) 
         } else if hovered {
             match kind {
                 ModalButtonKind::TextDanger => theme_red(),
-                _ => theme_hyperlink(),
+                _ => theme_accent_text_strong(),
             }
         } else {
             text_color
@@ -9054,20 +8940,11 @@ fn modal_button(ui: &mut Ui, label: &str, kind: ModalButtonKind, enabled: bool) 
         let (fill, stroke, text_color) = match kind {
             ModalButtonKind::Primary => {
                 let fill = if !enabled {
-                    Color32::from_rgba_unmultiplied(
-                        theme_accent().r(),
-                        theme_accent().g(),
-                        theme_accent().b(),
-                        105,
-                    )
+                    Color32::from_rgba_unmultiplied(0, 104, 234, 133)
                 } else if hovered {
-                    Color32::from_rgb(
-                        theme_accent().r().saturating_add(14),
-                        theme_accent().g().saturating_add(17),
-                        theme_accent().b().saturating_add(8),
-                    )
+                    Color32::from_rgb(8, 115, 245) // primary hover #0873f5
                 } else {
-                    theme_accent()
+                    Color32::from_rgb(0, 104, 234) // primary #0068ea
                 };
                 (
                     fill,
@@ -9081,22 +8958,14 @@ fn modal_button(ui: &mut Ui, label: &str, kind: ModalButtonKind, enabled: bool) 
             }
             ModalButtonKind::Secondary => {
                 let fill = if hovered {
-                    if is_dark_mode() {
-                        Color32::from_rgb(64, 69, 83)
-                    } else {
-                        Color32::from_rgb(216, 224, 233)
-                    }
-                } else if is_dark_mode() {
-                    Color32::from_rgb(54, 58, 70)
+                    theme_secondary_hover()
                 } else {
-                    Color32::from_rgb(226, 232, 239)
+                    theme_secondary_bg()
                 };
                 let border = if hovered {
-                    theme_hover_border()
-                } else if is_dark_mode() {
-                    theme_border()
+                    theme_secondary_hover_border()
                 } else {
-                    Color32::from_rgb(177, 190, 206)
+                    theme_secondary_border()
                 };
                 (
                     fill,
@@ -9111,9 +8980,13 @@ fn modal_button(ui: &mut Ui, label: &str, kind: ModalButtonKind, enabled: bool) 
                 )
             }
             ModalButtonKind::Danger => {
-                let alpha = if hovered { 55 } else { 36 };
+                let fill = if hovered {
+                    Color32::from_rgba_unmultiplied(224, 79, 95, 54) // rgba(224,79,95,0.21)
+                } else {
+                    Color32::from_rgba_unmultiplied(192, 48, 66, 33) // --red-soft rgba(192,48,66,0.13)
+                };
                 (
-                    Color32::from_rgba_unmultiplied(224, 79, 95, alpha),
+                    fill,
                     Stroke::new(1.0, Color32::from_rgba_unmultiplied(224, 79, 95, 82)),
                     if enabled {
                         theme_modal_danger_text()
@@ -9129,7 +9002,7 @@ fn modal_button(ui: &mut Ui, label: &str, kind: ModalButtonKind, enabled: bool) 
                 offset: [0, 6],
                 blur: 18,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 74, 190, 75),
+                color: Color32::from_rgba_unmultiplied(0, 91, 220, 56),
             };
             painter.add(shadow.as_shape(rect, CornerRadius::same(9)));
         }
@@ -9169,10 +9042,10 @@ fn modal_field_label(ui: &mut Ui, label: &str) {
 
 fn modal_form_error(ui: &mut Ui, message: &str) {
     egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(224, 79, 95, 24))
+        .fill(Color32::from_rgba_unmultiplied(192, 48, 66, 33))
         .stroke(Stroke::new(
             1.0,
-            Color32::from_rgba_unmultiplied(224, 79, 95, 72),
+            Color32::from_rgba_unmultiplied(224, 79, 95, 82),
         ))
         .corner_radius(CornerRadius::same(7))
         .inner_margin(Margin::symmetric(10, 8))
@@ -9243,7 +9116,7 @@ fn settings_card(
                         ui.label(RichText::new(title).size(15.0).strong().color(theme_text()));
                         ui.add(
                             egui::Label::new(
-                                RichText::new(description).size(10.5).color(theme_muted()),
+                                RichText::new(description).size(10.5).color(theme_muted_2()),
                             )
                             .wrap(),
                         );
@@ -9359,7 +9232,7 @@ fn settings_row(ui: &mut Ui, title: &str, description: &str, add_control: impl F
                 ui.set_width(label_width);
                 ui.label(RichText::new(title).size(11.5).strong().color(theme_text()));
                 if !description.is_empty() {
-                    ui.label(RichText::new(description).size(10.0).color(theme_muted()));
+                    ui.label(RichText::new(description).size(10.0).color(theme_muted_2()));
                 }
             },
         );
@@ -9388,7 +9261,7 @@ fn settings_switch_row(ui: &mut Ui, title: &str, description: &str, checked: &mu
                 ui.set_width(label_width);
                 ui.label(RichText::new(title).size(11.5).strong().color(theme_text()));
                 if !description.is_empty() {
-                    ui.label(RichText::new(description).size(10.0).color(theme_muted()));
+                    ui.label(RichText::new(description).size(10.0).color(theme_muted_2()));
                 }
             },
         );
@@ -9422,7 +9295,7 @@ fn settings_callout(ui: &mut Ui, icon: SettingsIcon, title: &str, text: &str) {
                         ui.set_max_width(text_width);
                         ui.label(RichText::new(title).size(10.5).strong().color(theme_text()));
                         ui.add(
-                            egui::Label::new(RichText::new(text).size(10.0).color(theme_muted()))
+                            egui::Label::new(RichText::new(text).size(10.0).color(theme_muted_2()))
                                 .wrap(),
                         );
                     },
@@ -9498,7 +9371,7 @@ fn sidebar_nav_item(ui: &mut Ui, icon: NavIcon, label: &str, active: bool) -> bo
     let fill = if active {
         theme_nav_active()
     } else if hovered {
-        theme_hover_bg()
+        theme_surface_hover()
     } else {
         Color32::TRANSPARENT
     };
@@ -9658,7 +9531,7 @@ fn sidebar_update_link(ui: &mut Ui) -> bool {
         painter.rect_filled(rect, CornerRadius::same(8), theme_hover_bg());
     }
     let center = egui::pos2(rect.left() + 20.0, rect.center().y);
-    draw_refresh_icon(&painter, center, theme_accent());
+    draw_refresh_icon(&painter, center, theme_accent_text());
     painter.text(
         egui::pos2(rect.left() + 37.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -9667,7 +9540,7 @@ fn sidebar_update_link(ui: &mut Ui) -> bool {
         if hovered {
             theme_text()
         } else {
-            theme_accent()
+            theme_accent_text()
         },
     );
     response
@@ -9972,11 +9845,21 @@ fn toggle_switch(ui: &mut Ui, checked: &mut bool) -> bool {
     }
     let on = *checked;
     let painter = ui.painter_at(rect);
+    let fill = if on {
+        Color32::from_rgb(0, 104, 232) // on gradient #1e88ff -> #0068e8
+    } else {
+        Color32::from_rgb(197, 208, 220) // --switch-bg #c5d0dc
+    };
+    let border = if on {
+        Color32::from_rgb(56, 141, 255) // #388dff
+    } else {
+        Color32::from_rgb(167, 181, 198) // --switch-border #a7b5c6
+    };
     painter.rect(
         rect,
         CornerRadius::same(11),
-        if on { theme_accent() } else { theme_border() },
-        Stroke::NONE,
+        fill,
+        Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
     let knob_x = if on {
@@ -9984,7 +9867,12 @@ fn toggle_switch(ui: &mut Ui, checked: &mut bool) -> bool {
     } else {
         rect.left() + 11.0
     };
-    painter.circle_filled(egui::pos2(knob_x, rect.center().y), 8.0, Color32::WHITE);
+    let thumb = if on {
+        theme_text()
+    } else {
+        Color32::from_rgb(244, 247, 250) // --switch-thumb #f4f7fa
+    };
+    painter.circle_filled(egui::pos2(knob_x, rect.center().y), 7.6, thumb);
     let _ = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     clicked
 }
@@ -10010,52 +9898,6 @@ fn device_status_chip(ui: &mut Ui, connected: bool, running: bool) {
                 ui.label(RichText::new(text).size(10.0).strong().color(color));
             });
         });
-}
-
-fn theme_toggle_button(ui: &mut Ui, dark: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
-    let fill = if response.hovered() {
-        theme_hover_bg()
-    } else {
-        theme_panel_raised()
-    };
-    let border = if response.hovered() {
-        theme_hover_border()
-    } else {
-        theme_border()
-    };
-    let painter = ui.painter_at(rect);
-    painter.rect(
-        rect,
-        CornerRadius::same(8),
-        fill,
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-    let center = rect.center();
-    if dark {
-        // Currently dark: the sun offers switching to light mode.
-        let color = theme_amber();
-        painter.circle_filled(center, 4.2, color);
-        for index in 0..8 {
-            let angle = index as f32 * std::f32::consts::FRAC_PI_4;
-            let direction = egui::vec2(angle.cos(), angle.sin());
-            painter.line_segment(
-                [center + direction * 6.8, center + direction * 9.2],
-                Stroke::new(1.5, color),
-            );
-        }
-    } else {
-        // Currently light: a crescent moon offers switching to dark mode.
-        painter.circle_filled(center + egui::vec2(-0.6, 0.5), 7.0, theme_accent());
-        painter.circle_filled(center + egui::vec2(3.2, -3.0), 6.2, fill);
-    }
-    let response = response.on_hover_text(if dark {
-        "Switch to light mode"
-    } else {
-        "Switch to dark mode"
-    });
-    response.clicked()
 }
 
 fn logo(ui: &mut Ui, size: f32) {

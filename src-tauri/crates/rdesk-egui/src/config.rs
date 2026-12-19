@@ -50,7 +50,6 @@ pub struct EguiConfig {
     pub monitor_index: usize,
     pub allow_multiple_viewers: bool,
     pub viewer_preset: String,
-    pub theme: String,
     pub relay_url: String,
     pub relay_secret: String,
     pub address_book: Vec<AddressEntry>,
@@ -83,7 +82,6 @@ impl Default for EguiConfig {
             monitor_index: 0,
             allow_multiple_viewers: true,
             viewer_preset: "balanced".to_string(),
-            theme: "dark".to_string(),
             relay_url,
             relay_secret,
             address_book: Vec::new(),
@@ -113,9 +111,6 @@ impl EguiConfig {
             "speed" | "balanced" | "quality"
         ) {
             self.viewer_preset = "balanced".to_string();
-        }
-        if !matches!(self.theme.as_str(), "dark" | "light") {
-            self.theme = "dark".to_string();
         }
         if self.relay_url.trim().is_empty() {
             self.relay_url.clear();
