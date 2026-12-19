@@ -51,57 +51,61 @@ struct Palette {
 }
 
 const DARK_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(12, 15, 21),
-    sidebar: Color32::from_rgb(17, 21, 29),
-    panel: Color32::from_rgb(23, 28, 38),
-    panel_raised: Color32::from_rgb(30, 36, 48),
-    border: Color32::from_rgb(43, 51, 66),
-    text: Color32::from_rgb(239, 243, 250),
-    text_soft: Color32::from_rgb(190, 199, 214),
-    muted: Color32::from_rgb(133, 145, 165),
-    accent: Color32::from_rgb(28, 132, 255),
-    green: Color32::from_rgb(73, 214, 163),
-    amber: Color32::from_rgb(240, 166, 58),
+    // Soft slate theme: lifted well off near-black so cards, chrome, and
+    // inputs stay readable without turning into a black wall.
+    bg: Color32::from_rgb(30, 32, 39),
+    sidebar: Color32::from_rgb(25, 27, 33),
+    panel: Color32::from_rgb(39, 42, 51),
+    panel_raised: Color32::from_rgb(47, 51, 62),
+    border: Color32::from_rgb(65, 70, 84),
+    text: Color32::from_rgb(236, 239, 245),
+    text_soft: Color32::from_rgb(194, 200, 212),
+    muted: Color32::from_rgb(143, 151, 166),
+    accent: Color32::from_rgb(0, 113, 255),
+    green: Color32::from_rgb(50, 190, 166),
+    amber: Color32::from_rgb(229, 163, 59),
     amber_text: Color32::from_rgb(255, 213, 146),
-    amber_bg: Color32::from_rgb(70, 43, 10),
-    red: Color32::from_rgb(240, 105, 115),
-    extreme_bg: Color32::from_rgb(13, 17, 24),
-    faint_bg: Color32::from_rgb(19, 24, 33),
-    code_bg: Color32::from_rgb(12, 16, 22),
-    hyperlink: Color32::from_rgb(110, 174, 255),
-    hover_bg: Color32::from_rgb(38, 46, 61),
-    hover_border: Color32::from_rgb(67, 80, 103),
-    active_bg: Color32::from_rgb(26, 78, 148),
-    nav_active: Color32::from_rgb(26, 65, 116),
-    id_color: Color32::from_rgb(57, 181, 240),
-    inset_bg: Color32::from_rgb(17, 22, 30),
+    amber_bg: Color32::from_rgb(74, 50, 22),
+    red: Color32::from_rgb(224, 79, 95),
+    extreme_bg: Color32::from_rgb(25, 27, 33),
+    faint_bg: Color32::from_rgb(35, 37, 45),
+    code_bg: Color32::from_rgb(25, 27, 33),
+    hyperlink: Color32::from_rgb(122, 182, 255),
+    hover_bg: Color32::from_rgb(56, 61, 74),
+    hover_border: Color32::from_rgb(92, 100, 118),
+    active_bg: Color32::from_rgb(29, 78, 140),
+    nav_active: Color32::from_rgb(34, 67, 112),
+    id_color: Color32::from_rgb(0, 182, 240),
+    inset_bg: Color32::from_rgb(33, 35, 43),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(244, 246, 249),
-    sidebar: Color32::from_rgb(235, 239, 245),
-    panel: Color32::from_rgb(255, 255, 255),
-    panel_raised: Color32::from_rgb(242, 245, 249),
-    border: Color32::from_rgb(205, 213, 224),
-    text: Color32::from_rgb(23, 32, 44),
-    text_soft: Color32::from_rgb(52, 65, 82),
-    muted: Color32::from_rgb(102, 115, 134),
-    accent: Color32::from_rgb(23, 105, 224),
-    green: Color32::from_rgb(18, 128, 92),
-    amber: Color32::from_rgb(184, 107, 0),
-    amber_text: Color32::from_rgb(122, 69, 0),
-    amber_bg: Color32::from_rgb(255, 241, 214),
-    red: Color32::from_rgb(198, 47, 63),
-    extreme_bg: Color32::from_rgb(255, 255, 255),
-    faint_bg: Color32::from_rgb(246, 248, 251),
-    code_bg: Color32::from_rgb(238, 241, 246),
-    hyperlink: Color32::from_rgb(11, 95, 199),
-    hover_bg: Color32::from_rgb(228, 234, 243),
-    hover_border: Color32::from_rgb(159, 176, 198),
-    active_bg: Color32::from_rgb(207, 226, 255),
-    nav_active: Color32::from_rgb(216, 232, 255),
-    id_color: Color32::from_rgb(8, 112, 184),
-    inset_bg: Color32::from_rgb(246, 248, 251),
+    // Soft light theme from the Tauri stylesheet: blue-grey surfaces rather
+    // than white, so large panels stay comfortable to look at.
+    bg: Color32::from_rgb(219, 225, 234),
+    sidebar: Color32::from_rgb(213, 220, 230),
+    panel: Color32::from_rgb(231, 236, 242),
+    panel_raised: Color32::from_rgb(238, 242, 247),
+    border: Color32::from_rgb(184, 196, 210),
+    text: Color32::from_rgb(27, 36, 48),
+    text_soft: Color32::from_rgb(56, 68, 84),
+    muted: Color32::from_rgb(92, 105, 123),
+    accent: Color32::from_rgb(0, 98, 214),
+    green: Color32::from_rgb(10, 138, 118),
+    amber: Color32::from_rgb(165, 106, 22),
+    amber_text: Color32::from_rgb(125, 80, 8),
+    amber_bg: Color32::from_rgb(246, 231, 209),
+    red: Color32::from_rgb(192, 48, 66),
+    extreme_bg: Color32::from_rgb(240, 243, 248),
+    faint_bg: Color32::from_rgb(225, 231, 238),
+    code_bg: Color32::from_rgb(217, 224, 233),
+    hyperlink: Color32::from_rgb(0, 76, 158),
+    hover_bg: Color32::from_rgb(216, 224, 233),
+    hover_border: Color32::from_rgb(149, 166, 186),
+    active_bg: Color32::from_rgb(207, 222, 239),
+    nav_active: Color32::from_rgb(211, 225, 242),
+    id_color: Color32::from_rgb(0, 119, 159),
+    inset_bg: Color32::from_rgb(218, 223, 230),
 };
 
 fn palette() -> Palette {
@@ -8249,7 +8253,7 @@ enum ModalButtonKind {
 
 fn theme_scrim() -> Color32 {
     if is_dark_mode() {
-        Color32::from_rgba_unmultiplied(3, 5, 9, 150)
+        Color32::from_rgba_unmultiplied(8, 10, 15, 140)
     } else {
         Color32::from_rgba_unmultiplied(15, 23, 42, 107)
     }
@@ -8265,7 +8269,7 @@ fn theme_modal_border() -> Color32 {
 
 fn theme_modal_input_bg() -> Color32 {
     if is_dark_mode() {
-        Color32::from_rgb(13, 17, 24)
+        Color32::from_rgb(25, 27, 33)
     } else {
         Color32::from_rgb(240, 243, 248)
     }
@@ -8273,7 +8277,7 @@ fn theme_modal_input_bg() -> Color32 {
 
 fn theme_modal_input_border() -> Color32 {
     if is_dark_mode() {
-        Color32::from_rgb(52, 54, 64)
+        Color32::from_rgb(65, 70, 84)
     } else {
         Color32::from_rgb(177, 190, 206)
     }
@@ -8297,7 +8301,7 @@ fn theme_modal_green_text() -> Color32 {
 
 fn theme_toast_bg() -> Color32 {
     if is_dark_mode() {
-        Color32::from_rgb(30, 36, 48)
+        Color32::from_rgb(47, 51, 62)
     } else {
         Color32::from_rgb(235, 239, 245)
     }
@@ -8630,12 +8634,12 @@ fn modal_button(ui: &mut Ui, label: &str, kind: ModalButtonKind, enabled: bool) 
             ModalButtonKind::Secondary => {
                 let fill = if hovered {
                     if is_dark_mode() {
-                        Color32::from_rgb(46, 52, 66)
+                        Color32::from_rgb(64, 69, 83)
                     } else {
                         Color32::from_rgb(216, 224, 233)
                     }
                 } else if is_dark_mode() {
-                    Color32::from_rgb(38, 43, 55)
+                    Color32::from_rgb(54, 58, 70)
                 } else {
                     Color32::from_rgb(226, 232, 239)
                 };
