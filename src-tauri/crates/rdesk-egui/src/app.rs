@@ -1,6 +1,7 @@
 //! Native egui UI for the pure-Rust rDesk app.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -19,6 +20,98 @@ use crate::config::{self, AddressEntry, EguiConfig};
 use crate::host::{HostEvent, HostHandle, HostLaunch};
 use crate::secrets::{self, SavedDevice};
 use crate::viewer::{self, ViewerEvent, ViewerHandle, ViewerHello};
+
+const FONT_MEDIUM: &str = "rdesk-inter-medium";
+const FONT_SEMIBOLD: &str = "rdesk-inter-semibold";
+
+fn medium_family() -> egui::FontFamily {
+    egui::FontFamily::Name(FONT_MEDIUM.into())
+}
+
+fn semibold_family() -> egui::FontFamily {
+    egui::FontFamily::Name(FONT_SEMIBOLD.into())
+}
+
+fn regular_font(size: f32) -> egui::FontId {
+    egui::FontId::proportional(size)
+}
+
+fn medium_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, medium_family())
+}
+
+fn semibold_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, semibold_family())
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let regular = "Inter-Regular";
+    let medium = "Inter-Medium";
+    let semibold = "Inter-SemiBold";
+    let mono = "LiberationMono-Regular";
+    fonts.font_data.insert(
+        regular.to_string(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/Inter-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        medium.to_string(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/Inter-Medium.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        semibold.to_string(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/Inter-SemiBold.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        mono.to_string(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/LiberationMono-Regular.ttf"
+        ))),
+    );
+
+    let default_proportional = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let default_monospace = fonts
+        .families
+        .get(&egui::FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut proportional = vec![regular.to_string()];
+    proportional.extend(default_proportional.iter().cloned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Proportional, proportional);
+
+    let mut medium_chain = vec![medium.to_string(), regular.to_string()];
+    medium_chain.extend(default_proportional.iter().cloned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(FONT_MEDIUM.into()), medium_chain);
+
+    let mut semibold_chain = vec![semibold.to_string(), regular.to_string()];
+    semibold_chain.extend(default_proportional.iter().cloned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(FONT_SEMIBOLD.into()), semibold_chain);
+
+    let mut monospace = vec![mono.to_string()];
+    monospace.extend(default_monospace);
+    fonts
+        .families
+        .insert(egui::FontFamily::Monospace, monospace);
+
+    ctx.set_fonts(fonts);
+}
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -187,6 +280,197 @@ fn theme_nav_stroke() -> Color32 {
     Color32::from_rgba_unmultiplied(0, 113, 255, 66) // rgba(0,113,255,0.26)
 }
 
+fn theme_input_bg() -> Color32 {
+    Color32::from_rgb(240, 243, 248) // --input-bg #f0f3f8
+}
+
+fn theme_input_border() -> Color32 {
+    Color32::from_rgb(177, 190, 206) // --input-border #b1bece
+}
+
+fn theme_placeholder() -> Color32 {
+    Color32::from_rgb(132, 145, 162) // --placeholder #8491a2
+}
+
+fn tauri_text_input_frame(compact: bool) -> egui::Frame {
+    let (radius, margin) = if compact {
+        (7, Margin::symmetric(10, 8))
+    } else {
+        (9, Margin::symmetric(11, 12))
+    };
+    egui::Frame::new()
+        .fill(theme_input_bg())
+        .stroke(Stroke::new(1.0, theme_input_border()))
+        .corner_radius(CornerRadius::same(radius))
+        .inner_margin(margin)
+}
+
+fn tauri_text_input(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    password: bool,
+    desired_width: f32,
+    compact: bool,
+) -> egui::Response {
+    let font_size = if compact { 11.5 } else { 13.0 };
+    let response = ui.add(
+        egui::TextEdit::singleline(value)
+            .password(password)
+            .hint_text(
+                RichText::new(hint)
+                    .size(font_size)
+                    .color(theme_placeholder()),
+            )
+            .desired_width(desired_width)
+            .frame(tauri_text_input_frame(compact))
+            .font(regular_font(font_size))
+            .text_color(theme_text()),
+    );
+    if response.has_focus() {
+        let radius = if compact { 7 } else { 9 };
+        ui.painter_at(response.rect).rect_stroke(
+            response.rect,
+            CornerRadius::same(radius),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 113, 255, 158)),
+            StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+fn tauri_text_area(ui: &mut Ui, value: &mut String, desired_rows: usize) -> egui::Response {
+    let response = ui.add(
+        egui::TextEdit::multiline(value)
+            .hint_text(
+                RichText::new("Where it is, what it is used for…")
+                    .size(12.5)
+                    .color(theme_placeholder()),
+            )
+            .desired_rows(desired_rows)
+            .desired_width(f32::INFINITY)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme_input_bg())
+                    .stroke(Stroke::new(1.0, theme_input_border()))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(11, 10)),
+            )
+            .font(regular_font(12.5))
+            .text_color(theme_text()),
+    );
+    if response.has_focus() {
+        ui.painter_at(response.rect).rect_stroke(
+            response.rect,
+            CornerRadius::same(9),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 113, 255, 158)),
+            StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+fn tauri_combo_icon(
+    ui: &Ui,
+    rect: egui::Rect,
+    visuals: &egui::style::WidgetVisuals,
+    _is_open: bool,
+) {
+    let center = rect.center();
+    let color = visuals.fg_stroke.color;
+    let painter = ui.painter_at(rect);
+    painter.line_segment(
+        [
+            center + egui::vec2(-4.2, -2.2),
+            center + egui::vec2(0.0, 2.2),
+        ],
+        Stroke::new(1.4, color),
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(0.0, 2.2),
+            center + egui::vec2(4.2, -2.2),
+        ],
+        Stroke::new(1.4, color),
+    );
+}
+
+fn tauri_combobox(
+    ui: &mut Ui,
+    id_salt: &str,
+    selected: &str,
+    width: f32,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    ui.scope(|ui| {
+        let style = ui.style_mut();
+        style.spacing.interact_size.y = 36.0;
+        style.spacing.button_padding = egui::vec2(10.0, 8.0);
+        let input_bg = theme_input_bg();
+        let input_border = theme_input_border();
+        let focus_border = Color32::from_rgba_unmultiplied(0, 113, 255, 158);
+        let visuals = &mut style.visuals.widgets;
+        visuals.inactive.bg_fill = input_bg;
+        visuals.inactive.weak_bg_fill = input_bg;
+        visuals.inactive.bg_stroke = Stroke::new(1.0, input_border);
+        visuals.inactive.fg_stroke = Stroke::new(1.0, theme_muted());
+        visuals.inactive.corner_radius = CornerRadius::same(7);
+        visuals.hovered.bg_fill = input_bg;
+        visuals.hovered.weak_bg_fill = input_bg;
+        visuals.hovered.bg_stroke = Stroke::new(1.0, focus_border);
+        visuals.hovered.fg_stroke = Stroke::new(1.0, theme_muted());
+        visuals.hovered.corner_radius = CornerRadius::same(7);
+        visuals.open.bg_fill = input_bg;
+        visuals.open.weak_bg_fill = input_bg;
+        visuals.open.bg_stroke = Stroke::new(1.0, focus_border);
+        visuals.open.fg_stroke = Stroke::new(1.0, theme_muted());
+        visuals.open.corner_radius = CornerRadius::same(7);
+        let w = width.min(ui.available_width()).max(80.0);
+        egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(RichText::new(selected).size(11.5).color(theme_text_soft()))
+            .icon(tauri_combo_icon)
+            .width(w)
+            .show_ui(ui, add_contents);
+    });
+}
+
+fn tauri_number_input(
+    ui: &mut Ui,
+    value: &mut u16,
+    range: std::ops::RangeInclusive<u16>,
+    enabled: bool,
+) -> egui::Response {
+    ui.scope(|ui| {
+        let style = ui.style_mut();
+        style.spacing.interact_size = egui::vec2(118.0, 36.0);
+        style.spacing.button_padding = egui::vec2(10.0, 8.0);
+        let input_bg = theme_input_bg();
+        let input_border = theme_input_border();
+        let focus_border = Color32::from_rgba_unmultiplied(0, 113, 255, 158);
+        let visuals = &mut style.visuals.widgets;
+        visuals.inactive.bg_fill = input_bg;
+        visuals.inactive.weak_bg_fill = input_bg;
+        visuals.inactive.bg_stroke = Stroke::new(1.0, input_border);
+        visuals.inactive.fg_stroke = Stroke::new(1.0, theme_text_soft());
+        visuals.inactive.corner_radius = CornerRadius::same(7);
+        visuals.hovered.bg_fill = input_bg;
+        visuals.hovered.weak_bg_fill = input_bg;
+        visuals.hovered.bg_stroke = Stroke::new(1.0, focus_border);
+        visuals.hovered.fg_stroke = Stroke::new(1.0, theme_text());
+        visuals.hovered.corner_radius = CornerRadius::same(7);
+        visuals.active.bg_fill = input_bg;
+        visuals.active.weak_bg_fill = input_bg;
+        visuals.active.bg_stroke = Stroke::new(1.0, focus_border);
+        visuals.active.fg_stroke = Stroke::new(1.0, theme_text());
+        visuals.active.corner_radius = CornerRadius::same(7);
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, regular_font(12.0));
+        ui.add_enabled(enabled, egui::DragValue::new(value).range(range).speed(1.0))
+    })
+    .inner
+}
+
 fn apply_theme_style(ctx: &egui::Context, theme: egui::Theme, p: Palette) {
     let mut style = (*ctx.style_of(theme)).clone();
     let mut visuals = egui::Visuals::light();
@@ -243,6 +527,7 @@ fn apply_theme_style(ctx: &egui::Context, theme: egui::Theme, p: Palette) {
 
 pub fn install_theme(ctx: &egui::Context) {
     // The egui app follows the Tauri shell's default soft-light theme only.
+    install_fonts(ctx);
     apply_theme_style(ctx, egui::Theme::Light, palette());
     apply_theme_style(ctx, egui::Theme::Dark, palette());
     ctx.set_theme(egui::ThemePreference::Light);
@@ -545,7 +830,6 @@ pub struct RdeskApp {
     logs: Vec<String>,
 
     target: String,
-    password: String,
     sessions: Vec<ViewerSession>,
     pending_sessions: Vec<PendingSession>,
     active_tab: Option<TabId>,
@@ -665,7 +949,6 @@ impl RdeskApp {
             approvals: Vec::new(),
             logs: Vec::new(),
             target: String::new(),
-            password: String::new(),
             sessions: Vec::new(),
             pending_sessions: Vec::new(),
             active_tab: None,
@@ -907,18 +1190,23 @@ impl RdeskApp {
             }
             ui.add_space(12.0);
             modal_field_label(ui, "Relay server");
-            ui.add(
-                egui::TextEdit::singleline(&mut url)
-                    .hint_text("wss://relay.example.com")
-                    .desired_width(f32::INFINITY),
+            tauri_text_input(
+                ui,
+                &mut url,
+                "wss://relay.example.com",
+                false,
+                f32::INFINITY,
+                false,
             );
             ui.add_space(6.0);
             modal_field_label(ui, "Relay secret");
-            ui.add(
-                egui::TextEdit::singleline(&mut secret)
-                    .password(true)
-                    .hint_text("Shared RELAY_SECRET (at least 16 characters)")
-                    .desired_width(f32::INFINITY),
+            tauri_text_input(
+                ui,
+                &mut secret,
+                "Shared RELAY_SECRET (at least 16 characters)",
+                true,
+                f32::INFINITY,
+                false,
             );
             ui.add_space(6.0);
             if let Some(error) = dialog_error.as_ref() {
@@ -1271,19 +1559,8 @@ impl RdeskApp {
             self.toast("Enter a device ID or address", true);
             return;
         }
-        let password = self.password.clone();
         self.target.clear();
-        self.password.clear();
-        self.open_connection(
-            target,
-            None,
-            None,
-            if password.is_empty() {
-                None
-            } else {
-                Some(password)
-            },
-        );
+        self.open_connection(target, None, None, None);
     }
 
     fn contact_pending(&mut self, id: u64) {
@@ -2239,11 +2516,12 @@ impl RdeskApp {
         if !bulk {
             self.toast(format!("Requesting immediate update for {label}…"), false);
         }
+        let password = self.saved_password_for_host(&id, &id).unwrap_or_default();
         self.start_remote_task(
             id.clone(),
             label,
             format!("relay:{id}"),
-            self.password.trim().to_string(),
+            password,
             RemoteTaskKind::Update,
         );
     }
@@ -2567,19 +2845,17 @@ impl RdeskApp {
             }
             ui.add_space(12.0);
             modal_field_label(ui, "Master password");
-            ui.add(
-                egui::TextEdit::singleline(&mut *draft)
-                    .password(true)
-                    .hint_text("At least 12 characters")
-                    .desired_width(f32::INFINITY),
+            tauri_text_input(
+                ui,
+                &mut *draft,
+                "At least 12 characters",
+                true,
+                f32::INFINITY,
+                false,
             );
             ui.add_space(8.0);
             modal_field_label(ui, "Confirm master password");
-            ui.add(
-                egui::TextEdit::singleline(&mut *confirm)
-                    .password(true)
-                    .desired_width(f32::INFINITY),
-            );
+            tauri_text_input(ui, &mut *confirm, "", true, f32::INFINITY, false);
             if !draft.is_empty() && draft.len() < 12 {
                 ui.add_space(5.0);
                 modal_error_text(ui, "Use at least 12 characters.");
@@ -2829,16 +3105,18 @@ impl RdeskApp {
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new("rDesk")
-                        .size(17.5)
+                        .size(16.5)
                         .strong()
+                        .family(semibold_family())
                         .color(theme_text()),
                 );
                 ui.add_space(1.0);
                 ui.label(
                     RichText::new("REMOTE DESKTOP")
-                        .size(9.5)
+                        .size(10.5)
                         .color(theme_muted())
-                        .strong(),
+                        .strong()
+                        .family(semibold_family()),
                 );
             });
         });
@@ -2849,7 +3127,8 @@ impl RdeskApp {
                 RichText::new("WORKSPACE")
                     .size(10.0)
                     .color(theme_muted())
-                    .strong(),
+                    .strong()
+                    .family(semibold_family()),
             );
         });
         ui.add_space(4.0);
@@ -2964,6 +3243,7 @@ impl RdeskApp {
                         })
                         .size(12.0)
                         .strong()
+                        .family(semibold_family())
                         .color(theme_text()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3022,6 +3302,7 @@ impl RdeskApp {
                                         RichText::new("Remote session in progress")
                                             .size(11.5)
                                             .strong()
+                                            .family(semibold_family())
                                             .color(theme_text()),
                                     );
                                     ui.label(
@@ -3031,17 +3312,15 @@ impl RdeskApp {
                                     );
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("End session")
-                                                    .strong()
-                                                    .color(Color32::WHITE),
-                                            )
-                                            .fill(theme_red()),
-                                        )
-                                        .clicked()
-                                    {
+                                    if tauri_button(
+                                        ui,
+                                        "End session",
+                                        ModalButtonKind::Danger,
+                                        true,
+                                        ButtonSize::Small,
+                                        ButtonIcon::None,
+                                        0.0,
+                                    ) {
                                         end_session = true;
                                     }
                                 });
@@ -3145,17 +3424,15 @@ impl RdeskApp {
                         .color(theme_muted()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Connection settings →")
-                                        .size(10.5)
-                                        .color(theme_accent_text()),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
+                        if tauri_button(
+                            ui,
+                            "Connection settings",
+                            ModalButtonKind::Text,
+                            true,
+                            ButtonSize::Regular,
+                            ButtonIcon::ArrowRight,
+                            0.0,
+                        ) {
                             open_settings = true;
                         }
                     });
@@ -3173,6 +3450,7 @@ impl RdeskApp {
                 RichText::new("THIS DEVICE")
                     .size(9.5)
                     .strong()
+                    .family(semibold_family())
                     .color(theme_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3185,10 +3463,11 @@ impl RdeskApp {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format_id(&self.config.id))
-                    .size(27.0)
+                    .size(29.0)
                     .monospace()
                     .color(theme_id_color())
-                    .strong(),
+                    .strong()
+                    .family(semibold_family()),
             );
             if ui_icon_button(ui, UiIcon::Copy, "Copy device ID") {
                 ui.ctx().copy_text(format_id(&self.config.id));
@@ -3246,10 +3525,15 @@ impl RdeskApp {
                     }),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .small_button(if relay_configured { "Change" } else { "Set up" })
-                    .clicked()
-                {
+                if tauri_button(
+                    ui,
+                    if relay_configured { "Change" } else { "Set up" },
+                    ModalButtonKind::Secondary,
+                    true,
+                    ButtonSize::Subtle,
+                    ButtonIcon::None,
+                    0.0,
+                ) {
                     change_relay = true;
                 }
                 if relay_configured {
@@ -3261,10 +3545,15 @@ impl RdeskApp {
                     } else {
                         "Test"
                     };
-                    if ui
-                        .add_enabled(can_test, egui::Button::new(RichText::new(label).size(10.5)))
-                        .clicked()
-                    {
+                    if tauri_button(
+                        ui,
+                        label,
+                        ModalButtonKind::Secondary,
+                        can_test,
+                        ButtonSize::Subtle,
+                        ButtonIcon::None,
+                        0.0,
+                    ) {
                         test_relay = true;
                     }
                 }
@@ -3288,8 +3577,13 @@ impl RdeskApp {
         ui.separator();
         ui.label(RichText::new("Password").size(11.0).color(theme_muted()));
         if self.editing_password {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.password_draft).desired_width(f32::INFINITY),
+            tauri_text_input(
+                ui,
+                &mut self.password_draft,
+                "",
+                false,
+                f32::INFINITY,
+                false,
             );
             if let Some(error) = self.password_error.as_ref() {
                 ui.label(RichText::new(error).size(10.0).color(theme_red()));
@@ -3297,14 +3591,27 @@ impl RdeskApp {
             let mut cancel_edit = false;
             let mut save_password = false;
             ui.horizontal(|ui| {
-                if ui.small_button("Cancel").clicked() {
-                    cancel_edit = true;
-                }
-                if ui
-                    .add(egui::Button::new(RichText::new("Save").strong()).fill(theme_accent()))
-                    .clicked()
-                {
+                if tauri_button(
+                    ui,
+                    "Save",
+                    ModalButtonKind::Primary,
+                    true,
+                    ButtonSize::Small,
+                    ButtonIcon::None,
+                    0.0,
+                ) {
                     save_password = true;
+                }
+                if tauri_button(
+                    ui,
+                    "Cancel",
+                    ModalButtonKind::Secondary,
+                    true,
+                    ButtonSize::Small,
+                    ButtonIcon::None,
+                    0.0,
+                ) {
+                    cancel_edit = true;
                 }
             });
             if cancel_edit {
@@ -3408,6 +3715,7 @@ impl RdeskApp {
                     })
                     .size(12.5)
                     .strong()
+                    .family(semibold_family())
                     .color(theme_text()),
                 );
                 ui.label(
@@ -3421,15 +3729,25 @@ impl RdeskApp {
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = if self.host_running { "Stop" } else { "Start" };
-                let button =
-                    egui::Button::new(RichText::new(label).strong()).fill(if self.host_running {
-                        theme_panel_raised()
+                let running = self.host_running;
+                if tauri_button(
+                    ui,
+                    if running { "Stop" } else { "Start" },
+                    if running {
+                        ModalButtonKind::Secondary
                     } else {
-                        theme_accent()
-                    });
-                if ui.add(button).clicked() {
-                    if self.host_running {
+                        ModalButtonKind::Primary
+                    },
+                    true,
+                    ButtonSize::Small,
+                    if running {
+                        ButtonIcon::Stop
+                    } else {
+                        ButtonIcon::Play
+                    },
+                    0.0,
+                ) {
+                    if running {
                         self.stop_host();
                     } else {
                         self.start_host();
@@ -3457,10 +3775,12 @@ impl RdeskApp {
                 let current_text = current
                     .map(monitor_label)
                     .unwrap_or_else(|| "Primary display".to_string());
-                egui::ComboBox::from_id_salt("home-monitor")
-                    .selected_text(current_text)
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
+                tauri_combobox(
+                    ui,
+                    "home-monitor",
+                    &current_text,
+                    ui.available_width(),
+                    |ui| {
                         if self.monitors.is_empty() {
                             ui.selectable_value(
                                 &mut self.config.monitor_index,
@@ -3475,7 +3795,8 @@ impl RdeskApp {
                                 monitor_label(monitor),
                             );
                         }
-                    });
+                    },
+                );
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(4.0);
@@ -3517,14 +3838,20 @@ impl RdeskApp {
         flat_section(ui, "NEW SESSION", |ui| {
             ui.label(
                 RichText::new("Connect to a remote device")
-                    .size(22.0)
+                    .size(23.0)
                     .strong()
+                    .family(semibold_family())
                     .color(theme_text()),
             );
-            ui.label(
-                RichText::new("Enter a 9-digit rDesk ID or a direct IP:port address.")
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Enter a 9-digit rDesk ID on your LAN or through the relay, or a direct IP:port address.",
+                    )
                     .size(11.5)
                     .color(theme_muted()),
+                )
+                .wrap(),
             );
             ui.add_space(6.0);
             ui.label(
@@ -3532,38 +3859,45 @@ impl RdeskApp {
                     .size(10.5)
                     .color(theme_muted()),
             );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.target)
-                    .hint_text("123 456 789  or  192.168.1.20:47100")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.label(
-                RichText::new("Host password (optional)")
-                    .size(10.5)
-                    .color(theme_muted()),
-            );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.password)
-                    .password(true)
-                    .hint_text("Leave blank to request approval")
-                    .desired_width(f32::INFINITY),
+            tauri_text_input(
+                ui,
+                &mut self.target,
+                "123 456 789  or  192.168.1.20:47100",
+                false,
+                f32::INFINITY,
+                false,
             );
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(
-                        "Leave password blank and accept on the host to connect by approval.",
-                    )
-                    .size(10.0)
-                    .color(theme_muted()),
+                let hint_width = (ui.available_width() - 162.0).clamp(120.0, 270.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(hint_width, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(hint_width);
+                        ui.set_max_width(hint_width);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Opens a connection tab right away with the device details, where you can enter the password or request approval.",
+                                )
+                                .size(9.5)
+                                .color(theme_muted_2()),
+                            )
+                            .wrap(),
+                        );
+                    },
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Connect →").strong())
-                                .fill(theme_accent()),
-                        )
-                        .clicked()
-                    {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    let can_connect = !self.target.trim().is_empty();
+                    if tauri_button(
+                        ui,
+                        "Connect",
+                        ModalButtonKind::Primary,
+                        can_connect,
+                        ButtonSize::Large,
+                        ButtonIcon::ArrowRight,
+                        148.0,
+                    ) {
                         self.start_viewer();
                     }
                 });
@@ -3571,14 +3905,14 @@ impl RdeskApp {
             ui.separator();
             let mut selected_tab = self.home_tab;
             ui.horizontal(|ui| {
-                if tab_button(ui, "Saved", selected_tab == HomeTab::Saved) {
+                if tab_button(ui, HomeTab::Saved, selected_tab == HomeTab::Saved) {
                     selected_tab = HomeTab::Saved;
                 }
-                if tab_button(ui, "Recent", selected_tab == HomeTab::Recent) {
+                if tab_button(ui, HomeTab::Recent, selected_tab == HomeTab::Recent) {
                     selected_tab = HomeTab::Recent;
                 }
                 if self.remote_update_enabled
-                    && tab_button(ui, "Relay", selected_tab == HomeTab::Relay)
+                    && tab_button(ui, HomeTab::Relay, selected_tab == HomeTab::Relay)
                 {
                     selected_tab = HomeTab::Relay;
                 }
@@ -3717,7 +4051,8 @@ impl RdeskApp {
                 })
                 .size(11.5)
                 .color(theme_text_soft())
-                .strong(),
+                .strong()
+                .family(semibold_family()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if self.lan_scanning {
@@ -3725,13 +4060,15 @@ impl RdeskApp {
                 } else {
                     "Scan LAN"
                 };
-                if ui
-                    .add_enabled(
-                        !self.lan_scanning,
-                        egui::Button::new(RichText::new(label).size(10.5)),
-                    )
-                    .clicked()
-                {
+                if tauri_button(
+                    ui,
+                    label,
+                    ModalButtonKind::Text,
+                    !self.lan_scanning,
+                    ButtonSize::Regular,
+                    ButtonIcon::Refresh,
+                    0.0,
+                ) {
                     scan = true;
                 }
             });
@@ -3825,7 +4162,8 @@ impl RdeskApp {
                 RichText::new(format!("On your network ({})", peers.len()))
                     .size(11.5)
                     .color(theme_text_soft())
-                    .strong(),
+                    .strong()
+                    .family(semibold_family()),
             );
             let cards: Vec<DeviceCard> = peers
                 .iter()
@@ -3907,23 +4245,23 @@ impl RdeskApp {
                 RichText::new(format!("Relay hosts ({} online)", devices.len()))
                     .size(11.5)
                     .color(theme_text_soft())
-                    .strong(),
+                    .strong()
+                    .family(semibold_family()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        !self.relay_loading,
-                        egui::Button::new(
-                            RichText::new(if self.relay_loading {
-                                "Refreshing…"
-                            } else {
-                                "Refresh"
-                            })
-                            .size(11.0),
-                        ),
-                    )
-                    .clicked()
-                {
+                if tauri_button(
+                    ui,
+                    if self.relay_loading {
+                        "Refreshing…"
+                    } else {
+                        "Refresh"
+                    },
+                    ModalButtonKind::Text,
+                    !self.relay_loading,
+                    ButtonSize::Regular,
+                    ButtonIcon::Refresh,
+                    0.0,
+                ) {
                     refresh = true;
                 }
                 let label = if self.bulk_update.is_some() {
@@ -3933,13 +4271,15 @@ impl RdeskApp {
                 } else {
                     "Update all".to_string()
                 };
-                if ui
-                    .add_enabled(
-                        updateable > 0 && self.bulk_update.is_none(),
-                        egui::Button::new(RichText::new(label).size(11.0)),
-                    )
-                    .clicked()
-                {
+                if tauri_button(
+                    ui,
+                    &label,
+                    ModalButtonKind::Text,
+                    updateable > 0 && self.bulk_update.is_none(),
+                    ButtonSize::Regular,
+                    ButtonIcon::Refresh,
+                    0.0,
+                ) {
                     update_all = true;
                 }
             });
@@ -3956,6 +4296,7 @@ impl RdeskApp {
                 ui.label(
                     RichText::new("Relay list unavailable")
                         .strong()
+                        .family(semibold_family())
                         .color(theme_text()),
                 );
                 ui.label(RichText::new(err).size(10.5).color(theme_red()));
@@ -3970,7 +4311,12 @@ impl RdeskApp {
                 } else {
                     "No relay server configured. Add one in Settings › Network."
                 };
-                ui.label(RichText::new(title).strong().color(theme_text()));
+                ui.label(
+                    RichText::new(title)
+                        .strong()
+                        .family(semibold_family())
+                        .color(theme_text()),
+                );
                 ui.label(RichText::new(detail).size(10.5).color(theme_muted()));
             }
             return;
@@ -4110,20 +4456,20 @@ impl RdeskApp {
             }
             ui.add_space(12.0);
             modal_field_label(ui, "Name");
-            let name_response = ui.add(
-                egui::TextEdit::singleline(&mut label)
-                    .hint_text("Office PC")
-                    .desired_width(f32::INFINITY),
-            );
+            let name_response =
+                tauri_text_input(ui, &mut label, "Office PC", false, f32::INFINITY, false);
             if focus_name {
                 name_response.request_focus();
             }
             ui.add_space(6.0);
             modal_field_label(ui, "Device ID or address");
-            let target_response = ui.add(
-                egui::TextEdit::singleline(&mut target)
-                    .hint_text("123 456 789 or 192.168.1.20:47100")
-                    .desired_width(f32::INFINITY),
+            let target_response = tauri_text_input(
+                ui,
+                &mut target,
+                "123 456 789 or 192.168.1.20:47100",
+                false,
+                f32::INFINITY,
+                false,
             );
             if target_response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
             {
@@ -4131,12 +4477,7 @@ impl RdeskApp {
             }
             ui.add_space(6.0);
             modal_field_label(ui, "Notes (optional)");
-            ui.add(
-                egui::TextEdit::multiline(&mut notes)
-                    .hint_text("Where it is, what it is used for…")
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
+            tauri_text_area(ui, &mut notes, 3);
             let field_host_id = target_host_id(&target);
             let saved_host_id = if editing && !editing_host_id.trim().is_empty() {
                 editing_host_id.clone()
@@ -4157,16 +4498,12 @@ impl RdeskApp {
                         "Saved password (optional)"
                     },
                 );
-                ui.add(
-                    egui::TextEdit::singleline(&mut password)
-                        .password(true)
-                        .hint_text(if is_saved {
-                            "Leave empty to keep the current one"
-                        } else {
-                            "Leave empty to ask each time"
-                        })
-                        .desired_width(f32::INFINITY),
-                );
+                let password_hint = if is_saved {
+                    "Leave empty to keep the current one"
+                } else {
+                    "Leave empty to ask each time"
+                };
+                tauri_text_input(ui, &mut password, password_hint, true, f32::INFINITY, false);
                 if editing && is_saved && !saved_host_id.is_empty() {
                     ui.add_space(4.0);
                     if modal_button(
@@ -4335,7 +4672,7 @@ impl RdeskApp {
                                 RichText::new("CONTACTS")
                                     .size(10.5)
                                     .color(theme_accent_text())
-                                    .strong(),
+                                    .strong().family(semibold_family()),
                             );
                             egui::Frame::new()
                                 .fill(theme_inset_bg())
@@ -4365,8 +4702,8 @@ impl RdeskApp {
                         });
                         ui.label(
                             RichText::new("Address Book")
-                                .size(27.0)
-                                .strong()
+                                .size(29.0)
+                                .strong().family(semibold_family())
                                 .color(theme_text()),
                         );
                         ui.label(
@@ -4378,15 +4715,15 @@ impl RdeskApp {
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("+  Add device").strong().color(Color32::WHITE),
-                                )
-                                .fill(theme_accent()),
-                            )
-                            .clicked()
-                        {
+                        if tauri_button(
+                            ui,
+                            "Add device",
+                            ModalButtonKind::Primary,
+                            true,
+                            ButtonSize::Regular,
+                            ButtonIcon::Plus,
+                            0.0,
+                        ) {
                             add_new = true;
                         }
                     });
@@ -4420,10 +4757,10 @@ impl RdeskApp {
                             let search_width =
                                 (ui.available_width() * 0.56).clamp(220.0, 380.0);
                             egui::Frame::new()
-                                .fill(theme_inset_bg())
-                                .stroke(Stroke::new(1.0, theme_border()))
+                                .fill(theme_input_bg())
+                                .stroke(Stroke::new(1.0, theme_input_border()))
                                 .corner_radius(CornerRadius::same(9))
-                                .inner_margin(Margin::symmetric(10, 6))
+                                .inner_margin(Margin::symmetric(10, 9))
                                 .show(ui, |ui| {
                                     ui.set_width((search_width - 20.0).max(160.0));
                                     ui.horizontal(|ui| {
@@ -4440,12 +4777,29 @@ impl RdeskApp {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut search_text)
                                                 .frame(egui::Frame::new())
-                                                .hint_text("Search name, ID, address, or notes")
+                                                .hint_text(
+                                                    RichText::new(
+                                                        "Search name, ID, address, or notes",
+                                                    )
+                                                    .size(12.0)
+                                                    .color(theme_placeholder()),
+                                                )
+                                                .font(regular_font(12.0))
+                                                .text_color(theme_text())
                                                 .desired_width(
                                                     (search_width - 84.0).max(100.0),
                                                 ),
                                         );
-                                        if !search_text.is_empty() && ui.small_button("×").clicked()
+                                        if !search_text.is_empty()
+                                            && tauri_button(
+                                                ui,
+                                                "×",
+                                                ModalButtonKind::Text,
+                                                true,
+                                                ButtonSize::Subtle,
+                                                ButtonIcon::None,
+                                                0.0,
+                                            )
                                         {
                                             clear_search = true;
                                         }
@@ -4554,7 +4908,7 @@ impl RdeskApp {
                                                         egui::Label::new(
                                                             RichText::new(&entry.label)
                                                                 .size(12.5)
-                                                                .strong()
+                                                                .strong().family(semibold_family())
                                                                 .color(theme_text()),
                                                         )
                                                         .truncate(),
@@ -4597,16 +4951,15 @@ impl RdeskApp {
                                                     ) {
                                                         row_edit = true;
                                                     }
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                RichText::new("Connect")
-                                                                    .strong(),
-                                                            )
-                                                            .fill(theme_accent()),
-                                                        )
-                                                        .clicked()
-                                                    {
+                                                    if tauri_button(
+                                                        ui,
+                                                        "Connect",
+                                                        ModalButtonKind::Primary,
+                                                        true,
+                                                        ButtonSize::Small,
+                                                        ButtonIcon::Play,
+                                                        0.0,
+                                                    ) {
                                                         row_connect = true;
                                                     }
                                                 },
@@ -4690,12 +5043,12 @@ impl RdeskApp {
                             RichText::new("PREFERENCES")
                                 .size(10.5)
                                 .color(theme_accent_text())
-                                .strong(),
+                                .strong().family(semibold_family()),
                         );
                         ui.label(
                             RichText::new("Settings")
-                                .size(27.0)
-                                .strong()
+                                .size(29.0)
+                                .strong().family(semibold_family())
                                 .color(theme_text()),
                         );
                         ui.label(
@@ -4707,17 +5060,15 @@ impl RdeskApp {
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        let button = egui::Button::new(
-                            RichText::new("Save changes")
-                                .strong()
-                                .color(if dirty { Color32::WHITE } else { theme_muted() }),
-                        )
-                        .fill(if dirty {
-                            theme_accent()
-                        } else {
-                            theme_panel_raised()
-                        });
-                        if ui.add_enabled(dirty, button).clicked() {
+                        if tauri_button(
+                            ui,
+                            "Save changes",
+                            ModalButtonKind::Primary,
+                            dirty,
+                            ButtonSize::Regular,
+                            ButtonIcon::Save,
+                            0.0,
+                        ) {
                             save = true;
                         }
                     });
@@ -4814,13 +5165,15 @@ impl RdeskApp {
                             if ui_icon_button(ui, UiIcon::Copy, "Copy device ID") {
                                 copy_id = true;
                             }
-                            if ui
-                                .add_enabled(
-                                    !self.host_running,
-                                    egui::Button::new(RichText::new("New ID").size(10.5)),
-                                )
-                                .clicked()
-                            {
+                            if tauri_button(
+                                ui,
+                                "New ID",
+                                ModalButtonKind::Secondary,
+                                !self.host_running,
+                                ButtonSize::Small,
+                                ButtonIcon::Refresh,
+                                0.0,
+                            ) {
                                 new_id = true;
                             }
                         });
@@ -4832,10 +5185,13 @@ impl RdeskApp {
                     "Optional fallback. Normal connections are approved on this device.",
                     |ui| {
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.config.password)
-                                    .password(!self.show_password)
-                                    .desired_width(86.0),
+                            tauri_text_input(
+                                ui,
+                                &mut self.config.password,
+                                "",
+                                !self.show_password,
+                                86.0,
+                                true,
                             );
                             if ui_icon_button(
                                 ui,
@@ -4848,10 +5204,15 @@ impl RdeskApp {
                             ) {
                                 toggle_show = true;
                             }
-                            if ui
-                                .add(egui::Button::new(RichText::new("Generate").size(10.5)))
-                                .clicked()
-                            {
+                            if tauri_button(
+                                ui,
+                                "Generate",
+                                ModalButtonKind::Secondary,
+                                true,
+                                ButtonSize::Small,
+                                ButtonIcon::Refresh,
+                                0.0,
+                            ) {
                                 new_password = true;
                             }
                         });
@@ -4921,10 +5282,7 @@ impl RdeskApp {
                     "Host port",
                     "TCP port for encrypted screen and input streams.",
                     |ui| {
-                        ui.add_enabled(
-                            !running,
-                            egui::DragValue::new(&mut self.config.host_port).range(1024..=65535),
-                        );
+                        tauri_number_input(ui, &mut self.config.host_port, 1024..=65535, !running);
                     },
                 );
                 settings_row(
@@ -4932,10 +5290,11 @@ impl RdeskApp {
                     "Discovery port",
                     "UDP port for 9-digit ID announcements on the LAN.",
                     |ui| {
-                        ui.add_enabled(
+                        tauri_number_input(
+                            ui,
+                            &mut self.config.discovery_port,
+                            1024..=65535,
                             !running,
-                            egui::DragValue::new(&mut self.config.discovery_port)
-                                .range(1024..=65535),
                         );
                     },
                 );
@@ -4961,26 +5320,26 @@ impl RdeskApp {
                                 })
                                 .size(10.5)
                                 .strong()
+                                .family(semibold_family())
                                 .color(if self.host_relay {
                                     theme_green()
                                 } else {
                                     theme_muted()
                                 }),
                             );
-                            let button = egui::Button::new(
-                                RichText::new(if relay_configured {
+                            if tauri_button(
+                                ui,
+                                if relay_configured {
                                     "Change…"
                                 } else {
                                     "Set up relay"
-                                })
-                                .size(10.5),
-                            )
-                            .fill(if relay_configured {
-                                theme_panel_raised()
-                            } else {
-                                theme_accent()
-                            });
-                            if ui.add(button).clicked() {
+                                },
+                                ModalButtonKind::Primary,
+                                true,
+                                ButtonSize::Small,
+                                ButtonIcon::None,
+                                0.0,
+                            ) {
                                 open_relay = true;
                             }
                         });
@@ -5031,10 +5390,12 @@ impl RdeskApp {
                             .map(monitor_label)
                             .unwrap_or_else(|| "Primary display".to_string());
                         ui.add_enabled_ui(!running, |ui| {
-                            egui::ComboBox::from_id_salt("settings-monitor")
-                                .selected_text(current_text)
-                                .width(200.0)
-                                .show_ui(ui, |ui| {
+                            tauri_combobox(
+                                ui,
+                                "settings-monitor",
+                                &current_text,
+                                200.0,
+                                |ui| {
                                     if self.monitors.is_empty() {
                                         ui.selectable_value(
                                             &mut self.config.monitor_index,
@@ -5049,7 +5410,8 @@ impl RdeskApp {
                                             monitor_label(monitor),
                                         );
                                     }
-                                });
+                                },
+                            );
                         });
                     },
                 );
@@ -5058,26 +5420,24 @@ impl RdeskApp {
                     "Starting quality",
                     "Quality preset used for new viewer sessions.",
                     |ui| {
-                        egui::ComboBox::from_id_salt("settings-quality")
-                            .selected_text(match self.config.viewer_preset.as_str() {
-                                "speed" => "Speed",
-                                "quality" => "Quality",
-                                _ => "Balanced",
-                            })
-                            .width(180.0)
-                            .show_ui(ui, |ui| {
-                                for (value, label) in [
-                                    ("speed", "Speed"),
-                                    ("balanced", "Balanced"),
-                                    ("quality", "Quality"),
-                                ] {
-                                    ui.selectable_value(
-                                        &mut self.config.viewer_preset,
-                                        value.to_string(),
-                                        label,
-                                    );
-                                }
-                            });
+                        let selected = match self.config.viewer_preset.as_str() {
+                            "speed" => "Speed",
+                            "quality" => "Quality",
+                            _ => "Balanced",
+                        };
+                        tauri_combobox(ui, "settings-quality", selected, 180.0, |ui| {
+                            for (value, label) in [
+                                ("speed", "Speed"),
+                                ("balanced", "Balanced"),
+                                ("quality", "Quality"),
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.config.viewer_preset,
+                                    value.to_string(),
+                                    label,
+                                );
+                            }
+                        });
                     },
                 );
                 settings_callout(
@@ -5119,7 +5479,7 @@ impl RdeskApp {
                             ui.label(
                                 RichText::new("No saved passwords")
                                     .size(12.0)
-                                    .strong()
+                                    .strong().family(semibold_family())
                                     .color(theme_text_soft()),
                             );
                             ui.add_space(2.0);
@@ -5187,6 +5547,7 @@ impl RdeskApp {
                                                     RichText::new(name)
                                                         .size(11.5)
                                                         .strong()
+                                                        .family(semibold_family())
                                                         .color(theme_text()),
                                                 )
                                                 .truncate(),
@@ -5207,17 +5568,15 @@ impl RdeskApp {
                                         },
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let button = egui::Button::new(
-                                            RichText::new("Forget")
-                                                .size(10.0)
-                                                .color(theme_modal_danger_text()),
-                                        )
-                                        .fill(Color32::from_rgba_unmultiplied(192, 48, 66, 33))
-                                        .stroke(Stroke::new(
-                                            1.0,
-                                            Color32::from_rgba_unmultiplied(224, 79, 95, 82),
-                                        ));
-                                        if ui.add(button).clicked() {
+                                        if tauri_button(
+                                            ui,
+                                            "Forget",
+                                            ModalButtonKind::Danger,
+                                            true,
+                                            ButtonSize::Small,
+                                            ButtonIcon::Trash,
+                                            0.0,
+                                        ) {
                                             forget = Some(device.host_id.clone());
                                         }
                                     });
@@ -5290,7 +5649,7 @@ impl RdeskApp {
                         ui.label(
                             RichText::new("LAN and self-hosted relay")
                                 .size(11.0)
-                                .strong()
+                                .strong().family(semibold_family())
                                 .color(theme_amber_text()),
                         );
                         ui.add(
@@ -5318,17 +5677,15 @@ impl RdeskApp {
                             .color(theme_muted()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Copy version")
-                                        .size(10.5)
-                                        .color(theme_accent_text()),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
+                        if tauri_button(
+                            ui,
+                            "Copy version",
+                            ModalButtonKind::Text,
+                            true,
+                            ButtonSize::Regular,
+                            ButtonIcon::Copy,
+                            0.0,
+                        ) {
                             copy_version = true;
                         }
                     });
@@ -5565,7 +5922,7 @@ impl RdeskApp {
                                                     RichText::new("CONNECTING")
                                                         .size(9.5)
                                                         .color(theme_accent_text())
-                                                        .strong(),
+                                                        .strong().family(semibold_family()),
                                                 );
                                                 let title = if pending.hostname.trim().is_empty() {
                                                     pending.target.clone()
@@ -5574,8 +5931,8 @@ impl RdeskApp {
                                                 };
                                                 ui.label(
                                                     RichText::new(title)
-                                                        .size(20.0)
-                                                        .strong()
+                                                        .size(18.0)
+                                                        .strong().family(semibold_family())
                                                         .color(theme_text()),
                                                 );
                                             });
@@ -5687,11 +6044,13 @@ impl RdeskApp {
                                             ui.add_space(6.0);
                                             ui.label(RichText::new("Device password").size(10.5).color(theme_muted()));
                                             ui.horizontal(|ui| {
-                                                let password_response = ui.add(
-                                                    egui::TextEdit::singleline(&mut pending.password)
-                                                        .password(!pending.show_password)
-                                                        .hint_text("Enter the device password to connect directly")
-                                                        .desired_width(f32::INFINITY),
+                                                let password_response = tauri_text_input(
+                                                    ui,
+                                                    &mut pending.password,
+                                                    "Enter the device password to connect directly",
+                                                    !pending.show_password,
+                                                    f32::INFINITY,
+                                                    false,
                                                 );
                                                 if password_response.lost_focus()
                                                     && ui.input(|input| {
@@ -5705,14 +6064,19 @@ impl RdeskApp {
                                                         PendingAction::ConnectPassword
                                                     };
                                                 }
-                                                if ui
-                                                    .small_button(if pending.show_password {
+                                                if tauri_button(
+                                                    ui,
+                                                    if pending.show_password {
                                                         "Hide"
                                                     } else {
                                                         "Show"
-                                                    })
-                                                    .clicked()
-                                                {
+                                                    },
+                                                    ModalButtonKind::Secondary,
+                                                    true,
+                                                    ButtonSize::Subtle,
+                                                    ButtonIcon::None,
+                                                    0.0,
+                                                ) {
                                                     pending.show_password = !pending.show_password;
                                                 }
                                             });
@@ -5729,7 +6093,7 @@ impl RdeskApp {
                                                     ui.label(
                                                         RichText::new("Remember password")
                                                             .size(10.5)
-                                                            .strong()
+                                                            .strong().family(semibold_family())
                                                             .color(theme_text_soft()),
                                                     );
                                                     ui.label(
@@ -5753,49 +6117,54 @@ impl RdeskApp {
                                             if pending.phase == PendingPhase::Error
                                                 && pending.address.trim().is_empty()
                                             {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new("Try again").strong(),
-                                                        )
-                                                        .fill(theme_accent()),
-                                                    )
-                                                    .clicked()
-                                                {
+                                                if tauri_button(
+                                                    ui,
+                                                    "Try again",
+                                                    ModalButtonKind::Primary,
+                                                    true,
+                                                    ButtonSize::Regular,
+                                                    ButtonIcon::None,
+                                                    0.0,
+                                                ) {
                                                     action = PendingAction::RetryContact;
                                                 }
                                             } else if can_enter_password && !approval_pending {
                                                 let password_ready =
                                                     !pending.password.trim().is_empty();
-                                                if ui
-                                                    .add_enabled(
-                                                        password_ready,
-                                                        egui::Button::new(
-                                                            RichText::new("Connect with password")
-                                                                .strong(),
-                                                        )
-                                                        .fill(theme_accent()),
-                                                    )
-                                                    .clicked()
-                                                {
+                                                if tauri_button(
+                                                    ui,
+                                                    "Connect with password",
+                                                    ModalButtonKind::Primary,
+                                                    password_ready,
+                                                    ButtonSize::Regular,
+                                                    ButtonIcon::Key,
+                                                    0.0,
+                                                ) {
                                                     action = PendingAction::ConnectPassword;
                                                 }
-                                                if ui.button("Ask target to accept").clicked() {
+                                                if tauri_button(
+                                                    ui,
+                                                    "Ask target to accept",
+                                                    ModalButtonKind::Secondary,
+                                                    true,
+                                                    ButtonSize::Regular,
+                                                    ButtonIcon::None,
+                                                    0.0,
+                                                ) {
                                                     action = PendingAction::AskApproval;
                                                 }
                                             } else if approval_pending {
                                                 let password_ready =
                                                     !pending.password.trim().is_empty();
-                                                if ui
-                                                    .add_enabled(
-                                                        password_ready,
-                                                        egui::Button::new(
-                                                            RichText::new("Use password").strong(),
-                                                        )
-                                                        .fill(theme_accent()),
-                                                    )
-                                                    .clicked()
-                                                {
+                                                if tauri_button(
+                                                    ui,
+                                                    "Use password",
+                                                    ModalButtonKind::Primary,
+                                                    password_ready,
+                                                    ButtonSize::Regular,
+                                                    ButtonIcon::Key,
+                                                    0.0,
+                                                ) {
                                                     action = PendingAction::UsePassword;
                                                 }
                                             }
@@ -5808,7 +6177,15 @@ impl RdeskApp {
                                                         .color(theme_muted()),
                                                 );
                                             }
-                                            if ui.button("Cancel").clicked() {
+                                            if tauri_button(
+                                                ui,
+                                                "Cancel",
+                                                ModalButtonKind::Text,
+                                                true,
+                                                ButtonSize::Regular,
+                                                ButtonIcon::ArrowRight,
+                                                0.0,
+                                            ) {
                                                 action = PendingAction::Close;
                                             }
                                         });
@@ -5863,7 +6240,12 @@ impl RdeskApp {
             None => {
                 egui::Frame::new()
                     .fill(theme_bg())
-                    .inner_margin(Margin::symmetric(24, 20))
+                    .inner_margin(Margin {
+                        left: 32,
+                        right: 32,
+                        top: 28,
+                        bottom: 22,
+                    })
                     .show(ui, |ui| match self.page {
                         Page::Home => self.home_page(ui),
                         Page::Address => self.address_page(ui),
@@ -6138,7 +6520,7 @@ fn session_tab_widget(
     } else {
         title.to_string()
     };
-    let font = egui::FontId::proportional(12.0);
+    let font = regular_font(12.0);
     let galley = ui
         .painter()
         .layout_no_wrap(shown.clone(), font.clone(), theme_text());
@@ -8348,7 +8730,7 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
     let name_galley = ellipsize(
         &painter,
         &card.name,
-        egui::FontId::proportional(12.0),
+        semibold_font(12.0),
         theme_text(),
         (content_right - reserve_update - name_left).max(24.0),
     );
@@ -8362,7 +8744,7 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
     let detail_galley = ellipsize(
         &painter,
         &card.detail,
-        egui::FontId::proportional(11.0),
+        regular_font(11.0),
         theme_muted(),
         content_right - content_left,
     );
@@ -8377,7 +8759,7 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
         let notice_galley = ellipsize(
             &painter,
             notice,
-            egui::FontId::proportional(10.0),
+            semibold_font(10.0),
             theme_amber_text(),
             content_right - content_left,
         );
@@ -8394,11 +8776,7 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
     } else {
         theme_muted()
     };
-    let badge_galley = painter.layout_no_wrap(
-        card.badge.clone(),
-        egui::FontId::proportional(9.0),
-        badge_color,
-    );
+    let badge_galley = painter.layout_no_wrap(card.badge.clone(), semibold_font(9.0), badge_color);
     let badge_rect = egui::Rect::from_min_size(
         egui::pos2(content_left, footer_top),
         egui::vec2(badge_galley.size().x + 22.0, 18.0),
@@ -8432,11 +8810,8 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
     );
 
     if card.busy {
-        let busy_galley = painter.layout_no_wrap(
-            "In session".to_string(),
-            egui::FontId::proportional(9.0),
-            theme_green(),
-        );
+        let busy_galley =
+            painter.layout_no_wrap("In session".to_string(), semibold_font(9.0), theme_green());
         let busy_rect = egui::Rect::from_min_size(
             egui::pos2(badge_rect.right() + 5.0, footer_top),
             egui::vec2(busy_galley.size().x + 12.0, 18.0),
@@ -8471,7 +8846,7 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
         egui::pos2(content_right, footer_top + 9.0),
         Align2::RIGHT_CENTER,
         if card.busy { "Busy" } else { "Use" },
-        egui::FontId::proportional(10.5),
+        semibold_font(10.5),
         if card.busy {
             theme_muted()
         } else {
@@ -8504,7 +8879,7 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
             update_rect.center(),
             Align2::CENTER_CENTER,
             label,
-            egui::FontId::proportional(9.5),
+            semibold_font(9.5),
             Color32::WHITE,
         );
         if card.update_enabled && update_response.clicked() {
@@ -8826,7 +9201,13 @@ fn modal_header(
                 ui.set_width(text_width);
                 ui.set_max_width(text_width);
                 ui.add_space(1.0);
-                ui.label(RichText::new(title).size(16.0).strong().color(theme_text()));
+                ui.label(
+                    RichText::new(title)
+                        .size(16.0)
+                        .strong()
+                        .family(semibold_family())
+                        .color(theme_text()),
+                );
                 ui.add_space(2.0);
                 if !copy.is_empty() {
                     ui.add(
@@ -8882,28 +9263,76 @@ fn modal_header(
 }
 
 fn modal_button(ui: &mut Ui, label: &str, kind: ModalButtonKind, enabled: bool) -> bool {
-    let text = matches!(kind, ModalButtonKind::Text | ModalButtonKind::TextDanger);
-    let font = egui::FontId::proportional(if text { 11.5 } else { 12.5 });
-    let text_color = match kind {
-        ModalButtonKind::Primary => Color32::WHITE,
-        ModalButtonKind::Secondary => {
-            if enabled {
-                theme_text_soft()
-            } else {
-                theme_muted()
-            }
-        }
-        ModalButtonKind::Danger => theme_modal_danger_text(),
-        ModalButtonKind::TextDanger => theme_modal_danger_text(),
-        ModalButtonKind::Text => theme_accent_text(),
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, text_color);
-    let (width, height) = if text {
-        (galley.size().x + 4.0, 28.0)
+    tauri_button(
+        ui,
+        label,
+        kind,
+        enabled,
+        ButtonSize::Regular,
+        ButtonIcon::None,
+        0.0,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonSize {
+    Regular,
+    Small,
+    Large,
+    Subtle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonIcon {
+    None,
+    Play,
+    Stop,
+    ArrowRight,
+    Plus,
+    Refresh,
+    Trash,
+    Copy,
+    Key,
+    Save,
+}
+
+fn tauri_button(
+    ui: &mut Ui,
+    label: &str,
+    kind: ModalButtonKind,
+    enabled: bool,
+    size: ButtonSize,
+    icon: ButtonIcon,
+    min_width: f32,
+) -> bool {
+    let text_only = matches!(kind, ModalButtonKind::Text | ModalButtonKind::TextDanger);
+    let (height, pad_x, font_size, radius, gap, icon_size) = if text_only {
+        (28.0, 2.0, 11.5, 7, 6.0, 14.0)
     } else {
-        ((galley.size().x + 32.0).max(46.0), 40.0)
+        match size {
+            ButtonSize::Regular => (40.0, 16.0, 13.0, 9, 8.0, 16.0),
+            ButtonSize::Small => (34.0, 12.0, 11.5, 8, 6.0, 14.0),
+            ButtonSize::Large => (44.0, 23.0, 13.5, 9, 8.0, 17.0),
+            ButtonSize::Subtle => (24.0, 7.0, 10.0, 5, 4.0, 12.0),
+        }
+    };
+    let font = semibold_font(font_size);
+    let measure_color = if enabled {
+        Color32::WHITE
+    } else {
+        theme_muted()
+    };
+    let measured = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), measure_color);
+    let has_icon = icon != ButtonIcon::None;
+    let icon_space = if has_icon { icon_size + gap } else { 0.0 };
+    let width = if text_only {
+        (measured.size().x + icon_space + 6.0).max(min_width)
+    } else {
+        (measured.size().x + icon_space + pad_x * 2.0)
+            .max(min_width)
+            .max(46.0)
     };
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(width, height),
@@ -8914,124 +9343,314 @@ fn modal_button(ui: &mut Ui, label: &str, kind: ModalButtonKind, enabled: bool) 
         },
     );
     let hovered = enabled && response.hovered();
-    let painter = ui.painter_at(rect);
-    if text {
-        let color = if !enabled {
-            theme_muted().gamma_multiply(0.7)
-        } else if hovered {
-            match kind {
-                ModalButtonKind::TextDanger => theme_red(),
-                _ => theme_accent_text_strong(),
-            }
-        } else {
-            text_color
-        };
-        let galley =
-            painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.5), color);
-        painter.galley(
-            egui::pos2(
-                rect.center().x - galley.size().x / 2.0,
-                rect.center().y - galley.size().y / 2.0,
-            ),
-            galley,
-            color,
-        );
-    } else {
-        let (fill, stroke, text_color) = match kind {
-            ModalButtonKind::Primary => {
-                let fill = if !enabled {
-                    Color32::from_rgba_unmultiplied(0, 104, 234, 133)
-                } else if hovered {
-                    Color32::from_rgb(8, 115, 245) // primary hover #0873f5
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let opacity = if enabled { 1.0 } else { 0.52 };
+    let shift = if pressed { 1.0 } else { 0.0 };
+    let draw_rect = rect.translate(egui::vec2(0.0, shift));
+    let painter = ui.painter_at(rect.expand(32.0));
+    let text_color = match kind {
+        ModalButtonKind::Primary => {
+            Color32::from_rgba_unmultiplied(255, 255, 255, if enabled { 255 } else { 132 })
+        }
+        ModalButtonKind::Secondary => {
+            if !enabled {
+                if size == ButtonSize::Subtle {
+                    theme_muted()
                 } else {
-                    Color32::from_rgb(0, 104, 234) // primary #0068ea
+                    theme_muted().gamma_multiply(0.52)
+                }
+            } else if hovered {
+                theme_text()
+            } else {
+                theme_text_soft()
+            }
+        }
+        ModalButtonKind::Danger => {
+            if enabled {
+                theme_modal_danger_text()
+            } else {
+                theme_modal_danger_text().gamma_multiply(0.52)
+            }
+        }
+        ModalButtonKind::Text | ModalButtonKind::TextDanger => {
+            if !enabled {
+                theme_muted_2()
+            } else if hovered {
+                match kind {
+                    ModalButtonKind::TextDanger => theme_red(),
+                    _ => theme_accent_text_strong(),
+                }
+            } else if matches!(kind, ModalButtonKind::TextDanger) {
+                theme_red_text()
+            } else {
+                theme_accent_text()
+            }
+        }
+    };
+    if !text_only {
+        match kind {
+            ModalButtonKind::Primary => {
+                let (top, bottom) = if hovered {
+                    (
+                        Color32::from_rgb(44, 145, 255),
+                        Color32::from_rgb(8, 115, 245),
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(20, 131, 255),
+                        Color32::from_rgb(0, 104, 234),
+                    )
                 };
-                (
-                    fill,
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(90, 164, 255, 128)),
-                    if enabled {
-                        Color32::WHITE
-                    } else {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 150)
-                    },
-                )
+                if enabled {
+                    let shadow = egui::epaint::Shadow {
+                        offset: [0, if hovered { 10 } else { 8 }],
+                        blur: if hovered { 26 } else { 22 },
+                        spread: 0,
+                        color: if hovered {
+                            Color32::from_rgba_unmultiplied(0, 100, 240, 77)
+                        } else {
+                            Color32::from_rgba_unmultiplied(0, 91, 220, 56)
+                        },
+                    };
+                    painter.add(shadow.as_shape(draw_rect, CornerRadius::same(radius)));
+                }
+                paint_primary_gradient(
+                    &painter,
+                    draw_rect,
+                    radius,
+                    top.gamma_multiply(opacity),
+                    bottom.gamma_multiply(opacity),
+                    Color32::from_rgba_unmultiplied(90, 164, 255, (128.0 * opacity) as u8),
+                );
+                if enabled {
+                    let inset = egui::Rect::from_min_max(
+                        egui::pos2(draw_rect.left() + radius as f32, draw_rect.top() + 1.5),
+                        egui::pos2(draw_rect.right() - radius as f32, draw_rect.top() + 1.5),
+                    );
+                    painter.line_segment(
+                        [inset.left_center(), inset.right_center()],
+                        Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(
+                                255,
+                                255,
+                                255,
+                                if hovered { 51 } else { 46 },
+                            ),
+                        ),
+                    );
+                }
             }
             ModalButtonKind::Secondary => {
-                let fill = if hovered {
-                    theme_secondary_hover()
-                } else {
-                    theme_secondary_bg()
-                };
-                let border = if hovered {
-                    theme_secondary_hover_border()
-                } else {
-                    theme_secondary_border()
-                };
-                (
-                    fill,
-                    Stroke::new(1.0, border),
-                    if !enabled {
-                        theme_muted()
-                    } else if hovered {
-                        theme_text()
+                if size == ButtonSize::Subtle {
+                    let fill = if hovered {
+                        Color32::from_rgba_unmultiplied(15, 23, 42, 18)
                     } else {
-                        theme_text_soft()
-                    },
-                )
+                        Color32::from_rgba_unmultiplied(15, 23, 42, 8)
+                    }
+                    .gamma_multiply(opacity);
+                    painter.rect(
+                        draw_rect,
+                        CornerRadius::same(radius),
+                        fill,
+                        Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(15, 23, 42, 31).gamma_multiply(opacity),
+                        ),
+                        StrokeKind::Inside,
+                    );
+                } else {
+                    let fill = if hovered {
+                        theme_secondary_hover()
+                    } else {
+                        theme_secondary_bg()
+                    }
+                    .gamma_multiply(opacity);
+                    let border = if hovered {
+                        theme_secondary_hover_border()
+                    } else {
+                        theme_secondary_border()
+                    }
+                    .gamma_multiply(opacity);
+                    painter.rect(
+                        draw_rect,
+                        CornerRadius::same(radius),
+                        fill,
+                        Stroke::new(1.0, border),
+                        StrokeKind::Inside,
+                    );
+                }
             }
             ModalButtonKind::Danger => {
                 let fill = if hovered {
-                    Color32::from_rgba_unmultiplied(224, 79, 95, 54) // rgba(224,79,95,0.21)
+                    Color32::from_rgba_unmultiplied(224, 79, 95, 54)
                 } else {
-                    Color32::from_rgba_unmultiplied(192, 48, 66, 33) // --red-soft rgba(192,48,66,0.13)
-                };
-                (
+                    Color32::from_rgba_unmultiplied(192, 48, 66, 33)
+                }
+                .gamma_multiply(opacity);
+                painter.rect(
+                    draw_rect,
+                    CornerRadius::same(radius),
                     fill,
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(224, 79, 95, 82)),
-                    if enabled {
-                        theme_modal_danger_text()
-                    } else {
-                        theme_muted()
-                    },
-                )
+                    Stroke::new(
+                        1.0,
+                        Color32::from_rgba_unmultiplied(224, 79, 95, (82.0 * opacity) as u8),
+                    ),
+                    StrokeKind::Inside,
+                );
             }
             ModalButtonKind::Text | ModalButtonKind::TextDanger => unreachable!(),
-        };
-        if enabled && matches!(kind, ModalButtonKind::Primary) {
-            let shadow = egui::epaint::Shadow {
-                offset: [0, 6],
-                blur: 18,
-                spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 91, 220, 56),
-            };
-            painter.add(shadow.as_shape(rect, CornerRadius::same(9)));
         }
-        painter.rect(
-            rect,
-            CornerRadius::same(9),
-            fill,
-            stroke,
-            StrokeKind::Inside,
-        );
-        let text_galley = painter.layout_no_wrap(
-            label.to_string(),
-            egui::FontId::proportional(12.5),
+    }
+    let galley = painter.layout_no_wrap(label.to_string(), font, text_color);
+    let content_width = galley.size().x + icon_space;
+    let start_x = draw_rect.center().x - content_width / 2.0;
+    if has_icon {
+        draw_button_icon(
+            &painter,
+            icon,
+            egui::pos2(start_x + icon_size / 2.0, draw_rect.center().y),
             text_color,
-        );
-        painter.galley(
-            egui::pos2(
-                rect.center().x - text_galley.size().x / 2.0,
-                rect.center().y - text_galley.size().y / 2.0,
-            ),
-            text_galley,
-            text_color,
+            icon_size,
         );
     }
+    painter.galley(
+        egui::pos2(
+            start_x + icon_space,
+            draw_rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        text_color,
+    );
     if enabled {
-        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.clicked()
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
     } else {
         false
+    }
+}
+
+fn paint_primary_gradient(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: u8,
+    top: Color32,
+    bottom: Color32,
+    border: Color32,
+) {
+    if top.a() < 255 || bottom.a() < 255 {
+        painter.rect(
+            rect,
+            CornerRadius::same(radius),
+            bottom,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+        return;
+    }
+    painter.rect_filled(rect, CornerRadius::same(radius), bottom);
+    let bands = 18;
+    for index in 0..bands {
+        let t = (index as f32 + 0.5) / bands as f32;
+        let color = Color32::from_rgb(
+            (top.r() as f32 + (bottom.r() as f32 - top.r() as f32) * t).round() as u8,
+            (top.g() as f32 + (bottom.g() as f32 - top.g() as f32) * t).round() as u8,
+            (top.b() as f32 + (bottom.b() as f32 - top.b() as f32) * t).round() as u8,
+        );
+        let y0 = rect.top() + rect.height() * index as f32 / bands as f32;
+        let y1 = rect.top() + rect.height() * (index + 1) as f32 / bands as f32;
+        let band =
+            egui::Rect::from_min_max(egui::pos2(rect.left(), y0), egui::pos2(rect.right(), y1));
+        let cr = if index == 0 {
+            CornerRadius {
+                nw: radius,
+                ne: radius,
+                sw: 0,
+                se: 0,
+            }
+        } else if index == bands - 1 {
+            CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: radius,
+                se: radius,
+            }
+        } else {
+            CornerRadius::ZERO
+        };
+        painter.rect_filled(band, cr, color);
+    }
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(radius),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+}
+
+fn draw_button_icon(
+    painter: &egui::Painter,
+    icon: ButtonIcon,
+    center: egui::Pos2,
+    color: Color32,
+    size: f32,
+) {
+    let scale = size / 16.0;
+    let p = |x: f32, y: f32| center + egui::vec2(x, y) * scale;
+    let stroke = Stroke::new((1.65 * scale).max(1.15), color);
+    match icon {
+        ButtonIcon::None => {}
+        ButtonIcon::Play => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(-3.6, -4.7), p(5.2, 0.0), p(-3.6, 4.7)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        ButtonIcon::Stop => {
+            painter.rect_filled(
+                egui::Rect::from_center_size(center, egui::vec2(8.4, 8.4) * scale),
+                CornerRadius::same(1),
+                color,
+            );
+        }
+        ButtonIcon::ArrowRight => {
+            painter.line_segment([p(-6.2, 0.0), p(6.0, 0.0)], stroke);
+            painter.line_segment([p(1.4, -4.2), p(6.0, 0.0)], stroke);
+            painter.line_segment([p(1.4, 4.2), p(6.0, 0.0)], stroke);
+        }
+        ButtonIcon::Plus => {
+            painter.line_segment([p(-5.2, 0.0), p(5.2, 0.0)], stroke);
+            painter.line_segment([p(0.0, -5.2), p(0.0, 5.2)], stroke);
+        }
+        ButtonIcon::Refresh => {
+            draw_refresh_icon(painter, center, color);
+        }
+        ButtonIcon::Trash => {
+            draw_ui_icon(painter, UiIcon::Delete, center, color);
+        }
+        ButtonIcon::Copy => {
+            draw_ui_icon(painter, UiIcon::Copy, center, color);
+        }
+        ButtonIcon::Key => {
+            draw_settings_icon(painter, SettingsIcon::Key, center, color);
+        }
+        ButtonIcon::Save => {
+            let body = egui::Rect::from_center_size(center, egui::vec2(12.0, 12.0) * scale);
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.rect_filled(
+                egui::Rect::from_min_size(p(-3.5, -5.0), egui::vec2(7.0, 4.0) * scale),
+                CornerRadius::same(1),
+                color,
+            );
+            painter.rect_stroke(
+                egui::Rect::from_center_size(p(0.0, 3.0), egui::vec2(5.0, 4.0) * scale),
+                CornerRadius::same(1),
+                Stroke::new((1.1 * scale).max(0.9), color),
+                StrokeKind::Inside,
+            );
+        }
     }
 }
 
@@ -9113,7 +9732,13 @@ fn settings_card(
                     |ui| {
                         ui.set_width(text_width);
                         ui.set_max_width(text_width);
-                        ui.label(RichText::new(title).size(15.0).strong().color(theme_text()));
+                        ui.label(
+                            RichText::new(title)
+                                .size(15.0)
+                                .strong()
+                                .family(semibold_family())
+                                .color(theme_text()),
+                        );
                         ui.add(
                             egui::Label::new(
                                 RichText::new(description).size(10.5).color(theme_muted_2()),
@@ -9223,14 +9848,20 @@ fn draw_settings_icon(
 
 fn settings_row(ui: &mut Ui, title: &str, description: &str, add_control: impl FnOnce(&mut Ui)) {
     let total = ui.available_width();
-    let label_width = (total * 0.46).clamp(120.0, 260.0);
+    let label_width = (total * 0.36).clamp(110.0, 240.0);
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(label_width, 0.0),
             Layout::top_down(Align::Min),
             |ui| {
                 ui.set_width(label_width);
-                ui.label(RichText::new(title).size(11.5).strong().color(theme_text()));
+                ui.label(
+                    RichText::new(title)
+                        .size(11.5)
+                        .strong()
+                        .family(semibold_family())
+                        .color(theme_text()),
+                );
                 if !description.is_empty() {
                     ui.label(RichText::new(description).size(10.0).color(theme_muted_2()));
                 }
@@ -9259,7 +9890,13 @@ fn settings_switch_row(ui: &mut Ui, title: &str, description: &str, checked: &mu
             Layout::top_down(Align::Min),
             |ui| {
                 ui.set_width(label_width);
-                ui.label(RichText::new(title).size(11.5).strong().color(theme_text()));
+                ui.label(
+                    RichText::new(title)
+                        .size(11.5)
+                        .strong()
+                        .family(semibold_family())
+                        .color(theme_text()),
+                );
                 if !description.is_empty() {
                     ui.label(RichText::new(description).size(10.0).color(theme_muted_2()));
                 }
@@ -9293,7 +9930,13 @@ fn settings_callout(ui: &mut Ui, icon: SettingsIcon, title: &str, text: &str) {
                     |ui| {
                         ui.set_width(text_width);
                         ui.set_max_width(text_width);
-                        ui.label(RichText::new(title).size(10.5).strong().color(theme_text()));
+                        ui.label(
+                            RichText::new(title)
+                                .size(10.5)
+                                .strong()
+                                .family(semibold_family())
+                                .color(theme_text()),
+                        );
                         ui.add(
                             egui::Label::new(RichText::new(text).size(10.0).color(theme_muted_2()))
                                 .wrap(),
@@ -9321,6 +9964,7 @@ fn about_fact(ui: &mut Ui, label: &str, value: &str, width: f32) {
                 RichText::new(value)
                     .size(11.5)
                     .strong()
+                    .family(semibold_family())
                     .color(theme_text_soft()),
             );
         });
@@ -9331,29 +9975,94 @@ fn flat_section(ui: &mut Ui, kicker: &str, add: impl FnOnce(&mut Ui)) {
         RichText::new(kicker)
             .size(9.5)
             .strong()
+            .family(semibold_family())
             .color(theme_muted()),
     );
     ui.add_space(4.0);
     add(ui);
 }
 
-fn tab_button(ui: &mut Ui, label: &str, active: bool) -> bool {
-    let button = egui::Button::new(RichText::new(label).size(11.5).strong().color(if active {
+fn tab_button(ui: &mut Ui, tab: HomeTab, active: bool) -> bool {
+    let label = match tab {
+        HomeTab::Saved => "Saved",
+        HomeTab::Recent => "Recent",
+        HomeTab::Relay => "Relay",
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), semibold_font(11.5), theme_text());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 15.0 + 6.0 + 22.0, 35.0),
+        Sense::click(),
+    );
+    let hovered = response.hovered();
+    let painter = ui.painter_at(rect);
+    let text_color = if active {
         theme_text()
-    } else {
+    } else if hovered {
         theme_text_soft()
-    }))
-    .fill(if active {
-        theme_nav_active()
     } else {
-        theme_panel_raised()
-    })
-    .stroke(if active {
-        Stroke::new(1.0, theme_accent())
-    } else {
-        Stroke::new(1.0, theme_border())
-    });
-    ui.add(button).clicked()
+        theme_muted()
+    };
+    let galley = painter.layout_no_wrap(label.to_string(), semibold_font(11.5), text_color);
+    let content_width = 15.0 + 6.0 + galley.size().x;
+    let start_x = rect.center().x - content_width / 2.0;
+    let icon_center = egui::pos2(start_x + 7.5, rect.center().y - 1.0);
+    let icon_color = text_color;
+    match tab {
+        HomeTab::Saved => {
+            draw_book_user_icon(&painter, icon_center, icon_color, 15.0);
+        }
+        HomeTab::Recent => {
+            let stroke = Stroke::new(1.4, icon_color);
+            painter.circle_stroke(icon_center, 6.0, stroke);
+            painter.line_segment(
+                [
+                    icon_center + egui::vec2(0.0, -3.2),
+                    icon_center + egui::vec2(0.0, 0.2),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    icon_center + egui::vec2(0.0, 0.2),
+                    icon_center + egui::vec2(2.8, 1.2),
+                ],
+                stroke,
+            );
+        }
+        HomeTab::Relay => {
+            let stroke = Stroke::new(1.35, icon_color);
+            painter.circle_stroke(icon_center, 6.2, stroke);
+            let r = egui::Rect::from_center_size(icon_center, egui::vec2(5.4, 12.4));
+            painter.rect_stroke(r, CornerRadius::same(5), stroke, StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    icon_center + egui::vec2(-6.0, 0.0),
+                    icon_center + egui::vec2(6.0, 0.0),
+                ],
+                stroke,
+            );
+        }
+    }
+    painter.galley(
+        egui::pos2(
+            start_x + 15.0 + 6.0,
+            rect.center().y - galley.size().y / 2.0 - 1.0,
+        ),
+        galley,
+        text_color,
+    );
+    if active {
+        let underline = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 10.0, rect.bottom() - 2.0),
+            egui::vec2((rect.width() - 20.0).max(1.0), 2.0),
+        );
+        painter.rect_filled(underline, CornerRadius::same(2), theme_accent());
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 #[derive(Clone, Copy)]
@@ -9401,7 +10110,7 @@ fn sidebar_nav_item(ui: &mut Ui, icon: NavIcon, label: &str, active: bool) -> bo
         egui::pos2(rect.left() + 40.5, rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(13.5),
+        medium_font(13.5),
         if active || hovered {
             theme_text()
         } else {
@@ -9536,7 +10245,7 @@ fn sidebar_update_link(ui: &mut Ui) -> bool {
         egui::pos2(rect.left() + 37.0, rect.center().y),
         Align2::LEFT_CENTER,
         "Check & install update",
-        egui::FontId::proportional(12.0),
+        regular_font(12.0),
         if hovered {
             theme_text()
         } else {
@@ -9636,6 +10345,7 @@ fn address_empty_state(ui: &mut Ui, icon: AddressEmptyIcon, title: &str, body: &
                 RichText::new(title)
                     .size(12.0)
                     .strong()
+                    .family(semibold_family())
                     .color(theme_muted()),
             );
             ui.add_space(2.0);
@@ -9895,7 +10605,13 @@ fn device_status_chip(ui: &mut Ui, connected: bool, running: bool) {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
                 ui.painter().circle_filled(dot.center(), 3.0, color);
-                ui.label(RichText::new(text).size(10.0).strong().color(color));
+                ui.label(
+                    RichText::new(text)
+                        .size(10.0)
+                        .strong()
+                        .family(semibold_family())
+                        .color(color),
+                );
             });
         });
 }
