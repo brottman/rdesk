@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rdesk_core::util;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AddressEntry {
     pub id: String,
@@ -28,7 +28,7 @@ impl AddressEntry {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EguiConfig {
     pub id: String,
@@ -47,7 +47,7 @@ pub struct EguiConfig {
     pub recent: Vec<RecentEntry>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentEntry {
     pub target: String,
