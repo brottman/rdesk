@@ -38,6 +38,7 @@ rDesk is a pure-Rust desktop application with two roles:
 | Path | Responsibility |
 | --- | --- |
 | `crates/rdesk/src/app.rs` | egui layout, home/settings/viewer, dialogs, tray, session tabs |
+| `crates/rdesk/src/cli.rs` | Headless tools connection: `exec`, `cli`, and `get` commands |
 | `crates/rdesk/src/config.rs` | Config file, address book, validation, migration |
 | `crates/rdesk/src/host.rs` | In-process host listener, session spawning, discovery/relay orchestration |
 | `crates/rdesk/src/viewer.rs` | Viewer TCP/relay connection, frame decoding, input capture |

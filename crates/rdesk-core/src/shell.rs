@@ -164,6 +164,11 @@ impl ShellSession {
             .map_err(|err| format!("Could not flush the remote CLI: {err}"))
     }
 
+    /// Closes stdin so a shell reading queued input exits after processing it.
+    pub fn close_stdin(&mut self) {
+        self.stdin.take();
+    }
+
     pub fn stop(&mut self) {
         self.stdin.take();
         if let Some(stop) = self.stop.take() {

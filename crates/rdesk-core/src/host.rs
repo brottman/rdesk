@@ -1883,6 +1883,12 @@ pub async fn session(
                             events.log("viewer closed the remote CLI".to_string());
                         }
                     }
+                    Some(ViewerInput::Message(ClientMsg::ShellEof)) => {
+                        if let Some(mut session) = active_shell.take() {
+                            session.close_stdin();
+                            active_shell = Some(session);
+                        }
+                    }
                     Some(ViewerInput::Message(ClientMsg::RequestKeyframe)) => {
                         events.log("viewer requested a keyframe".to_string());
                         live.request_keyframe();
@@ -2318,6 +2324,12 @@ async fn run_tool_session(
                         if let Some(mut session) = active_shell.take() {
                             session.stop();
                             events.log("viewer closed the remote CLI".to_string());
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::ShellEof)) => {
+                        if let Some(mut session) = active_shell.take() {
+                            session.close_stdin();
+                            active_shell = Some(session);
                         }
                     }
                     Some(ViewerInput::Message(ClientMsg::Ping { stamp })) => {

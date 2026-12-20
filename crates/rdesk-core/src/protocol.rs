@@ -159,6 +159,9 @@ pub enum ClientMsg {
     },
     /// Stops the active remote CLI.
     ShellStop,
+    /// Closes the remote CLI's stdin after queued input so the shell can exit
+    /// naturally (for example at the end of piped input).
+    ShellEof,
     /// The viewer dropped a video frame; ask the host for a fresh keyframe.
     RequestKeyframe,
     /// Viewer-side diagnostics surfaced in the host log.
@@ -739,6 +742,8 @@ mod tests {
         assert!(matches!(input, ClientMsg::ShellInput { data } if data == "dir\n"));
         let stop: ClientMsg = serde_json::from_str(r#"{"t":"shell_stop"}"#).unwrap();
         assert!(matches!(stop, ClientMsg::ShellStop));
+        let eof: ClientMsg = serde_json::from_str(r#"{"t":"shell_eof"}"#).unwrap();
+        assert!(matches!(eof, ClientMsg::ShellEof));
         let started = ServerMsg::ShellStarted {
             shell: "PowerShell".to_string(),
         };

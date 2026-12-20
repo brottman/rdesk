@@ -117,7 +117,10 @@ lock/sign-in screen and follow the active desktop session.
   choose **Open CLI**. A full-control session opens PowerShell on Windows hosts
   or bash on Linux hosts in a terminal panel without leaving rDesk; closing the
   panel stops the shell. Opening from a device chip uses a sessionless tool
-  connection with no screen capture or desktop session.
+  connection with no screen capture or desktop session. The same tools
+  connection also has a headless command-line frontend (`rdesk exec`, `rdesk
+  cli`, and `rdesk get`) for troubleshooting over LAN or relay; see
+  [Command-line remote tools](#command-line-remote-tools).
 - **Sessionless files**: right-click an open session tab or a device chip and
   choose **Open files** to browse and transfer files without starting a desktop
   connection. CLI and file panels share the same encrypted tool connection.
@@ -406,6 +409,39 @@ stages `rdesk-service.exe` and `rdesk-agent.exe` alongside `rdesk.exe`.
 `config.json` and `address_book.json` in the app config directory so upgrades
 keep the host identity, relay, settings and bookmarks.
 
+### Command-line remote tools
+
+The `rdesk` binary can open the same authenticated sessionless tools connection
+without the GUI. These commands run a command or shell on the host (`PowerShell`
+on Windows, `bash` on Linux) or download a remote file, with no screen capture:
+
+```bash
+export RDESK_RELAY_URL='wss://relay.example.com'
+export RDESK_RELAY_SECRET='<relay secret>'
+export RDESK_PASSWORD_FILE="$HOME/.config/rdesk-host-password"  # or RDESK_PASSWORD / RDESK_MASTER_PASSWORD
+
+rdesk exec relay:123456789 -- 'Get-Service sshd'
+rdesk cli relay:123456789
+rdesk get relay:123456789 C:/ProgramData/rDesk/logs/service.log ./service.log
+```
+
+- `exec` waits for the command to finish, streams its output, and exits with the
+  remote command's status. Quote a remote command as one argument when it
+  contains spaces or shell syntax. Use `--timeout SECONDS` to bound long runs
+  (default 120 seconds for `exec`, 300 for `get`).
+- `cli` provides an interactive line-oriented remote shell. Piped input is sent
+  as commands and the remote shell is closed at EOF.
+- `get` downloads one remote file to the current directory or an explicit local
+  path (an existing directory receives the remote basename).
+- Authentication uses `--password-file PATH`, `RDESK_PASSWORD_FILE`,
+  `RDESK_PASSWORD`, or `RDESK_MASTER_PASSWORD`. With no password the normal host
+  approval prompt is used and the verification code is printed to stderr.
+  Hosts running the Windows service or headless Linux daemon deny approval
+  prompts without an attached UI, so supply a host or master password there.
+- The local rDesk config supplies the relay settings unless `RDESK_RELAY_URL`
+  and `RDESK_RELAY_SECRET` are set. Prefix a 9-digit target with `relay:` to skip
+  LAN discovery; direct addresses and LAN IDs also work.
+
 ### Building
 
 On Windows:
@@ -557,6 +593,7 @@ Cargo.toml                 Root Cargo workspace
 crates/
   rdesk/                   Native egui/eframe desktop app and UI
     src/app.rs             UI, viewer/controls, host card, dialogs, settings
+    src/cli.rs             Headless exec/cli/get tools and file transfers
     src/config.rs          Local config, address book, migration
     src/host.rs            In-process host lifecycle and status bridge
     src/service.rs         Windows service UI pipe (stub on other platforms)
