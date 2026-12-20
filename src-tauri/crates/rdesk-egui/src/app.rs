@@ -8743,15 +8743,13 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
     let name_galley = ellipsize(
         &painter,
         &card.name,
-        semibold_font(12.0),
+        semibold_font(16.0),
         theme_text(),
         (content_right - reserve_update - name_left).max(24.0),
     );
-    painter.galley(
-        egui::pos2(name_left, avatar.center().y - name_galley.size().y / 2.0),
-        name_galley,
-        theme_text(),
-    );
+    let name_pos = egui::pos2(name_left, avatar.center().y - name_galley.size().y / 2.0);
+    painter.galley(name_pos, name_galley.clone(), theme_text());
+    painter.galley(name_pos + egui::vec2(0.35, 0.0), name_galley, theme_text());
 
     let detail_y = avatar.bottom() + 6.0;
     let detail_galley = ellipsize(
@@ -9302,7 +9300,7 @@ fn tauri_button(
     );
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
-    let opacity = if enabled { 1.0 } else { 0.52 };
+    let opacity: f32 = if enabled { 1.0 } else { 0.52 };
     let shift = if pressed { 1.0 } else { 0.0 };
     let draw_rect = rect.translate(egui::vec2(0.0, shift));
     let painter = ui.painter_at(rect.expand(32.0));
@@ -9359,7 +9357,7 @@ fn tauri_button(
                         Color32::from_rgb(0, 104, 234),
                     )
                 };
-                if enabled {
+                {
                     let shadow = egui::epaint::Shadow {
                         offset: [0, if hovered { 10 } else { 8 }],
                         blur: if hovered { 26 } else { 22 },
@@ -9367,7 +9365,12 @@ fn tauri_button(
                         color: if hovered {
                             Color32::from_rgba_unmultiplied(0, 100, 240, 77)
                         } else {
-                            Color32::from_rgba_unmultiplied(0, 91, 220, 56)
+                            Color32::from_rgba_unmultiplied(
+                                0,
+                                91,
+                                220,
+                                (56.0 * opacity).round() as u8,
+                            )
                         },
                     };
                     painter.add(shadow.as_shape(draw_rect, CornerRadius::same(radius)));
@@ -9527,37 +9530,41 @@ fn paint_primary_gradient(
         return;
     }
     painter.rect_filled(rect, CornerRadius::same(radius), bottom);
-    let bands = 18;
-    for index in 0..bands {
-        let t = (index as f32 + 0.5) / bands as f32;
-        let color = Color32::from_rgb(
-            (top.r() as f32 + (bottom.r() as f32 - top.r() as f32) * t).round() as u8,
-            (top.g() as f32 + (bottom.g() as f32 - top.g() as f32) * t).round() as u8,
-            (top.b() as f32 + (bottom.b() as f32 - top.b() as f32) * t).round() as u8,
-        );
-        let y0 = rect.top() + rect.height() * index as f32 / bands as f32;
-        let y1 = rect.top() + rect.height() * (index + 1) as f32 / bands as f32;
-        let band =
-            egui::Rect::from_min_max(egui::pos2(rect.left(), y0), egui::pos2(rect.right(), y1));
-        let cr = if index == 0 {
-            CornerRadius {
-                nw: radius,
-                ne: radius,
-                sw: 0,
-                se: 0,
-            }
-        } else if index == bands - 1 {
-            CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: radius,
-                se: radius,
-            }
-        } else {
-            CornerRadius::ZERO
-        };
-        painter.rect_filled(band, cr, color);
+    let cap = (radius as f32).min(rect.height() / 2.0);
+    let mid_top = rect.top() + cap;
+    let mid_bottom = rect.bottom() - cap;
+    if mid_bottom > mid_top {
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(egui::pos2(rect.left(), mid_top), top);
+        mesh.colored_vertex(egui::pos2(rect.right(), mid_top), top);
+        mesh.colored_vertex(egui::pos2(rect.left(), mid_bottom), bottom);
+        mesh.colored_vertex(egui::pos2(rect.right(), mid_bottom), bottom);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 3, 2);
+        painter.add(egui::Shape::mesh(mesh));
     }
+    let top_cap = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, mid_top));
+    painter.rect_filled(
+        top_cap,
+        CornerRadius {
+            nw: radius,
+            ne: radius,
+            sw: 0,
+            se: 0,
+        },
+        top,
+    );
+    let bottom_cap = egui::Rect::from_min_max(egui::pos2(rect.min.x, mid_bottom), rect.max);
+    painter.rect_filled(
+        bottom_cap,
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: radius,
+            se: radius,
+        },
+        bottom,
+    );
     painter.rect_stroke(
         rect,
         CornerRadius::same(radius),
