@@ -9,13 +9,29 @@ pub mod app;
 pub mod config;
 pub mod host;
 pub mod icons;
+#[cfg(target_os = "linux")]
+pub mod linux_service;
 pub mod secrets;
+pub mod service;
+pub mod single_instance;
 pub mod transfer;
+pub mod tray;
+pub mod updates;
 pub mod viewer;
 
 pub use app::RdeskApp;
 
 pub fn run() -> eframe::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = linux_service::maybe_run_cli() {
+        std::process::exit(code);
+    }
+
+    let instance = match single_instance::claim() {
+        single_instance::Claim::Secondary => return Ok(()),
+        single_instance::Claim::Primary(handle) => Some(handle),
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("rDesk")
@@ -29,9 +45,9 @@ pub fn run() -> eframe::Result<()> {
     eframe::run_native(
         "rDesk",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             app::install_theme(&cc.egui_ctx);
-            Ok(Box::new(RdeskApp::new(cc)))
+            Ok(Box::new(RdeskApp::new(cc, instance)))
         }),
     )
 }

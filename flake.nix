@@ -114,6 +114,16 @@
               default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
               description = "The rDesk package that provides the host daemon.";
             };
+            binary = lib.mkOption {
+              type = lib.types.str;
+              default = "rdesk";
+              example = "rdesk-egui";
+              description = ''
+                Executable name under the package's bin directory. Set to
+                "rdesk-egui" together with the rdesk-egui package to run the
+                pure-Rust egui host daemon.
+              '';
+            };
             configFile = lib.mkOption {
               type = lib.types.nullOr lib.types.path;
               default = null;
@@ -159,7 +169,7 @@
                 ];
                 serviceConfig = {
                   Type = "simple";
-                  ExecStart = "${hostCfg.package}/bin/rdesk --linux-daemon";
+                  ExecStart = "${hostCfg.package}/bin/${hostCfg.binary} --linux-daemon";
                   Restart = "on-failure";
                   RestartSec = 2;
                   StateDirectory = "rdesk";

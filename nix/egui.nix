@@ -95,6 +95,8 @@ rustPlatform.buildRustPackage {
     install -Dm644 ${../src-tauri/icons/64x64.png} $out/share/icons/hicolor/64x64/apps/rdesk.png
     install -Dm644 ${../src-tauri/icons/32x32.png} $out/share/icons/hicolor/32x32/apps/rdesk.png
     install -Dm644 ${./rdesk-egui.desktop} $out/share/applications/rdesk-egui.desktop
+    install -Dm644 ${./linux/rdesk-egui-host.service} $out/lib/systemd/system/rdesk-egui-host.service
+    sed -i "s|@out@|$out|g" $out/lib/systemd/system/rdesk-egui-host.service
   '';
 
   postFixup = ''

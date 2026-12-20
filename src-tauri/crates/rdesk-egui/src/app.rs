@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 
 use rdesk_core::capture::{self, Monitor};
 use rdesk_core::events::HostStatusUpdate;
+use rdesk_core::ipc::{ServiceStatus, UiConfig};
 use rdesk_core::protocol::{ClientMsg, FileEntry, Mods, MouseButton};
 use rdesk_core::relay::RelayDevice;
 use rdesk_core::util;
@@ -20,9 +21,13 @@ use crate::config::{self, AddressEntry, EguiConfig, SavedPlace};
 use crate::host::{HostEvent, HostHandle, HostLaunch};
 use crate::icons::Icon as LucideIcon;
 use crate::secrets::{self, SavedDevice, SavedLogin};
+use crate::service::{ServiceClient, ServiceEvent};
+use crate::single_instance::{InstanceHandle, InstanceMessage};
 use crate::transfer::{
     self, FileTransfer, ToolMode, TransferDirection, TransferState, UploadControl,
 };
+use crate::tray::{TrayAction, TrayHandle, TrayStatus};
+use crate::updates::{self, UpdateCheck};
 use crate::viewer::{self, ViewerEvent, ViewerHandle, ViewerHello};
 
 const FONT_MEDIUM: &str = "rdesk-inter-medium";
@@ -693,6 +698,7 @@ enum RemoteTaskKind {
 enum SettingsConfirm {
     NewId,
     NewPassword,
+    RestartService,
 }
 
 #[derive(Clone)]
@@ -1565,12 +1571,25 @@ enum UpdateTaskEvent {
     },
 }
 
+enum UpdateUiEvent {
+    Checked {
+        auto_install: bool,
+        result: Result<UpdateCheck, String>,
+    },
+    DirectInstall(Result<std::path::PathBuf, String>),
+}
+
+enum ApprovalDecision {
+    Local(tokio::sync::oneshot::Sender<bool>),
+    Service,
+}
+
 struct PendingApproval {
     request_id: String,
     peer: String,
     name: String,
     code: String,
-    decision: tokio::sync::oneshot::Sender<bool>,
+    decision: ApprovalDecision,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1600,6 +1619,22 @@ struct ViewerStats {
 
 pub struct RdeskApp {
     config: EguiConfig,
+    instance: Option<InstanceHandle>,
+    tray: Option<TrayHandle>,
+    tray_hint_shown: bool,
+    quitting: bool,
+    service: Arc<ServiceClient>,
+    service_tx: mpsc::UnboundedSender<ServiceEvent>,
+    service_rx: mpsc::UnboundedReceiver<ServiceEvent>,
+    service_mode: bool,
+    service_status: Option<ServiceStatus>,
+    service_config: Option<UiConfig>,
+    service_restart_required: bool,
+    update_ui_rx: Option<mpsc::UnboundedReceiver<UpdateUiEvent>>,
+    update_checking: bool,
+    update_installing: bool,
+    update_check: Option<UpdateCheck>,
+    update_dialog_open: bool,
     page: Page,
     home_tab: HomeTab,
     remote_update_enabled: bool,
@@ -1668,6 +1703,8 @@ pub struct RdeskApp {
     addr_focus_name: bool,
     addr_delete_id: Option<String>,
     master_dialog_open: bool,
+    master_dialog_setup: bool,
+    master_dialog_busy: bool,
     master_dialog_draft: String,
     master_dialog_confirm: String,
     master_dialog_error: Option<String>,
@@ -1681,7 +1718,7 @@ pub struct RdeskApp {
 }
 
 impl RdeskApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, instance: Option<InstanceHandle>) -> Self {
         let mut config = config::load();
         let saved_devices = secrets::list().unwrap_or_default();
         let saved_logins = secrets::list_logins().unwrap_or_default();
@@ -1720,8 +1757,33 @@ impl RdeskApp {
         let (host_tx, host_rx) = mpsc::unbounded_channel();
         let (update_tx, update_rx) = mpsc::unbounded_channel();
         let monitors = capture::list_monitors().unwrap_or_default();
-        Self {
+        let (service_tx, service_rx) = mpsc::unbounded_channel();
+        let service = ServiceClient::start(cc.egui_ctx.clone(), service_tx.clone());
+        service.wait_ready_blocking(Duration::from_millis(1500));
+        let service_mode = service.connected();
+        let service_status = service.status();
+        let service_config = service.config();
+        if let Some(host) = service_config.as_ref() {
+            apply_service_config(&mut config, host);
+        }
+        let mut app = Self {
             config,
+            instance: None,
+            tray: None,
+            tray_hint_shown: false,
+            quitting: false,
+            service,
+            service_tx,
+            service_rx,
+            service_mode,
+            service_status,
+            service_config,
+            service_restart_required: false,
+            update_ui_rx: None,
+            update_checking: false,
+            update_installing: false,
+            update_check: None,
+            update_dialog_open: false,
             page: Page::Home,
             home_tab: HomeTab::Saved,
             remote_update_enabled: false,
@@ -1790,6 +1852,8 @@ impl RdeskApp {
             saved_devices,
             saved_logins,
             master_dialog_open: false,
+            master_dialog_setup: false,
+            master_dialog_busy: false,
             master_dialog_draft: String::new(),
             master_dialog_confirm: String::new(),
             master_dialog_error: None,
@@ -1797,7 +1861,34 @@ impl RdeskApp {
             next_toast_id: 1,
             applied_fullscreen: false,
             maximize_after_frames: 2,
+        };
+        if let Some(instance) = instance {
+            instance.attach_context(&cc.egui_ctx);
+            app.instance = Some(instance);
         }
+        if let Some(status) = app.service_status.clone() {
+            app.apply_service_status(&status);
+        }
+        let tray_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            TrayHandle::install(&cc.egui_ctx)
+        }));
+        match tray_result {
+            Ok(Ok(tray)) => app.tray = Some(tray),
+            Ok(Err(err)) => eprintln!("rdesk: tray icon unavailable: {err}"),
+            Err(_) => eprintln!("rdesk: tray icon unavailable; continuing without tray"),
+        }
+        if app.service_mode {
+            if let Some(host) = app.service.config() {
+                apply_service_config(&mut app.config, &host);
+            }
+        } else if app.config.auto_start {
+            app.start_host();
+        }
+        if !app.config.master_password_set {
+            app.open_master_dialog_setup();
+        }
+        app.update_tray();
+        app
     }
 
     fn toast(&mut self, text: impl Into<String>, error: bool) {
@@ -1830,6 +1921,524 @@ impl RdeskApp {
     fn save_config(&mut self) {
         if let Err(err) = config::save(&self.config) {
             self.toast(err, true);
+        }
+    }
+
+    fn window_should_poll(&self) -> bool {
+        self.service_mode
+            || self.relay_loading
+            || self.update_checking
+            || self.update_installing
+            || self.host_connected
+    }
+
+    fn update_tray(&mut self) {
+        let status = TrayStatus {
+            running: self.host_running,
+            connected: self.host_connected,
+            relay: self.host_relay,
+            relay_configured: !self.config.relay_url.trim().is_empty(),
+            service_mode: self.service_mode,
+        };
+        let peer = self.host_peer.clone();
+        if let Some(tray) = self.tray.as_mut() {
+            tray.update(status, peer.as_deref());
+        }
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        self.quitting = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    fn stop_local_host_for_service(&mut self) {
+        if let Some(mut handle) = self.host_handle.take() {
+            handle.stop();
+            self.logs
+                .push("Stopped the in-process host; the Windows service is hosting".to_string());
+        }
+        self.host_running = false;
+        self.host_connected = false;
+        self.host_allow_input = true;
+        self.host_peer = None;
+        self.host_relay = false;
+        self.host_stats = ViewerStats::default();
+    }
+
+    fn apply_service_status(&mut self, status: &ServiceStatus) {
+        self.service_mode = true;
+        self.service_status = Some(status.clone());
+        if !status.id.trim().is_empty() {
+            self.config.id = status.id.clone();
+        }
+        self.host_running = true;
+        self.host_port = Some(status.port);
+        self.host_connected = status.session_active;
+        self.host_peer = status.peer.clone();
+        self.host_allow_input = status.allow_input;
+        self.host_relay = status.relay;
+        self.host_monitor = format!("Display {}", status.monitor + 1);
+        self.host_stats = ViewerStats {
+            fps: status.fps,
+            kbps: status.kbps,
+            width: status.width,
+            height: status.height,
+            ..Default::default()
+        };
+    }
+
+    fn apply_service_config_from(&mut self, host: &UiConfig) {
+        apply_service_config(&mut self.config, host);
+    }
+
+    fn request_service_set_config(&self, config: UiConfig) -> bool {
+        if !self.service_mode {
+            return false;
+        }
+        let service = self.service.clone();
+        let tx = self.service_tx.clone();
+        std::thread::spawn(move || {
+            let result = block_on_service(async move { service.set_config(config).await });
+            let _ = tx.send(ServiceEvent::ConfigResult(result));
+        });
+        true
+    }
+
+    fn request_service_password(&self, password: String) {
+        let service = self.service.clone();
+        let tx = self.service_tx.clone();
+        std::thread::spawn(move || {
+            let result = block_on_service(async move { service.set_password(password).await });
+            let _ = tx.send(ServiceEvent::PasswordResult(result));
+        });
+    }
+
+    fn request_service_master_password(&self, password: String) {
+        let service = self.service.clone();
+        let tx = self.service_tx.clone();
+        std::thread::spawn(move || {
+            let result =
+                block_on_service(async move { service.set_master_password(password).await });
+            let _ = tx.send(ServiceEvent::MasterPasswordResult(result));
+        });
+    }
+
+    fn request_service_restart(&mut self) {
+        if !self.service_mode {
+            self.toast("The Windows service is not connected.", true);
+            return;
+        }
+        let service = self.service.clone();
+        let tx = self.service_tx.clone();
+        std::thread::spawn(move || {
+            let result = block_on_service(async move { service.restart().await });
+            let _ = tx.send(ServiceEvent::RestartResult(result));
+        });
+    }
+
+    fn service_ui_config(&self) -> UiConfig {
+        let master = self
+            .service
+            .config()
+            .map(|host| host.master_password)
+            .unwrap_or_else(|| self.config.master_password.clone());
+        UiConfig {
+            id: self.config.id.clone(),
+            password: self.config.password.clone(),
+            master_password: master,
+            host_port: self.config.host_port,
+            discovery_port: self.config.discovery_port,
+            monitor_index: self.config.monitor_index,
+            allow_input: true,
+            allow_multiple_viewers: self.config.allow_multiple_viewers,
+            relay_url: self.config.relay_url.clone(),
+            relay_secret: self.config.relay_secret.clone(),
+            auto_update: false,
+        }
+    }
+
+    fn start_update_check(&mut self, auto_install: bool) {
+        if self.update_checking || self.update_installing {
+            return;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.update_ui_rx = Some(rx);
+        self.update_checking = true;
+        std::thread::spawn(move || {
+            let result = updates::check_for_update();
+            let _ = tx.send(UpdateUiEvent::Checked {
+                auto_install,
+                result,
+            });
+        });
+    }
+
+    fn spawn_direct_update(&mut self, check: UpdateCheck) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.update_ui_rx = Some(rx);
+        self.update_installing = true;
+        std::thread::spawn(move || {
+            let result = updates::download_and_launch(&check);
+            let _ = tx.send(UpdateUiEvent::DirectInstall(result));
+        });
+    }
+
+    fn install_update(&mut self, check: UpdateCheck) {
+        if !check.available {
+            return;
+        }
+        self.update_check = Some(check.clone());
+        self.update_dialog_open = true;
+        #[cfg(not(windows))]
+        {
+            let _ = check;
+            self.update_installing = false;
+            self.toast(
+                format!(
+                    "rDesk {} is available. Rebuild the AppImage with scripts/build-egui-appimage.sh or update through your package manager.",
+                    self.update_check
+                        .as_ref()
+                        .map(|check| check.latest_version.clone())
+                        .unwrap_or_default()
+                ),
+                false,
+            );
+        }
+        #[cfg(windows)]
+        {
+            if self.service_mode {
+                self.update_installing = true;
+                let service = self.service.clone();
+                let tx = self.service_tx.clone();
+                std::thread::spawn(move || {
+                    let result =
+                        block_on_service(async move { service.install_update_now().await });
+                    let _ = tx.send(ServiceEvent::UpdateInstallResult(result));
+                });
+            } else {
+                self.spawn_direct_update(check);
+            }
+        }
+    }
+
+    fn process_external_events(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.viewport().close_requested())
+            && !self.quitting
+            && self.tray.is_some()
+            && self.config.minimize_to_tray
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            if !self.tray_hint_shown {
+                self.tray_hint_shown = true;
+                self.toast(
+                    "rDesk is still running in the tray. Click its icon to reopen, or Quit from the tray menu.",
+                    false,
+                );
+            }
+        }
+
+        self.process_service_events(ctx);
+        self.process_update_events(ctx);
+
+        let tray_actions: Vec<TrayAction> = self
+            .tray
+            .as_ref()
+            .map(|tray| tray.poll())
+            .unwrap_or_default();
+        for action in tray_actions {
+            match action {
+                TrayAction::Open => self.show_window(ctx),
+                TrayAction::CopyId => {
+                    let id = self
+                        .service
+                        .status()
+                        .map(|status| status.id)
+                        .filter(|id| !id.trim().is_empty())
+                        .unwrap_or_else(|| self.config.id.clone());
+                    ctx.copy_text(format_id(&id));
+                    self.toast_success("Device ID copied");
+                }
+                TrayAction::ToggleHosting => {
+                    if self.service_mode {
+                        self.toast("The host is managed by the Windows service.", false);
+                    } else if self.host_running {
+                        self.stop_host();
+                    } else {
+                        self.start_host();
+                    }
+                }
+                TrayAction::RestartService => {
+                    if self.service_mode {
+                        self.request_service_restart();
+                    } else {
+                        self.toast("The Windows service is not connected.", true);
+                    }
+                }
+                TrayAction::Settings => {
+                    self.show_window(ctx);
+                    self.active_tab = None;
+                    self.page = Page::Settings;
+                }
+                TrayAction::CheckUpdates => {
+                    self.show_window(ctx);
+                    self.start_update_check(false);
+                }
+                TrayAction::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+
+        let instance_actions: Vec<InstanceMessage> = self
+            .instance
+            .as_ref()
+            .map(|instance| instance.poll())
+            .unwrap_or_default();
+        for message in instance_actions {
+            match message {
+                InstanceMessage::Show => self.show_window(ctx),
+                InstanceMessage::Settings => {
+                    self.show_window(ctx);
+                    self.active_tab = None;
+                    self.page = Page::Settings;
+                }
+                InstanceMessage::CheckUpdates => {
+                    self.show_window(ctx);
+                    self.start_update_check(false);
+                }
+            }
+        }
+
+        self.update_tray();
+    }
+
+    fn process_service_events(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        while let Ok(event) = self.service_rx.try_recv() {
+            events.push(event);
+        }
+        for event in events {
+            match event {
+                ServiceEvent::Connected => {
+                    let was_mode = self.service_mode;
+                    self.service_mode = self.service.connected();
+                    if !was_mode && self.service_mode {
+                        self.stop_local_host_for_service();
+                        if let Some(host) = self.service.config() {
+                            self.service_config = Some(host.clone());
+                            self.apply_service_config_from(&host);
+                        }
+                        if let Some(status) = self.service.status() {
+                            self.apply_service_status(&status);
+                        }
+                        self.toast("Connected to the rDesk Windows service.", false);
+                    }
+                }
+                ServiceEvent::Disconnected => {
+                    self.service_mode = false;
+                    self.service_status = None;
+                    self.host_running = false;
+                    self.host_connected = false;
+                    self.host_peer = None;
+                    self.host_relay = false;
+                    self.host_stats = ViewerStats::default();
+                    self.toast("The rDesk Windows service stopped.", true);
+                }
+                ServiceEvent::Status(status) => {
+                    if !self.service_mode {
+                        self.service_mode = true;
+                        self.stop_local_host_for_service();
+                        if let Some(host) = self.service.config() {
+                            self.service_config = Some(host.clone());
+                            self.apply_service_config_from(&host);
+                        }
+                    }
+                    self.apply_service_status(&status);
+                }
+                ServiceEvent::Config(host) => {
+                    self.service_config = Some(host.clone());
+                    if self.service_mode {
+                        self.apply_service_config_from(&host);
+                    }
+                }
+                ServiceEvent::ApprovalRequest {
+                    request_id,
+                    peer,
+                    name,
+                    code,
+                } => {
+                    if !self
+                        .approvals
+                        .iter()
+                        .any(|approval| approval.request_id == request_id)
+                    {
+                        self.approvals.push(PendingApproval {
+                            request_id,
+                            peer,
+                            name,
+                            code,
+                            decision: ApprovalDecision::Service,
+                        });
+                    }
+                }
+                ServiceEvent::ApprovalClosed(request_id) => {
+                    self.approvals
+                        .retain(|approval| approval.request_id != request_id);
+                }
+                ServiceEvent::Error(message) => {
+                    self.toast(message, true);
+                }
+                ServiceEvent::ConfigResult(result) => match result {
+                    Ok((host, restart_required)) => {
+                        self.service_config = Some(host.clone());
+                        self.apply_service_config_from(&host);
+                        self.service_restart_required = restart_required;
+                        self.settings_snapshot = Some(self.config.clone());
+                        self.save_config();
+                        if restart_required {
+                            self.toast(
+                                "Settings saved — restart the rDesk Windows service to apply them.",
+                                false,
+                            );
+                        } else {
+                            self.toast_success("Settings saved");
+                        }
+                    }
+                    Err(err) => self.toast(format!("Could not save settings: {err}"), true),
+                },
+                ServiceEvent::PasswordResult(result) => match result {
+                    Ok(host) => {
+                        self.service_config = Some(host.clone());
+                        self.apply_service_config_from(&host);
+                        if let Some(snapshot) = self.settings_snapshot.as_mut() {
+                            snapshot.password = self.config.password.clone();
+                        }
+                    }
+                    Err(err) => self.toast(err, true),
+                },
+                ServiceEvent::MasterPasswordResult(result) => {
+                    self.master_dialog_busy = false;
+                    match result {
+                        Ok(host) => {
+                            self.service_config = Some(host.clone());
+                            self.apply_service_config_from(&host);
+                            self.config.master_password_set = true;
+                            self.save_config();
+                            let was_setup = self.master_dialog_setup;
+                            self.close_master_dialog();
+                            if was_setup {
+                                self.toast_success(
+                                    "Master password set separately from the host password on Home.",
+                                );
+                            } else {
+                                self.toast_success(
+                                    "Master password changed. The host password on Home was not changed.",
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            self.master_dialog_error = Some(err);
+                        }
+                    }
+                }
+                ServiceEvent::RestartResult(result) => match result {
+                    Ok(()) => {
+                        self.service_restart_required = false;
+                        self.toast("Restarting the rDesk Windows service…", false);
+                    }
+                    Err(err) => self.toast(err, true),
+                },
+                ServiceEvent::UpdateInstallResult(result) => match result {
+                    Ok(()) => {
+                        self.update_installing = false;
+                        self.update_dialog_open = false;
+                        self.toast_success(
+                            "Update install started — rDesk will reopen automatically",
+                        );
+                    }
+                    Err(err) => {
+                        self.toast(
+                            format!(
+                                "The Windows service could not start the update: {err}. Trying the installer directly…"
+                            ),
+                            true,
+                        );
+                        if let Some(check) = self.update_check.clone() {
+                            self.spawn_direct_update(check);
+                        } else {
+                            self.update_installing = false;
+                        }
+                    }
+                },
+            }
+        }
+        let _ = ctx;
+    }
+
+    fn process_update_events(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        if let Some(rx) = self.update_ui_rx.as_mut() {
+            loop {
+                match rx.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                        self.update_ui_rx = None;
+                        break;
+                    }
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                }
+            }
+        }
+        for event in events {
+            match event {
+                UpdateUiEvent::Checked {
+                    auto_install,
+                    result,
+                } => {
+                    self.update_checking = false;
+                    match result {
+                        Ok(check) => {
+                            if !check.available {
+                                self.update_check = None;
+                                self.toast_success("rDesk is up to date");
+                            } else if auto_install {
+                                self.install_update(check);
+                            } else {
+                                self.toast(
+                                    format!("rDesk {} is available.", check.latest_version),
+                                    false,
+                                );
+                                self.update_check = Some(check);
+                                self.update_dialog_open = true;
+                            }
+                        }
+                        Err(err) => {
+                            self.toast(format!("Update check failed: {err}"), true);
+                        }
+                    }
+                }
+                UpdateUiEvent::DirectInstall(result) => {
+                    self.update_installing = false;
+                    match result {
+                        Ok(_) => {
+                            self.update_dialog_open = false;
+                            self.toast_success(
+                                "Update installer started — rDesk will reopen automatically",
+                            );
+                            self.quitting = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(err) => {
+                            self.toast(format!("Update failed: {err}"), true);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1897,6 +2506,10 @@ impl RdeskApp {
     }
 
     fn apply_host_password(&mut self, password: String) {
+        if self.service_mode {
+            self.request_service_password(password);
+            return;
+        }
         self.config.password = password;
         if let Some(handle) = self.host_handle.as_ref() {
             handle.set_password(self.config.password.clone());
@@ -2116,7 +2729,12 @@ impl RdeskApp {
             self.save_config();
             self.relay_dialog_open = false;
             self.relay_dialog_error = None;
-            self.toast_success("Relay removed");
+            if self.service_mode {
+                let ui_config = self.service_ui_config();
+                self.request_service_set_config(ui_config);
+            } else {
+                self.toast_success("Relay removed");
+            }
             return;
         }
         if !save {
@@ -2148,13 +2766,18 @@ impl RdeskApp {
         self.save_config();
         self.relay_dialog_open = false;
         self.relay_dialog_error = None;
-        self.toast_success(if self.config.relay_url.is_empty() {
-            "Relay removed"
-        } else if self.host_running {
-            "Relay settings saved — stop and start hosting to apply"
+        if self.service_mode {
+            let ui_config = self.service_ui_config();
+            self.request_service_set_config(ui_config);
         } else {
-            "Relay settings saved"
-        });
+            self.toast_success(if self.config.relay_url.is_empty() {
+                "Relay removed"
+            } else if self.host_running {
+                "Relay settings saved — stop and start hosting to apply"
+            } else {
+                "Relay settings saved"
+            });
+        }
     }
 
     fn settings_confirm_modal(&mut self, ctx: &egui::Context) {
@@ -2173,6 +2796,13 @@ impl RdeskApp {
                 "Generate a new password?",
                 "The current password will stop working immediately. Any active viewer will stay connected, but new sessions will need the new password.",
                 "Generate password",
+                ModalTone::Warning,
+                ModalButtonKind::Primary,
+            ),
+            SettingsConfirm::RestartService => (
+                "Restart the Windows service?",
+                "The saved port, display, or relay changes take effect after the rDesk Windows service restarts. Active remote sessions will disconnect and can reconnect automatically.",
+                "Restart service",
                 ModalTone::Warning,
                 ModalButtonKind::Primary,
             ),
@@ -2207,6 +2837,13 @@ impl RdeskApp {
         self.settings_confirm = None;
         match kind {
             SettingsConfirm::NewId => {
+                if self.service_mode {
+                    self.toast(
+                        "The device ID is managed by the rDesk Windows service.",
+                        true,
+                    );
+                    return;
+                }
                 if self.host_running {
                     self.toast("Stop remote control before generating a new ID.", true);
                     return;
@@ -2221,10 +2858,15 @@ impl RdeskApp {
             SettingsConfirm::NewPassword => {
                 let password = util::generate_password();
                 self.apply_host_password(password);
-                if let Some(snapshot) = self.settings_snapshot.as_mut() {
-                    snapshot.password = self.config.password.clone();
+                if !self.service_mode {
+                    if let Some(snapshot) = self.settings_snapshot.as_mut() {
+                        snapshot.password = self.config.password.clone();
+                    }
                 }
                 self.toast_success("A new host password was generated");
+            }
+            SettingsConfirm::RestartService => {
+                self.request_service_restart();
             }
         }
     }
@@ -2263,6 +2905,10 @@ impl RdeskApp {
     }
 
     fn start_host(&mut self) {
+        if self.service_mode {
+            self.toast("The host is managed by the rDesk Windows service.", false);
+            return;
+        }
         if self.host_handle.is_some() {
             return;
         }
@@ -2313,6 +2959,8 @@ impl RdeskApp {
                 self.host_port = Some(port);
                 self.host_running = true;
                 self.host_error_clear();
+                self.config.auto_start = true;
+                self.save_config();
                 self.logs.push(format!("Host listening on port {port}"));
             }
             Err(err) => self.toast(err, true),
@@ -2325,6 +2973,10 @@ impl RdeskApp {
     }
 
     fn stop_host(&mut self) {
+        if self.service_mode {
+            self.toast("The host is managed by the rDesk Windows service.", false);
+            return;
+        }
         if let Some(mut handle) = self.host_handle.take() {
             handle.stop();
         }
@@ -2333,6 +2985,10 @@ impl RdeskApp {
         self.host_allow_input = true;
         self.host_peer = None;
         self.host_relay = false;
+        if self.config.auto_start {
+            self.config.auto_start = false;
+            self.save_config();
+        }
     }
 
     fn open_connection(
@@ -2720,7 +3376,7 @@ impl RdeskApp {
                         peer,
                         name,
                         code,
-                        decision,
+                        decision: ApprovalDecision::Local(decision),
                     });
                 }
                 HostEvent::ApprovalClosed(request_id) => {
@@ -4292,12 +4948,37 @@ impl RdeskApp {
                     self.set_view_only_mode(next);
                 }
                 egui::Key::M => self.open_master_dialog(),
+                egui::Key::U => {
+                    self.remote_update_enabled = !self.remote_update_enabled;
+                    self.toast(
+                        if self.remote_update_enabled {
+                            "Remote update mode enabled — Relay tab visible with Update buttons for older hosts"
+                        } else {
+                            "Remote update mode disabled"
+                        },
+                        false,
+                    );
+                    if self.remote_update_enabled {
+                        self.refresh_relay_devices();
+                    }
+                }
                 _ => {}
             }
         }
     }
 
     fn open_master_dialog(&mut self) {
+        self.master_dialog_setup = false;
+        self.master_dialog_busy = false;
+        self.master_dialog_draft.clear();
+        self.master_dialog_confirm.clear();
+        self.master_dialog_error = None;
+        self.master_dialog_open = true;
+    }
+
+    fn open_master_dialog_setup(&mut self) {
+        self.master_dialog_setup = true;
+        self.master_dialog_busy = false;
         self.master_dialog_draft.clear();
         self.master_dialog_confirm.clear();
         self.master_dialog_error = None;
@@ -4306,6 +4987,8 @@ impl RdeskApp {
 
     fn close_master_dialog(&mut self) {
         self.master_dialog_open = false;
+        self.master_dialog_busy = false;
+        self.master_dialog_setup = false;
         self.master_dialog_draft.clear();
         self.master_dialog_confirm.clear();
         self.master_dialog_error = None;
@@ -4315,36 +4998,44 @@ impl RdeskApp {
         if !self.master_dialog_open {
             return;
         }
+        let setup = self.master_dialog_setup;
+        let busy = self.master_dialog_busy;
         let draft = &mut self.master_dialog_draft;
         let confirm = &mut self.master_dialog_confirm;
         let error = self.master_dialog_error.clone();
         let mut cancel = false;
         let mut submit = false;
         let response = rdesk_modal(ctx, "master-password", 470.0, |ui| {
-            let close_clicked = modal_header(
-                ui,
-                ModalTone::Accent,
-                ModalIcon::Key,
-                "Change master password",
-                "Enter a new hidden system master password for this computer. It is kept separate from the host password shown on Home and works as an alternate password for connections. Anyone who knows it can connect without an approval prompt. Active viewers stay connected.",
-                true,
-            );
+            let title = if setup {
+                "Set your master password"
+            } else {
+                "Change master password"
+            };
+            let copy = if setup {
+                "Choose a hidden system master password for this computer. It is kept separate from the host password shown on Home and works as an alternate password for direct and relay connections. Anyone who knows it can connect without an approval prompt, so make it long. It does not replace the host password."
+            } else {
+                "Enter a new hidden system master password for this computer. It is kept separate from the host password shown on Home and works as an alternate password for connections. Anyone who knows it can connect without an approval prompt. Active viewers stay connected."
+            };
+            let close_clicked =
+                modal_header(ui, ModalTone::Accent, ModalIcon::Key, title, copy, !busy);
             if close_clicked {
                 cancel = true;
             }
             ui.add_space(12.0);
-            modal_field_label(ui, "Master password");
-            tauri_text_input(
-                ui,
-                &mut *draft,
-                "At least 12 characters",
-                true,
-                f32::INFINITY,
-                false,
-            );
-            ui.add_space(8.0);
-            modal_field_label(ui, "Confirm master password");
-            tauri_text_input(ui, &mut *confirm, "", true, f32::INFINITY, false);
+            ui.add_enabled_ui(!busy, |ui| {
+                modal_field_label(ui, "Master password");
+                tauri_text_input(
+                    ui,
+                    &mut *draft,
+                    "At least 12 characters",
+                    true,
+                    f32::INFINITY,
+                    false,
+                );
+                ui.add_space(8.0);
+                modal_field_label(ui, "Confirm master password");
+                tauri_text_input(ui, &mut *confirm, "", true, f32::INFINITY, false);
+            });
             if !draft.is_empty() && draft.len() < 12 {
                 ui.add_space(5.0);
                 modal_error_text(ui, "Use at least 12 characters.");
@@ -4358,24 +5049,40 @@ impl RdeskApp {
                 modal_error_text(ui, message);
             }
             ui.add_space(10.0);
-            let can_submit = draft.len() >= 12 && *draft == *confirm;
+            let can_submit = !busy && draft.len() >= 12 && draft.len() <= 64 && *draft == *confirm;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if modal_button(ui, "Cancel", ModalButtonKind::Secondary, true) {
+                if modal_button(
+                    ui,
+                    if setup { "Skip for now" } else { "Cancel" },
+                    ModalButtonKind::Secondary,
+                    !busy,
+                ) {
                     cancel = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if modal_button(ui, "Change password", ModalButtonKind::Primary, can_submit) {
+                    let submit_label = if busy {
+                        "Saving…"
+                    } else if setup {
+                        "Set master password"
+                    } else {
+                        "Change password"
+                    };
+                    if modal_button(ui, submit_label, ModalButtonKind::Primary, can_submit) {
                         submit = true;
                     }
                 });
             });
         });
-        if response.should_close() {
+        if !busy && response.should_close() {
             cancel = true;
         }
         if cancel {
+            if setup {
+                self.config.master_password_set = true;
+                self.save_config();
+            }
             self.close_master_dialog();
             return;
         }
@@ -4392,13 +5099,115 @@ impl RdeskApp {
             self.master_dialog_error = Some("Passwords do not match.".to_string());
             return;
         }
+        if self.service_mode {
+            self.master_dialog_busy = true;
+            self.master_dialog_error = None;
+            self.request_service_master_password(draft);
+            return;
+        }
         self.config.master_password = draft.clone();
+        self.config.master_password_set = true;
         self.save_config();
         if let Some(handle) = self.host_handle.as_ref() {
             handle.set_master_password(if draft.is_empty() { None } else { Some(draft) });
         }
         self.close_master_dialog();
-        self.toast_success("Master password changed. The host password on Home was not changed.");
+        if setup {
+            self.toast_success("Master password set separately from the host password on Home.");
+        } else {
+            self.toast_success(
+                "Master password changed. The host password on Home was not changed.",
+            );
+        }
+    }
+
+    fn update_modal(&mut self, ctx: &egui::Context) {
+        if !self.update_dialog_open {
+            return;
+        }
+        let Some(check) = self.update_check.clone() else {
+            self.update_dialog_open = false;
+            return;
+        };
+        let installing = self.update_installing;
+        let notes = check.notes.clone().filter(|notes| !notes.trim().is_empty());
+        let mut cancel = false;
+        let mut install = false;
+        let response = rdesk_modal(ctx, "update-available", 520.0, |ui| {
+            let title = format!("rDesk {} is available", check.latest_version);
+            let copy = format!(
+                "You have v{}. The update downloads the newest installer, verifies its SHA-256, and starts it.",
+                check.current_version
+            );
+            if modal_header(
+                ui,
+                ModalTone::Accent,
+                ModalIcon::Server,
+                &title,
+                &copy,
+                !installing,
+            ) {
+                cancel = true;
+            }
+            if let Some(notes) = notes.as_ref() {
+                ui.add_space(10.0);
+                modal_field_label(ui, "Release notes");
+                egui::ScrollArea::vertical()
+                    .max_height(190.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(notes).size(10.5).color(theme_text_soft()),
+                            )
+                            .wrap(),
+                        );
+                    });
+            }
+            if !cfg!(windows) {
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Automatic installer launch is Windows-only. On Linux, rebuild the AppImage with scripts/build-egui-appimage.sh or update through your package manager.",
+                        )
+                        .size(10.0)
+                        .color(theme_muted()),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if cfg!(windows)
+                    && modal_button(
+                        ui,
+                        if installing {
+                            "Installing…"
+                        } else {
+                            "Install update"
+                        },
+                        ModalButtonKind::Primary,
+                        !installing,
+                    )
+                {
+                    install = true;
+                }
+                if modal_button(ui, "Later", ModalButtonKind::Secondary, !installing) {
+                    cancel = true;
+                }
+            });
+        });
+        if !installing && response.should_close() {
+            cancel = true;
+        }
+        if cancel {
+            self.update_dialog_open = false;
+            return;
+        }
+        if install && !installing {
+            self.install_update(check);
+        }
     }
 
     fn decode_pending_frames(&mut self, ctx: &egui::Context) {
@@ -4965,10 +5774,7 @@ impl RdeskApp {
         let spacer = (ui.available_height() - 204.0).max(0.0);
         ui.add_space(spacer);
         if sidebar_update_link(ui) {
-            self.toast(
-                "Updates are installed with the AppImage build script or your package manager.",
-                false,
-            );
+            self.start_update_check(true);
         }
         ui.add_space(2.0);
         self.sidebar_host_card(ui);
@@ -5108,7 +5914,7 @@ impl RdeskApp {
                                         ui,
                                         "End session",
                                         ModalButtonKind::Danger,
-                                        true,
+                                        !self.service_mode,
                                         ButtonSize::Small,
                                         ButtonIcon::None,
                                         0.0,
@@ -5484,9 +6290,15 @@ impl RdeskApp {
             }
         }
         ui.label(
-            RichText::new("Optional fallback. The normal flow is an on-device approval.")
-                .size(10.0)
-                .color(theme_muted()),
+            RichText::new(if self.service_mode {
+                "Changing the password here updates the Windows service."
+            } else if self.host_running {
+                "New connections use the current password. Active sessions stay connected."
+            } else {
+                "Optional fallback for password access. The normal flow is an on-device approval."
+            })
+            .size(10.0)
+            .color(theme_muted()),
         );
         ui.separator();
         ui.horizontal(|ui| {
@@ -5498,31 +6310,50 @@ impl RdeskApp {
                     theme_muted()
                 },
             );
+            let service_mode = self.service_mode;
+            let running = self.host_running;
+            let status_title = if service_mode {
+                "Hosted by the Windows service"
+            } else if running {
+                "Ready for connections"
+            } else {
+                "Remote control is off"
+            };
+            let status_detail = if service_mode {
+                format!(
+                    "Listening on port {} · managed by the Windows service",
+                    self.host_port.unwrap_or(self.config.host_port)
+                )
+            } else if running {
+                format!("Listening on {}", self.direct_address())
+            } else {
+                "Start hosting to accept encrypted sessions.".to_string()
+            };
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new(if self.host_running {
-                        "Ready for connections"
-                    } else {
-                        "Remote control is off"
-                    })
-                    .size(12.5)
-                    .strong()
-                    .family(semibold_family())
-                    .color(theme_text()),
+                    RichText::new(status_title)
+                        .size(12.5)
+                        .strong()
+                        .family(semibold_family())
+                        .color(theme_text()),
                 );
-                ui.label(
-                    RichText::new(if self.host_running {
-                        format!("Listening on {}", self.direct_address())
-                    } else {
-                        "Start hosting to accept encrypted sessions.".to_string()
-                    })
-                    .size(10.0)
-                    .color(theme_muted()),
-                );
+                ui.label(RichText::new(status_detail).size(10.0).color(theme_muted()));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let running = self.host_running;
-                if tauri_button(
+                if service_mode {
+                    egui::Frame::new()
+                        .fill(theme_inset_bg())
+                        .stroke(Stroke::new(1.0, theme_border()))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Windows service")
+                                    .size(10.0)
+                                    .color(theme_text_soft()),
+                            );
+                        });
+                } else if tauri_button(
                     ui,
                     if running { "Stop" } else { "Start" },
                     if running {
@@ -5567,6 +6398,7 @@ impl RdeskApp {
                 let current_text = current
                     .map(monitor_label)
                     .unwrap_or_else(|| "Primary display".to_string());
+                let monitor_before = self.config.monitor_index;
                 tauri_combobox(
                     ui,
                     "home-monitor",
@@ -5589,6 +6421,14 @@ impl RdeskApp {
                         }
                     },
                 );
+                if self.config.monitor_index != monitor_before {
+                    if self.service_mode {
+                        let ui_config = self.service_ui_config();
+                        self.request_service_set_config(ui_config);
+                    } else {
+                        self.save_config();
+                    }
+                }
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(4.0);
@@ -5612,10 +6452,15 @@ impl RdeskApp {
                 });
                 if allow_multiple != self.config.allow_multiple_viewers {
                     self.config.allow_multiple_viewers = allow_multiple;
-                    if let Some(handle) = self.host_handle.as_ref() {
-                        handle.set_allow_multiple(allow_multiple);
+                    if self.service_mode {
+                        let ui_config = self.service_ui_config();
+                        self.request_service_set_config(ui_config);
+                    } else {
+                        if let Some(handle) = self.host_handle.as_ref() {
+                            handle.set_allow_multiple(allow_multiple);
+                        }
+                        self.save_config();
                     }
-                    self.save_config();
                 }
             });
         ui.add_space(6.0);
@@ -6940,7 +7785,85 @@ impl RdeskApp {
                         }
                     });
                 });
-                if self.host_running {
+                if self.service_mode {
+                    ui.add_space(12.0);
+                    egui::Frame::new()
+                        .fill(theme_inset_bg())
+                        .stroke(Stroke::new(1.0, theme_border()))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(11, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (icon_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(15.0, 15.0),
+                                    Sense::hover(),
+                                );
+                                LucideIcon::Server.draw(
+                                    &ui.painter_at(icon_rect),
+                                    icon_rect.center(),
+                                    theme_accent_text(),
+                                    15.0,
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            "Host settings are saved by the rDesk Windows service. Password changes apply to new sessions; port, display, or relay changes need a service restart, and the app will ask before restarting it.",
+                                        )
+                                        .size(10.5)
+                                        .color(theme_muted()),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        });
+                }
+                if self.service_restart_required {
+                    ui.add_space(12.0);
+                    egui::Frame::new()
+                        .fill(theme_amber_bg())
+                        .stroke(Stroke::new(1.0, theme_amber()))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(11, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (icon_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(15.0, 15.0),
+                                    Sense::hover(),
+                                );
+                                LucideIcon::RefreshCw.draw(
+                                    &ui.painter_at(icon_rect),
+                                    icon_rect.center(),
+                                    theme_amber_text(),
+                                    15.0,
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            "Settings saved. Restart the rDesk Windows service to apply the new port, display, or relay settings.",
+                                        )
+                                        .size(10.5)
+                                        .color(theme_text_soft()),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if tauri_button(
+                                        ui,
+                                        "Restart service",
+                                        ModalButtonKind::Primary,
+                                        true,
+                                        ButtonSize::Small,
+                                        ButtonIcon::Refresh,
+                                        0.0,
+                                    ) {
+                                        self.settings_confirm =
+                                            Some(SettingsConfirm::RestartService);
+                                    }
+                                });
+                            });
+                        });
+                }
+                if self.host_running && !self.service_mode {
                     ui.add_space(12.0);
                     egui::Frame::new()
                         .fill(theme_inset_bg())
@@ -7035,7 +7958,7 @@ impl RdeskApp {
                                 ui,
                                 "New ID",
                                 ModalButtonKind::Secondary,
-                                !self.host_running,
+                                !self.host_running && !self.service_mode,
                                 ButtonSize::Small,
                                 ButtonIcon::Refresh,
                                 0.0,
@@ -7103,12 +8026,12 @@ impl RdeskApp {
 
     fn settings_network(&mut self, ui: &mut Ui) {
         let mut open_relay = false;
-        let running = self.host_running;
+        let locked = self.host_running && !self.service_mode;
         let relay_configured = !self.config.relay_url.trim().is_empty();
         let relay_url = self.config.relay_url.trim().to_string();
         let relay_status = if self.relay_checking {
             "checking…".to_string()
-        } else if running {
+        } else if self.host_running {
             if self.host_relay {
                 "connected".to_string()
             } else {
@@ -7136,7 +8059,7 @@ impl RdeskApp {
                     "Host port",
                     "TCP port for encrypted screen and input streams.",
                     |ui| {
-                        tauri_number_input(ui, &mut self.config.host_port, 1024..=65535, !running);
+                        tauri_number_input(ui, &mut self.config.host_port, 1024..=65535, !locked);
                     },
                 );
                 settings_row(
@@ -7148,7 +8071,7 @@ impl RdeskApp {
                             ui,
                             &mut self.config.discovery_port,
                             1024..=65535,
-                            !running,
+                            !locked,
                         );
                     },
                 );
@@ -7199,6 +8122,36 @@ impl RdeskApp {
                         });
                     },
                 );
+                settings_switch_row(
+                    ui,
+                    "Minimize to tray on close",
+                    "Hide the window instead of quitting; reopen or quit from the tray icon.",
+                    &mut self.config.minimize_to_tray,
+                );
+                let service_mode = self.service_mode;
+                settings_row(
+                    ui,
+                    "Start host on launch",
+                    "Begin listening automatically when rDesk opens.",
+                    |ui| {
+                        if service_mode {
+                            egui::Frame::new()
+                                .fill(theme_inset_bg())
+                                .stroke(Stroke::new(1.0, theme_border()))
+                                .corner_radius(CornerRadius::same(9))
+                                .inner_margin(Margin::symmetric(8, 4))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Windows service")
+                                            .size(10.0)
+                                            .color(theme_text_soft()),
+                                    );
+                                });
+                        } else {
+                            toggle_switch(ui, &mut self.config.auto_start);
+                        }
+                    },
+                );
                 ui.label(
                     RichText::new(format!("Relay status: {relay_status}"))
                         .size(10.0)
@@ -7223,7 +8176,7 @@ impl RdeskApp {
     }
 
     fn settings_display(&mut self, ui: &mut Ui) {
-        let running = self.host_running;
+        let locked = self.host_running && !self.service_mode;
         settings_card(
             ui,
             SettingsIcon::Sliders,
@@ -7243,7 +8196,7 @@ impl RdeskApp {
                         let current_text = current
                             .map(monitor_label)
                             .unwrap_or_else(|| "Primary display".to_string());
-                        ui.add_enabled_ui(!running, |ui| {
+                        ui.add_enabled_ui(!locked, |ui| {
                             tauri_combobox(
                                 ui,
                                 "settings-monitor",
@@ -7580,6 +8533,7 @@ impl RdeskApp {
 
     fn settings_about(&mut self, ui: &mut Ui) {
         let mut copy_version = false;
+        let mut check_updates = false;
         let platform = {
             let raw = std::env::consts::OS;
             let mut chars = raw.chars();
@@ -7645,6 +8599,21 @@ impl RdeskApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if tauri_button(
                             ui,
+                            if self.update_checking {
+                                "Checking…"
+                            } else {
+                                "Check for updates"
+                            },
+                            ModalButtonKind::Text,
+                            !self.update_checking && !self.update_installing,
+                            ButtonSize::Regular,
+                            ButtonIcon::Refresh,
+                            0.0,
+                        ) {
+                            check_updates = true;
+                        }
+                        if tauri_button(
+                            ui,
                             "Copy version",
                             ModalButtonKind::Text,
                             true,
@@ -7663,6 +8632,9 @@ impl RdeskApp {
                 .copy_text(format!("rDesk v{}", rdesk_core::APP_VERSION));
             self.toast_success("Version copied");
         }
+        if check_updates {
+            self.start_update_check(false);
+        }
     }
 
     fn settings_local_footer(&mut self, ui: &mut Ui) {
@@ -7676,7 +8648,31 @@ impl RdeskApp {
     }
 
     fn save_settings(&mut self) {
-        self.config = self.config.clone().validate();
+        let mut next = self.config.clone();
+        if next.password.len() < 6 || next.password.len() > 64 {
+            self.toast("Password must be between 6 and 64 characters.", true);
+            return;
+        }
+        if !next.relay_url.trim().is_empty() {
+            let Ok(base) = rdesk_core::relay::normalize_base(&next.relay_url) else {
+                self.toast("The relay server address is not valid.", true);
+                return;
+            };
+            if next.relay_secret.trim().len() < 16 {
+                self.toast("The relay secret must be at least 16 characters.", true);
+                return;
+            }
+            next.relay_url = base;
+            next.relay_secret = next.relay_secret.trim().to_string();
+        }
+        next = next.validate();
+        self.config = next;
+        if self.service_mode {
+            let ui_config = self.service_ui_config();
+            self.save_config();
+            self.request_service_set_config(ui_config);
+            return;
+        }
         if let Some(handle) = self.host_handle.as_ref() {
             handle.set_password(self.config.password.clone());
             handle.set_master_password(if self.config.master_password.is_empty() {
@@ -8594,7 +9590,14 @@ impl RdeskApp {
         }
         if let Some(accept) = decision {
             let approval = self.approvals.remove(index);
-            let _ = approval.decision.send(accept);
+            match approval.decision {
+                ApprovalDecision::Local(sender) => {
+                    let _ = sender.send(accept);
+                }
+                ApprovalDecision::Service => {
+                    self.service.respond_approval(&approval.request_id, accept);
+                }
+            }
         }
     }
 
@@ -8704,8 +9707,7 @@ impl eframe::App for RdeskApp {
         [0.0, 0.0, 0.0, 0.0]
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.maximize_after_frames > 0 {
             self.maximize_after_frames -= 1;
             if self.maximize_after_frames == 0 {
@@ -8714,6 +9716,7 @@ impl eframe::App for RdeskApp {
                 ctx.request_repaint();
             }
         }
+        self.process_external_events(ctx);
         self.process_host_events();
         self.process_pending_events();
         self.process_pending_wakes();
@@ -8724,9 +9727,9 @@ impl eframe::App for RdeskApp {
         self.process_session_timers();
         self.process_clipboard_sync();
         self.persist_session_preferences();
-        self.handle_hidden_hotkeys(&ctx);
-        self.handle_viewer_hotkeys(&ctx);
-        self.sync_fullscreen(&ctx);
+        self.handle_hidden_hotkeys(ctx);
+        self.handle_viewer_hotkeys(ctx);
+        self.sync_fullscreen(ctx);
         if self.remote_update_enabled
             && self.page == Page::Home
             && self.home_tab == HomeTab::Relay
@@ -8738,11 +9741,31 @@ impl eframe::App for RdeskApp {
         {
             self.refresh_relay_devices();
         }
-        self.decode_pending_frames(&ctx);
+        self.decode_pending_frames(ctx);
         if self.active_tab.is_some() && !self.active_tab_exists() {
             self.select_fallback_tab();
         }
+        if self.host_handle.is_some()
+            || !self.sessions.is_empty()
+            || !self.pending_sessions.is_empty()
+        {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if self.update_checking
+            || self.update_installing
+            || self.update_ui_rx.is_some()
+            || self.remote_update_enabled
+            || self.relay_loading
+            || !self.updating_hosts.is_empty()
+            || self.bulk_update.is_some()
+            || !self.toasts.is_empty()
+            || self.window_should_poll()
+        {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
 
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         let hide_chrome = self.chrome_hidden();
         if !hide_chrome {
             egui::Panel::left("rdesk-sidebar")
@@ -8762,9 +9785,9 @@ impl eframe::App for RdeskApp {
                     .inner_margin(Margin::same(0)),
             )
             .show(ui, |ui| self.central_area(ui, &ctx, !hide_chrome));
-        self.sync_fullscreen(&ctx);
         self.approval_modal(&ctx);
         self.master_password_modal(&ctx);
+        self.update_modal(&ctx);
         self.host_confirm_modal(&ctx);
         self.relay_setup_modal(&ctx);
         self.settings_confirm_modal(&ctx);
@@ -8772,20 +9795,38 @@ impl eframe::App for RdeskApp {
         self.address_delete_modal(&ctx);
         self.toasts(&ctx);
         self.connection_indicator(&ctx);
-        if self.host_handle.is_some()
-            || !self.sessions.is_empty()
-            || !self.pending_sessions.is_empty()
-        {
-            ctx.request_repaint_after(Duration::from_millis(16));
-        } else if self.remote_update_enabled
-            || self.relay_loading
-            || !self.updating_hosts.is_empty()
-            || self.bulk_update.is_some()
-            || !self.toasts.is_empty()
-        {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
     }
+}
+
+fn block_on_service<T, F>(future: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(future),
+        Err(err) => Err(format!("Could not start the service request: {err}")),
+    }
+}
+
+fn apply_service_config(config: &mut EguiConfig, host: &UiConfig) {
+    if !host.id.trim().is_empty() {
+        config.id = host.id.clone();
+    }
+    config.password = host.password.clone();
+    config.master_password = host.master_password.clone();
+    if !host.master_password.is_empty() {
+        config.master_password_set = true;
+    }
+    config.host_port = host.host_port;
+    config.discovery_port = host.discovery_port;
+    config.monitor_index = host.monitor_index;
+    config.allow_multiple_viewers = host.allow_multiple_viewers;
+    config.relay_url = host.relay_url.clone();
+    config.relay_secret = host.relay_secret.clone();
+    config.auto_start = true;
 }
 
 fn release_session_input(session: &mut ViewerSession) {
@@ -13325,15 +14366,23 @@ fn settings_row(ui: &mut Ui, title: &str, description: &str, add_control: impl F
             Layout::top_down(Align::Min),
             |ui| {
                 ui.set_width(label_width);
-                ui.label(
-                    RichText::new(title)
-                        .size(11.5)
-                        .strong()
-                        .family(semibold_family())
-                        .color(theme_text()),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .size(11.5)
+                            .strong()
+                            .family(semibold_family())
+                            .color(theme_text()),
+                    )
+                    .wrap(),
                 );
                 if !description.is_empty() {
-                    ui.label(RichText::new(description).size(10.0).color(theme_muted_2()));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(description).size(10.0).color(theme_muted_2()),
+                        )
+                        .wrap(),
+                    );
                 }
             },
         );
@@ -13360,15 +14409,23 @@ fn settings_switch_row(ui: &mut Ui, title: &str, description: &str, checked: &mu
             Layout::top_down(Align::Min),
             |ui| {
                 ui.set_width(label_width);
-                ui.label(
-                    RichText::new(title)
-                        .size(11.5)
-                        .strong()
-                        .family(semibold_family())
-                        .color(theme_text()),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .size(11.5)
+                            .strong()
+                            .family(semibold_family())
+                            .color(theme_text()),
+                    )
+                    .wrap(),
                 );
                 if !description.is_empty() {
-                    ui.label(RichText::new(description).size(10.0).color(theme_muted_2()));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(description).size(10.0).color(theme_muted_2()),
+                        )
+                        .wrap(),
+                    );
                 }
             },
         );
@@ -13953,7 +15010,7 @@ fn hidden_hotkey_key(event: &egui::Event) -> Option<egui::Key> {
         return None;
     }
     let chosen = physical_key.unwrap_or(*key);
-    matches!(chosen, egui::Key::M | egui::Key::R).then_some(chosen)
+    matches!(chosen, egui::Key::M | egui::Key::R | egui::Key::U).then_some(chosen)
 }
 
 fn parse_version(value: &str) -> Vec<u64> {
@@ -14056,6 +15113,10 @@ mod tests {
             hidden_hotkey_key(&key_event(egui::Key::M, all)),
             Some(egui::Key::M)
         );
+        assert_eq!(
+            hidden_hotkey_key(&key_event(egui::Key::U, all)),
+            Some(egui::Key::U)
+        );
         assert_eq!(hidden_hotkey_key(&key_event(egui::Key::V, all)), None);
         let missing_shift = egui::Modifiers {
             shift: false,
@@ -14091,5 +15152,41 @@ mod tests {
         assert!(!is_older_version("0.5.0", "0.4.99"));
         assert!(!is_older_version("", "0.4.44"));
         assert!(parse_version("v1.2.3-beta").starts_with(&[1, 2, 3]));
+    }
+
+    #[test]
+    fn service_config_overlays_host_fields_but_keeps_local_preferences() {
+        let mut config = EguiConfig {
+            viewer_preset: "quality".to_string(),
+            minimize_to_tray: false,
+            address_book_seeded: true,
+            ..Default::default()
+        };
+        let host = UiConfig {
+            id: "123456789".to_string(),
+            password: "service-password".to_string(),
+            master_password: "service-master-password".to_string(),
+            host_port: 48000,
+            discovery_port: 48001,
+            monitor_index: 2,
+            allow_input: true,
+            allow_multiple_viewers: false,
+            relay_url: "wss://relay.example".to_string(),
+            relay_secret: "0123456789abcdef0123456789abcdef".to_string(),
+            auto_update: false,
+        };
+        apply_service_config(&mut config, &host);
+        assert_eq!(config.id, "123456789");
+        assert_eq!(config.password, "service-password");
+        assert_eq!(config.master_password, "service-master-password");
+        assert!(config.master_password_set);
+        assert_eq!(config.host_port, 48000);
+        assert_eq!(config.discovery_port, 48001);
+        assert_eq!(config.monitor_index, 2);
+        assert!(!config.allow_multiple_viewers);
+        assert_eq!(config.relay_url, "wss://relay.example");
+        assert!(config.auto_start);
+        assert_eq!(config.viewer_preset, "quality");
+        assert!(!config.minimize_to_tray);
     }
 }

@@ -57,6 +57,14 @@ pub struct EguiConfig {
     pub discovery_port: u16,
     pub monitor_index: usize,
     pub allow_multiple_viewers: bool,
+    /// Start the in-process host automatically when the GUI opens.
+    pub auto_start: bool,
+    /// Desktop only: closing the window hides it to the tray instead of quitting.
+    pub minimize_to_tray: bool,
+    /// Whether the first-run master-password prompt has been answered.
+    pub master_password_set: bool,
+    /// SHA-256 hex of the baked master password that was last applied.
+    pub master_password_seed: String,
     pub viewer_preset: String,
     pub relay_url: String,
     pub relay_secret: String,
@@ -85,16 +93,19 @@ impl Default for EguiConfig {
         let (relay_url, relay_secret) = rdesk_core::baked_relay()
             .map(|(url, secret)| (url.to_string(), secret.to_string()))
             .unwrap_or_default();
+        let baked_master = rdesk_core::baked_master_password();
         Self {
             id: util::generate_id(),
             password: util::generate_password(),
-            master_password: rdesk_core::baked_master_password()
-                .unwrap_or_default()
-                .to_string(),
+            master_password: baked_master.unwrap_or_default().to_string(),
             host_port: 47100,
             discovery_port: 47101,
             monitor_index: 0,
             allow_multiple_viewers: true,
+            auto_start: false,
+            minimize_to_tray: true,
+            master_password_set: baked_master.is_some(),
+            master_password_seed: baked_master.map(sha256_hex).unwrap_or_default(),
             viewer_preset: "balanced".to_string(),
             relay_url,
             relay_secret,
@@ -113,6 +124,14 @@ impl EguiConfig {
         self.id = util::normalize_id(&self.id).unwrap_or_else(util::generate_id);
         if self.password.len() < 6 || self.password.len() > 64 {
             self.password = util::generate_password();
+        }
+        if !self.master_password.is_empty()
+            && (self.master_password.len() < 12 || self.master_password.len() > 64)
+        {
+            self.master_password.clear();
+        }
+        if !self.master_password.is_empty() {
+            self.master_password_set = true;
         }
         if self.host_port < 1024 {
             self.host_port = 47100;
@@ -207,6 +226,13 @@ impl EguiConfig {
         rdesk_core::relay::RelayConfig::from_settings(&self.relay_url, &self.relay_secret)
     }
 
+    /// Applies the hidden system master password compiled into this build, if
+    /// any. An older build that stored the baked master as the host password is
+    /// migrated by moving it to the master slot and generating a user password.
+    pub fn apply_baked_master(&mut self) {
+        seed_master_password(self, rdesk_core::baked_master_password());
+    }
+
     pub fn password_db(&self) -> Vec<String> {
         let mut out = vec![self.password.clone()];
         if !self.master_password.is_empty() && self.master_password != self.password {
@@ -214,6 +240,35 @@ impl EguiConfig {
         }
         out
     }
+}
+
+/// SHA-256 hex of a string, used to track which baked master password seed a
+/// config already applied without storing the seed itself.
+pub fn sha256_hex(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let digest = Sha256::digest(value.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn seed_master_password(config: &mut EguiConfig, baked: Option<&str>) {
+    let Some(baked) = baked else {
+        return;
+    };
+    let seed = sha256_hex(baked);
+    if config.master_password_seed == seed {
+        return;
+    }
+    if config.master_password.trim().is_empty() && config.password == baked {
+        config.password = util::generate_password();
+    }
+    config.master_password = baked.to_string();
+    config.master_password_seed = seed;
+    config.master_password_set = true;
 }
 
 pub fn wol_key(host_id: &str, target: &str) -> String {
@@ -273,7 +328,12 @@ pub fn load() -> EguiConfig {
         }
     };
     match serde_json::from_str::<EguiConfig>(&raw) {
-        Ok(config) => config.validate(),
+        Ok(mut config) => {
+            config.apply_baked_master();
+            let config = config.validate();
+            let _ = save(&config);
+            config
+        }
         Err(_) => EguiConfig::default().validate(),
     }
 }
@@ -588,5 +648,49 @@ mod tests {
 
     fn sleep_ms(ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
+    #[test]
+    fn baked_master_seeding_updates_once_and_preserves_user_password() {
+        let mut config = EguiConfig {
+            password: "my-user-password".to_string(),
+            master_password: String::new(),
+            master_password_seed: String::new(),
+            master_password_set: false,
+            ..Default::default()
+        };
+        seed_master_password(&mut config, Some("old-master-password"));
+        assert_eq!(config.master_password, "old-master-password");
+        assert_eq!(config.password, "my-user-password");
+        assert!(config.master_password_set);
+        let seed = config.master_password_seed.clone();
+        seed_master_password(&mut config, Some("old-master-password"));
+        assert_eq!(config.master_password_seed, seed);
+
+        config.master_password = "custom-master-password".to_string();
+        seed_master_password(&mut config, Some("new-master-password"));
+        assert_eq!(config.master_password, "new-master-password");
+        assert_ne!(config.master_password_seed, seed);
+
+        let mut legacy = EguiConfig {
+            password: "legacy-baked-master".to_string(),
+            master_password: String::new(),
+            master_password_set: false,
+            ..Default::default()
+        };
+        seed_master_password(&mut legacy, Some("legacy-baked-master"));
+        assert_eq!(legacy.master_password, "legacy-baked-master");
+        assert_ne!(legacy.password, "legacy-baked-master");
+    }
+
+    #[test]
+    fn first_run_and_tray_defaults_are_stable() {
+        let config = EguiConfig::default();
+        assert!(config.minimize_to_tray);
+        assert!(!config.auto_start);
+        assert_eq!(
+            config.master_password_set,
+            rdesk_core::baked_master_password().is_some()
+        );
     }
 }
