@@ -94,7 +94,8 @@ testing is recommended for latency/input evaluation.
    - while any host session is active (full control, view-only, or CLI/files tools), the
      host shows its floating **Remote control active** connection window with the peer label
      and mode; clicks pass through it, it stays visible when the host window is minimized or
-     hidden in the tray, and it hides when the session ends,
+     hidden in the tray, it hides when the session ends, and on a Windows service host it
+     appears from the console-session agent even when the rDesk UI is not running,
    - moving the mouse or typing while view-only sends nothing to the host,
    - with a relay host on an older version, enabling remote update mode reveals/focuses
      the **Relay** tab on Home and shows an **Update** button only there over the host's

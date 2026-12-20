@@ -100,7 +100,9 @@ lock/sign-in screen and follow the active desktop session.
   a small always-on-top rDesk window identifying the connected peer and whether it
   has full control or is view-only. It ignores mouse clicks so it never blocks
   local work or remote input, hides when the session ends, and stays visible even
-  when the host rDesk window is minimized, hidden in the tray, or occluded.
+  when the host rDesk window is minimized, hidden in the tray, or occluded. On
+  Windows the installed service's session agent draws this banner itself, so it
+  appears even when the rDesk UI is not running.
 - **Remote host updates**: when remote update mode is active, Home shows the
   **Relay** tab with one-click **Update** controls over relay hosts running an
   older version than the latest GitHub-published release. Clicking **Update**
@@ -795,10 +797,11 @@ Windows-only.
 - **The Linux host needs `/dev/uinput` write access.** Without it the session
   still works view-only, but remote input is ignored. The NixOS module adds the
   `uaccess` rule.
-- **The host connection window is owned by the rDesk UI process.** If the host UI
-  is not running (for example a headless Linux daemon or a Windows service
-  without the tray app), there is no floating window even though the host session
-  is active.
+- **The host connection window depends on the platform host process.** On Windows
+  the installed service's console-session agent draws the native always-on-top
+  click-through banner itself, so it appears even without the rDesk UI. On Linux
+  the banner is owned by the rDesk UI process; a headless `rdesk --linux-daemon`
+  host has no floating window even though the session is active.
 - **The Linux host service is path- and permission-bound.** `rdesk --linux-daemon`
   needs systemd-logind for pre-login session discovery and spawns helpers as the
   active session user. Service-mode approval prompts are denied; use the host

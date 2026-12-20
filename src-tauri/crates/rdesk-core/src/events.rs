@@ -14,6 +14,23 @@ pub struct ApprovalRequest {
     pub code: String,
 }
 
+/// Presence-overlay updates for host shells that draw their own notice outside
+/// the main window (the Windows session agent). The desktop apps use
+/// [`HostStatusUpdate`] directly and can ignore these.
+#[derive(Debug, Clone)]
+pub enum HostIndicatorUpdate {
+    Active {
+        peer: String,
+        allow_input: bool,
+    },
+    Peer {
+        label: String,
+    },
+    AllowInput {
+        allow_input: bool,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub enum HostStatusUpdate {
     Connected {
@@ -43,6 +60,10 @@ pub trait HostEvents: Send + Sync + 'static {
     fn error(&self, message: String);
 
     fn status(&self, update: HostStatusUpdate);
+
+    /// Optional host-side presence overlay, used when the UI process is not
+    /// running (for example the Windows service's console-session agent).
+    fn indicator(&self, _update: HostIndicatorUpdate) {}
 
     /// Publishes an approval prompt and returns the Accept/Deny decision.
     /// Implementations must eventually resolve the receiver, or drop it to deny.

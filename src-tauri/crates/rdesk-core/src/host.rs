@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::capture::{self, Monitor};
 use crate::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON, KIND_VIDEO};
-use crate::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
+use crate::events::{ApprovalRequest, HostEvents, HostIndicatorUpdate, HostStatusUpdate};
 use crate::files;
 use crate::input::{InputState, InputWorker};
 use crate::io::BoxedIo;
@@ -1402,6 +1402,10 @@ pub async fn session(
         monitor: monitor_text.clone(),
         allow_input: allow_input.load(Ordering::Relaxed),
     });
+    events.indicator(HostIndicatorUpdate::Active {
+        peer: peer_label.clone(),
+        allow_input: allow_input.load(Ordering::Relaxed),
+    });
 
     let live = Arc::new(capture::LiveSettings::new(settings));
     live.set_draw_cursor(!overlay_cursor || !allow_input.load(Ordering::Relaxed));
@@ -1694,6 +1698,9 @@ pub async fn session(
                     last_allowed = allowed;
                     live.set_draw_cursor(!overlay_cursor || !allowed);
                     let _ = ctrl_tx.send(ServerMsg::InputState { enabled: allowed });
+                    events.indicator(HostIndicatorUpdate::AllowInput {
+                        allow_input: allowed,
+                    });
                 }
                 let (capture_ms, encode_ms) = live.timings();
                 let secure = input_worker
@@ -2013,12 +2020,12 @@ pub async fn session(
                         live.set_video(video);
                         live.set_draw_cursor(!overlay_cursor || !last_allowed);
                         if !name.trim().is_empty() {
-                            emit_status(HostStatusUpdate::Peer {
-                                label: format!(
-                                    "{} · {peer}",
-                                    util::sanitize_label(&name, 64)
-                                ),
-                            });
+                            let label = format!(
+                                "{} · {peer}",
+                                util::sanitize_label(&name, 64)
+                            );
+                            emit_status(HostStatusUpdate::Peer { label: label.clone() });
+                            events.indicator(HostIndicatorUpdate::Peer { label });
                         }
                     }
                     Some(ViewerInput::Message(ClientMsg::RemoteUpdate)) => {
@@ -2184,6 +2191,10 @@ async fn run_tool_session(
     events.status(HostStatusUpdate::Connected {
         peer: peer.clone(),
         monitor: "Remote tools".to_string(),
+        allow_input: allow_input.load(Ordering::Relaxed),
+    });
+    events.indicator(HostIndicatorUpdate::Active {
+        peer: peer_label.clone(),
         allow_input: allow_input.load(Ordering::Relaxed),
     });
     let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<ServerMsg>();

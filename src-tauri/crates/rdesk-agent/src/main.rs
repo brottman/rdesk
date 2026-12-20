@@ -21,11 +21,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use rdesk_core::capture::{enable_dpi_awareness, list_monitors, Monitor};
-use rdesk_core::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
+use rdesk_core::events::{ApprovalRequest, HostEvents, HostIndicatorUpdate, HostStatusUpdate};
 use rdesk_core::host::{session, SessionConfig};
 use rdesk_core::ipc::{
     read_line, AgentControl, AgentHello, ServiceControl, SessionStart, CONTROL_PIPE, HOST_PIPE,
 };
+
+mod indicator;
 
 #[tokio::main]
 async fn main() {
@@ -100,10 +102,12 @@ async fn run_once(log_path: &PathBuf) -> Result<(), String> {
         view_only: start.view_only,
         desktop_following: true,
     };
+    let indicator = Arc::new(indicator::Indicator::new(log_path));
     let events = Arc::new(AgentEvents {
         log_path: log_path.clone(),
         control,
         view_only: start.view_only,
+        indicator: indicator.clone(),
     });
     let cancel = CancellationToken::new();
     session(events, config, Box::new(client), start.peer, cancel).await?;
@@ -140,6 +144,7 @@ struct AgentEvents {
     log_path: PathBuf,
     control: Option<mpsc::UnboundedSender<ControlCommand>>,
     view_only: bool,
+    indicator: Arc<indicator::Indicator>,
 }
 
 enum ControlCommand {
@@ -324,6 +329,24 @@ impl HostEvents for AgentEvents {
                     allow_input,
                     view_only: self.view_only,
                 });
+            }
+        }
+    }
+
+    fn indicator(&self, update: HostIndicatorUpdate) {
+        match update {
+            HostIndicatorUpdate::Active { peer, allow_input } => {
+                log(
+                    &self.log_path,
+                    format!("host banner active: peer={peer} input={allow_input}"),
+                );
+                self.indicator.show(Some(peer), allow_input);
+            }
+            HostIndicatorUpdate::Peer { label } => {
+                self.indicator.set_peer(label);
+            }
+            HostIndicatorUpdate::AllowInput { allow_input } => {
+                self.indicator.set_allow_input(allow_input);
             }
         }
     }
