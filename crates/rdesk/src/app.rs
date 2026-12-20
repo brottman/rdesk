@@ -733,6 +733,9 @@ struct DeviceCardAction {
 }
 
 const RECONNECT_DELAYS_SECS: [u64; 9] = [1, 2, 3, 5, 8, 13, 21, 30, 30];
+/// Background tabs keep a low-rate stream so switching back is instant
+/// without decoding/uploading full-rate frames for a hidden session.
+const BACKGROUND_STREAM_FPS: u8 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TerminalStatus {
@@ -853,6 +856,8 @@ struct ViewerSession {
     decode_in_flight: usize,
     decode_epoch: u64,
     canvas_rgba: Vec<u8>,
+    background: bool,
+    texture_dirty: bool,
     partial_mode: bool,
     cursor_overlay: bool,
     cursor_shape: String,
@@ -948,7 +953,11 @@ impl ViewerSession {
     fn send_preset_start(&self, preset: ViewerPreset) {
         if let Some(handle) = self.handle.as_ref() {
             handle.send(ClientMsg::Start {
-                fps: preset.fps(),
+                fps: if self.background {
+                    BACKGROUND_STREAM_FPS
+                } else {
+                    preset.fps()
+                },
                 quality: preset.quality(),
                 max_width: preset.max_width(),
                 name: String::new(),
@@ -1904,7 +1913,7 @@ impl RdeskApp {
                 apply_service_config(&mut app.config, &host);
             }
         } else if app.config.auto_start {
-            app.start_host();
+            app.start_host(&cc.egui_ctx);
         }
         if !app.config.master_password_set {
             app.open_master_dialog_setup();
@@ -2248,7 +2257,7 @@ impl RdeskApp {
                     } else if self.host_running {
                         self.stop_host();
                     } else {
-                        self.start_host();
+                        self.start_host(ctx);
                     }
                 }
                 TrayAction::RestartService => {
@@ -2976,7 +2985,7 @@ impl RdeskApp {
         )
     }
 
-    fn start_host(&mut self) {
+    fn start_host(&mut self, ctx: &egui::Context) {
         if self.service_mode {
             self.toast("The host is managed by the rDesk Windows service.", false);
             return;
@@ -3025,7 +3034,7 @@ impl RdeskApp {
             allow_multiple: self.config.allow_multiple_viewers,
             relay,
         };
-        match HostHandle::start(launch, self.host_tx.clone()) {
+        match HostHandle::start(launch, self.host_tx.clone(), Some(ctx.clone())) {
             Ok((handle, port)) => {
                 self.host_handle = Some(handle);
                 self.host_port = Some(port);
@@ -3277,7 +3286,13 @@ impl RdeskApp {
         }
     }
 
-    fn start_pending_connect(&mut self, id: u64, use_password: bool, from_saved: bool) {
+    fn start_pending_connect(
+        &mut self,
+        id: u64,
+        use_password: bool,
+        from_saved: bool,
+        ctx: &egui::Context,
+    ) {
         let Some(index) = self
             .pending_sessions
             .iter()
@@ -3303,8 +3318,16 @@ impl RdeskApp {
         let config = self.config.clone();
         let tools_only = self.pending_sessions[index].tool.is_some();
         let view_only = self.pending_sessions[index].view_only;
-        let (handle, rx) =
-            viewer::start(target, password, config, None, tools_only, view_only);
+        let (handle, rx) = viewer::start(
+            target,
+            password,
+            config,
+            None,
+            tools_only,
+            view_only,
+            false,
+            Some(ctx.clone()),
+        );
         self.pending_sessions[index].handle = Some(handle);
         self.pending_sessions[index].rx = Some(rx);
         self.active_tab = Some(TabId::Pending(id));
@@ -3472,7 +3495,7 @@ impl RdeskApp {
         }
     }
 
-    fn process_pending_events(&mut self) {
+    fn process_pending_events(&mut self, ctx: &egui::Context) {
         let ids: Vec<u64> = self
             .pending_sessions
             .iter()
@@ -3594,7 +3617,7 @@ impl RdeskApp {
                             self.toast_success("Saved password loaded");
                         }
                         if connect_with_password {
-                            self.start_pending_connect(id, true, loaded_saved);
+                            self.start_pending_connect(id, true, loaded_saved, ctx);
                         }
                     }
                     Err(err) => {
@@ -3795,6 +3818,8 @@ impl RdeskApp {
                     decode_in_flight: 0,
                     decode_epoch: 0,
                     canvas_rgba: Vec::new(),
+                    background: false,
+                    texture_dirty: false,
                     partial_mode: false,
                     cursor_overlay: false,
                     cursor_shape: "default".to_string(),
@@ -4053,6 +4078,14 @@ impl RdeskApp {
                 if !host_id.is_empty() && host_id != self.config.id {
                     config::remember_recent(&mut self.config, &target, &hostname, &host_id);
                     config::touch_address_entry(&mut self.config, &target, &hostname, &host_id);
+                }
+                if self.sessions[index].tool.is_none() {
+                    // Refresh the stream settings after a reconnect: the tab may
+                    // have moved between active and background while offline.
+                    let preset = self.sessions[index]
+                        .quality_choice
+                        .unwrap_or(self.sessions[index].auto_preset);
+                    self.sessions[index].send_preset_start(preset);
                 }
                 if was_reconnecting {
                     let terminal_open = self.sessions[index].terminal_open;
@@ -4526,7 +4559,7 @@ impl RdeskApp {
         }
     }
 
-    fn process_reconnects(&mut self) {
+    fn process_reconnects(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         let due: Vec<u64> = self
             .sessions
@@ -4550,8 +4583,17 @@ impl RdeskApp {
             let config = self.config.clone();
             let tools_only = self.sessions[index].tool.is_some();
             let view_only = self.sessions[index].view_only;
-            let (handle, rx) =
-                viewer::start(target, password, config, resume, tools_only, view_only);
+            let background = self.sessions[index].background;
+            let (handle, rx) = viewer::start(
+                target,
+                password,
+                config,
+                resume,
+                tools_only,
+                view_only,
+                background,
+                Some(ctx.clone()),
+            );
             let session = &mut self.sessions[index];
             session.handle = Some(handle);
             session.rx = Some(rx);
@@ -5346,6 +5388,23 @@ impl RdeskApp {
     fn decode_pending_frames(&mut self, ctx: &egui::Context) {
         const MAX_DECODE_JOBS: usize = 4;
         for session in &mut self.sessions {
+            if let Some((width, height, rgba)) = session.pending_rgba.take() {
+                session.canvas_rgba = rgba;
+                session.frame_size = Some((width, height));
+                if session.background {
+                    session.texture_dirty = true;
+                } else {
+                    upload_session_texture(
+                        ctx,
+                        session.id,
+                        &mut session.texture,
+                        width,
+                        height,
+                        &session.canvas_rgba,
+                    );
+                    session.texture_dirty = false;
+                }
+            }
             if let Some(decoder) = session.frame_decoder.as_ref() {
                 let results = decoder.drain();
                 for result in results {
@@ -5390,6 +5449,65 @@ impl RdeskApp {
         }
     }
 
+    /// Match each session's host stream rate to whether its tab is visible.
+    /// Active sessions run at the chosen preset; background sessions stream at
+    /// 5 fps and skip texture uploads until they are selected again.
+    fn sync_session_streaming(&mut self, ctx: &egui::Context) {
+        let active_id = match self.active_tab {
+            Some(TabId::Session(id)) => Some(id),
+            _ => None,
+        };
+        let now = Instant::now();
+        for session in &mut self.sessions {
+            let background = active_id != Some(session.id);
+            if session.background == background {
+                continue;
+            }
+            session.background = background;
+            session.auto_received = 0;
+            session.auto_dropped = 0;
+            session.auto_decode_ms = 0.0;
+            session.auto_last_change = now;
+            session.auto_next_tick = now + Duration::from_secs(2);
+            if session.connected && !session.reconnecting && session.error.is_none() {
+                let preset = session.quality_choice.unwrap_or(session.auto_preset);
+                session.send_preset_start(preset);
+                if !background && !session.video_codec.is_empty() {
+                    if let Some(handle) = session.handle.as_ref() {
+                        handle.send(ClientMsg::RequestKeyframe);
+                    }
+                }
+            }
+            if !background && session.texture_dirty {
+                upload_session_canvas(ctx, session);
+            }
+        }
+    }
+
+    fn needs_fast_repaint(&self) -> bool {
+        if let Some(index) = self.active_session_index() {
+            let session = &self.sessions[index];
+            if session.reconnecting
+                || !session.connected
+                || (session.error.is_none() && session.texture.is_none())
+                || (session.tool.is_some() && !session.files_open && !session.terminal_open)
+            {
+                return true;
+            }
+        }
+        if let Some(TabId::Pending(id)) = self.active_tab {
+            if let Some(pending) = self.pending_sessions.iter().find(|pending| pending.id == id) {
+                if matches!(
+                    pending.phase,
+                    PendingPhase::Contacting | PendingPhase::Waking | PendingPhase::Connecting
+                ) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn process_adaptive_presets(&mut self) {
         let now = Instant::now();
         for index in 0..self.sessions.len() {
@@ -5398,6 +5516,7 @@ impl RdeskApp {
                 session.connected
                     && !session.reconnecting
                     && session.error.is_none()
+                    && !session.background
                     && session.quality_choice.is_none()
                     && session.video_codec.is_empty()
                     && session.auto_next_tick <= now
@@ -6427,7 +6546,7 @@ impl RdeskApp {
                     if running {
                         self.stop_host();
                     } else {
-                        self.start_host();
+                        self.start_host(ui.ctx());
                     }
                 }
             });
@@ -9561,12 +9680,13 @@ impl RdeskApp {
                         });
                 });
         }
+        let ctx = ui.ctx().clone();
         match action {
             PendingAction::None => {}
             PendingAction::Close => self.close_pending(id),
             PendingAction::RetryContact => self.contact_pending(id),
-            PendingAction::ConnectPassword => self.start_pending_connect(id, true, false),
-            PendingAction::AskApproval => self.start_pending_connect(id, false, false),
+            PendingAction::ConnectPassword => self.start_pending_connect(id, true, false, &ctx),
+            PendingAction::AskApproval => self.start_pending_connect(id, false, false, &ctx),
             PendingAction::UsePassword => self.send_pending_password_proof(id),
             PendingAction::Wake => self.wake_pending(id),
         }
@@ -9800,11 +9920,12 @@ impl eframe::App for RdeskApp {
             self.toast_success("Update installer started — rDesk will reopen automatically");
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.process_pending_events();
+        self.process_pending_events(ctx);
         self.process_pending_wakes();
         self.process_session_events();
-        self.process_reconnects();
+        self.process_reconnects(ctx);
         self.process_background_events();
+        self.sync_session_streaming(ctx);
         self.process_adaptive_presets();
         self.process_session_timers();
         self.process_clipboard_sync();
@@ -9828,12 +9949,12 @@ impl eframe::App for RdeskApp {
         if self.active_tab.is_some() && !self.active_tab_exists() {
             self.select_fallback_tab();
         }
-        if self.host_handle.is_some()
+        if self.needs_fast_repaint() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if self.host_handle.is_some()
             || !self.sessions.is_empty()
             || !self.pending_sessions.is_empty()
-        {
-            ctx.request_repaint_after(Duration::from_millis(16));
-        } else if self.update_checking
+            || self.update_checking
             || self.update_installing
             || self.update_ui_rx.is_some()
             || self.remote_update_enabled
@@ -9843,6 +9964,8 @@ impl eframe::App for RdeskApp {
             || !self.toasts.is_empty()
             || self.window_should_poll()
         {
+            // Viewer events and decode workers wake the UI immediately; this
+            // slow tick only services timers, clipboard polling, and toasts.
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -11991,7 +12114,10 @@ fn upload_session_texture(
     if width == 0 || height == 0 || rgba.len() < expected {
         return;
     }
-    let color = egui::ColorImage::from_rgba_unmultiplied(
+    // Captured desktop frames (JPEG and H.264) are opaque, so premultiplied
+    // and unmultiplied RGBA are identical; skipping alpha scaling avoids
+    // per-pixel normalization on every texture update.
+    let color = egui::ColorImage::from_rgba_premultiplied(
         [width as usize, height as usize],
         &rgba[..expected],
     );
@@ -12003,6 +12129,176 @@ fn upload_session_texture(
             color,
             egui::TextureOptions::LINEAR,
         ));
+    }
+}
+
+fn upload_session_canvas(ctx: &egui::Context, session: &mut ViewerSession) {
+    let Some((width, height)) = session.frame_size else {
+        return;
+    };
+    if width == 0 || height == 0 || session.canvas_rgba.is_empty() {
+        return;
+    }
+    upload_session_texture(
+        ctx,
+        session.id,
+        &mut session.texture,
+        width,
+        height,
+        &session.canvas_rgba,
+    );
+    session.texture_dirty = false;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirtyRect {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+impl DirtyRect {
+    fn union(self, other: Self) -> Self {
+        let x0 = self.x.min(other.x);
+        let y0 = self.y.min(other.y);
+        let x1 = (self.x + self.w).max(other.x + other.w);
+        let y1 = (self.y + self.h).max(other.y + other.h);
+        Self {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        }
+    }
+
+    fn near(self, other: Self, gap: u32) -> bool {
+        let gap = gap as i64;
+        let ax0 = self.x as i64;
+        let ay0 = self.y as i64;
+        let ax1 = self.x as i64 + self.w as i64;
+        let ay1 = self.y as i64 + self.h as i64;
+        let bx0 = other.x as i64;
+        let by0 = other.y as i64;
+        let bx1 = other.x as i64 + other.w as i64;
+        let by1 = other.y as i64 + other.h as i64;
+        ax0 <= bx1 + gap && bx0 <= ax1 + gap && ay0 <= by1 + gap && by0 <= ay1 + gap
+    }
+}
+
+/// Merge overlapping or nearby dirty rectangles so multi-crop frames upload a
+/// few compact subimages instead of one full canvas or many tiny updates.
+fn merge_dirty_rects(rects: Vec<DirtyRect>, gap: u32) -> Vec<DirtyRect> {
+    let mut merged: Vec<DirtyRect> = Vec::with_capacity(rects.len());
+    for rect in rects {
+        if rect.w == 0 || rect.h == 0 {
+            continue;
+        }
+        let mut next = rect;
+        let mut index = 0;
+        while index < merged.len() {
+            if next.near(merged[index], gap) {
+                next = next.union(merged.swap_remove(index));
+                index = 0;
+            } else {
+                index += 1;
+            }
+        }
+        merged.push(next);
+    }
+    merged
+}
+
+fn crop_color_image(
+    canvas: &[u8],
+    canvas_w: u32,
+    canvas_h: u32,
+    rect: DirtyRect,
+) -> Option<egui::ColorImage> {
+    if rect.w == 0 || rect.h == 0 {
+        return None;
+    }
+    let x = rect.x as usize;
+    let y = rect.y as usize;
+    let w = rect.w as usize;
+    let h = rect.h as usize;
+    let cw = canvas_w as usize;
+    let ch = canvas_h as usize;
+    if x + w > cw || y + h > ch || canvas.len() < cw * ch * 4 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(w * h);
+    for row in y..y + h {
+        let start = (row * cw + x) * 4;
+        let slice = &canvas[start..start + w * 4];
+        let (pixels4, _) = slice.as_chunks::<4>();
+        pixels.extend(
+            pixels4
+                .iter()
+                .map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3])),
+        );
+    }
+    Some(egui::ColorImage::new([w, h], pixels))
+}
+
+fn upload_partial_texture(
+    texture: &mut Option<egui::TextureHandle>,
+    canvas: &[u8],
+    canvas_w: u32,
+    canvas_h: u32,
+    rect: DirtyRect,
+) -> bool {
+    let Some(texture) = texture.as_mut() else {
+        return false;
+    };
+    if texture.size() != [canvas_w as usize, canvas_h as usize] {
+        return false;
+    }
+    if rect.w == 0 || rect.h == 0 {
+        return true;
+    }
+    let Some(image) = crop_color_image(canvas, canvas_w, canvas_h, rect) else {
+        return false;
+    };
+    texture.set_partial(
+        [rect.x as usize, rect.y as usize],
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    true
+}
+
+fn upload_dirty_rects(
+    ctx: &egui::Context,
+    session: &mut ViewerSession,
+    canvas_w: u32,
+    canvas_h: u32,
+    rects: Vec<DirtyRect>,
+) {
+    if rects.is_empty() {
+        return;
+    }
+    if session.background {
+        session.texture_dirty = true;
+        return;
+    }
+    if session.texture_dirty {
+        // The existing texture missed updates while the tab was hidden; a
+        // full upload brings every region back in sync.
+        upload_session_canvas(ctx, session);
+        return;
+    }
+    for rect in merge_dirty_rects(rects, 24) {
+        if !upload_partial_texture(
+            &mut session.texture,
+            &session.canvas_rgba,
+            canvas_w,
+            canvas_h,
+            rect,
+        ) {
+            upload_session_canvas(ctx, session);
+            return;
+        }
     }
 }
 
@@ -12023,14 +12319,19 @@ fn apply_decoded_frame(
         } => {
             session.canvas_rgba = rgba;
             session.frame_size = Some((width, height));
-            upload_session_texture(
-                ctx,
-                session.id,
-                &mut session.texture,
-                width,
-                height,
-                &session.canvas_rgba,
-            );
+            if session.background {
+                session.texture_dirty = true;
+            } else {
+                upload_session_texture(
+                    ctx,
+                    session.id,
+                    &mut session.texture,
+                    width,
+                    height,
+                    &session.canvas_rgba,
+                );
+                session.texture_dirty = false;
+            }
             decoded_any = true;
         }
         frames::DecodedFrame::Crop {
@@ -12045,7 +12346,7 @@ fn apply_decoded_frame(
             session.partial_mode = true;
             if let Some((canvas_w, canvas_h)) = session.frame_size {
                 if screen_width > 0 && screen_height > 0 {
-                    blit_crop_rgba(
+                    if let Some(rect) = blit_crop_rgba(
                         &mut session.canvas_rgba,
                         canvas_w,
                         canvas_h,
@@ -12056,16 +12357,10 @@ fn apply_decoded_frame(
                         y,
                         screen_width,
                         screen_height,
-                    );
-                    upload_session_texture(
-                        ctx,
-                        session.id,
-                        &mut session.texture,
-                        canvas_w,
-                        canvas_h,
-                        &session.canvas_rgba,
-                    );
-                    decoded_any = true;
+                    ) {
+                        upload_dirty_rects(ctx, session, canvas_w, canvas_h, vec![rect]);
+                        decoded_any = true;
+                    }
                 }
             }
         }
@@ -12077,9 +12372,9 @@ fn apply_decoded_frame(
             session.partial_mode = true;
             if let Some((canvas_w, canvas_h)) = session.frame_size {
                 if screen_width > 0 && screen_height > 0 {
-                    let mut any = false;
+                    let mut dirty = Vec::new();
                     for crop in crops {
-                        blit_crop_rgba(
+                        if let Some(rect) = blit_crop_rgba(
                             &mut session.canvas_rgba,
                             canvas_w,
                             canvas_h,
@@ -12090,18 +12385,12 @@ fn apply_decoded_frame(
                             crop.y,
                             screen_width,
                             screen_height,
-                        );
-                        any = true;
+                        ) {
+                            dirty.push(rect);
+                        }
                     }
-                    if any {
-                        upload_session_texture(
-                            ctx,
-                            session.id,
-                            &mut session.texture,
-                            canvas_w,
-                            canvas_h,
-                            &session.canvas_rgba,
-                        );
+                    if !dirty.is_empty() {
+                        upload_dirty_rects(ctx, session, canvas_w, canvas_h, dirty);
                         decoded_any = true;
                     }
                 }
@@ -12131,9 +12420,9 @@ fn blit_crop_rgba(
     y: u32,
     screen_w: u32,
     screen_h: u32,
-) {
+) -> Option<DirtyRect> {
     if screen_w == 0 || screen_h == 0 || canvas_w == 0 || canvas_h == 0 {
-        return;
+        return None;
     }
     let scale_x = canvas_w as f32 / screen_w as f32;
     let scale_y = canvas_h as f32 / screen_h as f32;
@@ -12148,7 +12437,7 @@ fn blit_crop_rgba(
     let start_y = dst_y.max(0);
     let end_y = (dst_y + src_h).min(ch);
     if start_x >= end_x || start_y >= end_y {
-        return;
+        return None;
     }
     for row in start_y..end_y {
         let src_row = (row - dst_y) as usize;
@@ -12162,6 +12451,12 @@ fn blit_crop_rgba(
                 .copy_from_slice(&source[src_start..src_start + count * 4]);
         }
     }
+    Some(DirtyRect {
+        x: start_x as u32,
+        y: start_y as u32,
+        w: (end_x - start_x) as u32,
+        h: (end_y - start_y) as u32,
+    })
 }
 
 fn panel_bg() -> Color32 {
@@ -15527,6 +15822,97 @@ mod tests {
         assert!(config.auto_start);
         assert_eq!(config.viewer_preset, "quality");
         assert!(!config.minimize_to_tray);
+    }
+
+    #[test]
+    fn partial_crop_blit_reports_clipped_dirty_rect() {
+        let mut canvas = vec![0u8; 4 * 4 * 4];
+        let source: Vec<u8> = (0..(2 * 2 * 4)).map(|i| (i % 251) as u8).collect();
+        let rect = blit_crop_rgba(
+            &mut canvas,
+            4,
+            4,
+            &source,
+            2,
+            2,
+            3,
+            2,
+            4,
+            4,
+        )
+        .expect("visible crop");
+        assert_eq!(
+            rect,
+            DirtyRect {
+                x: 3,
+                y: 2,
+                w: 1,
+                h: 2,
+            }
+        );
+        // Only the visible one-pixel column is written.
+        assert_eq!(&canvas[(2 * 4 + 3) * 4..(2 * 4 + 4) * 4], &source[..4]);
+        assert_eq!(&canvas[(3 * 4 + 3) * 4..(3 * 4 + 4) * 4], &source[8..12]);
+        assert!(canvas[(2 * 4 + 2) * 4..(2 * 4 + 3) * 4]
+            .iter()
+            .all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn offscreen_crop_blit_returns_no_dirty_rect() {
+        let mut canvas = vec![0u8; 4 * 4 * 4];
+        let source = vec![1u8; 2 * 2 * 4];
+        assert_eq!(
+            blit_crop_rgba(&mut canvas, 4, 4, &source, 2, 2, 4, 4, 4, 4),
+            None
+        );
+        assert!(canvas.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn dirty_rects_merge_overlapping_and_nearby_regions() {
+        let merged = merge_dirty_rects(
+            vec![
+                DirtyRect { x: 0, y: 0, w: 4, h: 4 },
+                DirtyRect { x: 10, y: 0, w: 4, h: 4 },
+                DirtyRect { x: 40, y: 0, w: 4, h: 4 },
+                DirtyRect { x: 42, y: 3, w: 4, h: 4 },
+            ],
+            8,
+        );
+        assert_eq!(
+            merged,
+            vec![
+                DirtyRect { x: 0, y: 0, w: 14, h: 4 },
+                DirtyRect { x: 40, y: 0, w: 6, h: 7 },
+            ]
+        );
+    }
+
+    #[test]
+    fn crop_color_image_extracts_only_the_dirty_rows() {
+        let mut canvas = vec![0u8; 3 * 3 * 4];
+        for y in 0..3 {
+            for x in 0..3 {
+                let i = (y * 3 + x) * 4;
+                canvas[i] = x as u8;
+                canvas[i + 1] = y as u8;
+                canvas[i + 2] = (x + y) as u8;
+                canvas[i + 3] = 255;
+            }
+        }
+        let image = crop_color_image(
+            &canvas,
+            3,
+            3,
+            DirtyRect { x: 1, y: 1, w: 2, h: 2 },
+        )
+        .expect("subimage");
+        assert_eq!(image.size, [2, 2]);
+        assert_eq!(image.pixels[0].to_array(), [1, 1, 2, 255]);
+        assert_eq!(image.pixels[1].to_array(), [2, 1, 3, 255]);
+        assert_eq!(image.pixels[2].to_array(), [1, 2, 3, 255]);
+        assert_eq!(image.pixels[3].to_array(), [2, 2, 4, 255]);
     }
 
     #[test]

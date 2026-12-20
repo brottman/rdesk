@@ -178,8 +178,8 @@ lock/sign-in screen and follow the active desktop session.
   control; additional viewers join view-only. The host can turn the setting off
   to allow only one session.
 - **Session tabs**: keep several remote connections open and switch between
-  them; background tabs stay connected without decoding frames. Middle-click a
-  tab to close it. Right-click a tab or a Home device chip for **Open CLI**,
+  them; background tabs stay connected at a low 5 fps update rate without
+  uploading textures until selected again. Middle-click a tab to close it. Right-click a tab or a Home device chip for **Open CLI**,
   **Open files**, **Copy device ID**, **Update host now**, **Forget saved
   password**, **Install Windows updates**, or **Restart machine**.
 - **Full-window viewer** with a compact status bar, viewer **Controls** menu,
@@ -766,6 +766,13 @@ Windows-only.
   path. If an advertised hardware H.264 stream does not produce a usable first
   frame, the viewer requests a keyframe and then switches the session back to
   JPEG automatically.
+- **Texture updates and idle repaint:** dirty-region crops update only the
+  changed texture rectangles (`TextureHandle::set_partial`) instead of
+  rebuilding and uploading the whole canvas, and opaque captured frames use a
+  direct premultiplied upload. Hidden tabs stream at 5 fps and skip GPU uploads
+  until reselected; viewer/host events wake egui immediately, and the fast UI
+  tick is reserved for spinners, reconnects, and first-frame waits instead of
+  running continuously during an idle connected desktop.
 - **UAC secure desktop, the lock screen, and some protected content cannot be
   captured by the portable host.** The installed service agent (desktop-following
   DXGI/GDI) can capture them.

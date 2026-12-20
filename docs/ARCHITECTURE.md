@@ -320,9 +320,12 @@ behavior.
    - a 2-second ping timer.
 4. Frames are forwarded through a bounded channel. JPEG decompression and crop parsing
    run on a per-session background worker; the egui thread only applies decoded RGBA
-   buffers, blits dirty crops at scaled coordinates, and uploads textures. Full frames
-   replace the texture and invalidate stale in-flight decodes; in full-frame mode only
-   the latest pending frame is kept, so a slow UI drops work instead of growing latency.
+   buffers, blits dirty crops at scaled coordinates, and uploads textures. Dirty crops
+   update only their clipped dirty rectangles with `TextureHandle::set_partial` (merging
+   overlapping or nearby regions), while full frames replace the texture and invalidate
+   stale in-flight decodes; captured frames are opaque so RGBA uploads use premultiplied
+   pixels directly. In full-frame mode only the latest pending frame is kept, so a slow
+   UI drops work instead of growing latency.
 5. When the host sends `VideoMode { enabled: true }`, a dedicated per-session H.264
    worker decodes Annex B access units with bundled OpenH264 in order, converting YUV
    to RGBA for the egui texture while the network reader keeps handling pings, stats,
@@ -332,8 +335,14 @@ behavior.
    hardware encoder keep the JPEG crop path and a decoder error can renegotiate to JPEG.
 6. All viewer sessions share one small Tokio runtime instead of creating a multi-thread
    runtime per session; only the per-session JPEG and H.264 decode workers are dedicated
-   threads. On exit, the session task cancels the connection, releases held input, and
-   removes only that tab from the viewer list. Other tabs keep their connections.
+   threads. Background tabs send `Start` at 5 fps, keep compositing decoded frames into
+   their CPU canvas, and skip texture uploads (uploading the canvas once when selected).
+   Selecting a tab restores the full preset rate and requests a fresh H.264 keyframe.
+   Viewer events, host events, service events, and decode workers wake egui with
+   `request_repaint`, and the fast 16 ms UI tick is limited to pending/reconnecting/
+   first-frame spinner states; otherwise the UI polls timers at 100 ms. On exit, the
+   session task cancels the connection, releases held input, and removes only that tab
+   from the viewer list. Other tabs keep their connections.
 
 ### File transfer
 

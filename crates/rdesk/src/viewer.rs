@@ -126,6 +126,26 @@ pub enum ViewerEvent {
     Closed(String),
 }
 
+#[derive(Clone)]
+struct EventSender {
+    tx: mpsc::UnboundedSender<ViewerEvent>,
+    ctx: Option<egui::Context>,
+}
+
+impl EventSender {
+    /// Send an event and wake the egui UI immediately so the app can process
+    /// it without waiting for a periodic repaint tick.
+    fn send(&self, event: ViewerEvent) -> bool {
+        let sent = self.tx.send(event).is_ok();
+        if sent {
+            if let Some(ctx) = self.ctx.as_ref() {
+                ctx.request_repaint();
+            }
+        }
+        sent
+    }
+}
+
 enum VideoJob {
     Mode {
         enabled: bool,
@@ -344,6 +364,7 @@ fn viewer_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
         .map_err(Clone::clone)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     target: String,
     password: String,
@@ -351,8 +372,14 @@ pub fn start(
     resume_token: Option<String>,
     tools_only: bool,
     view_only: bool,
+    background: bool,
+    wake: Option<egui::Context>,
 ) -> (ViewerHandle, mpsc::UnboundedReceiver<ViewerEvent>) {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let events = EventSender {
+        tx: event_tx,
+        ctx: wake,
+    };
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
     let gate = Arc::new(FlowGate::new(4));
@@ -360,6 +387,7 @@ pub fn start(
     let spawn_gate = gate.clone();
     match viewer_runtime() {
         Ok(runtime) => {
+            let task_events = events.clone();
             runtime.spawn(async move {
                 let result = run_viewer(
                     &target,
@@ -368,8 +396,9 @@ pub fn start(
                     resume_token.as_deref(),
                     tools_only,
                     view_only,
+                    background,
                     command_rx,
-                    event_tx.clone(),
+                    task_events.clone(),
                     thread_cancel.clone(),
                     spawn_gate.clone(),
                 )
@@ -377,12 +406,13 @@ pub fn start(
                 if !thread_cancel.is_cancelled() {
                     match result {
                         Ok(()) => {
-                            let _ = event_tx.send(ViewerEvent::Closed("Disconnected".to_string()));
+                            task_events.send(ViewerEvent::Closed("Disconnected".to_string()));
                         }
                         Err(err) => {
-                            let _ = event_tx.send(ViewerEvent::Error(err));
-                            let _ =
-                                event_tx.send(ViewerEvent::Closed("Connection ended".to_string()));
+                            task_events.send(ViewerEvent::Error(err));
+                            task_events.send(ViewerEvent::Closed(
+                                "Connection ended".to_string(),
+                            ));
                         }
                     }
                 }
@@ -391,8 +421,8 @@ pub fn start(
         }
         Err(err) => {
             spawn_gate.close();
-            let _ = event_tx.send(ViewerEvent::Error(err));
-            let _ = event_tx.send(ViewerEvent::Closed("Connection ended".to_string()));
+            events.send(ViewerEvent::Error(err));
+            events.send(ViewerEvent::Closed("Connection ended".to_string()));
         }
     }
     (
@@ -463,8 +493,9 @@ async fn run_viewer(
     resume_token: Option<&str>,
     tools_only: bool,
     view_only: bool,
+    background: bool,
     mut commands: mpsc::UnboundedReceiver<ViewerCommand>,
-    events: mpsc::UnboundedSender<ViewerEvent>,
+    events: EventSender,
     cancel: CancellationToken,
     gate: Arc<FlowGate>,
 ) -> Result<(), String> {
@@ -527,7 +558,9 @@ async fn run_viewer(
         write_client_message(&mut writer, &channel, &ClientMsg::OpenTools).await?;
     } else {
         let start = ClientMsg::Start {
-            fps: settings.fps,
+            // Background tabs only need occasional screen updates; the active
+            // tab restores the full preset rate when selected.
+            fps: if background { 5 } else { settings.fps },
             quality,
             max_width,
             name: util::sanitize_label(&util::hostname(), 64),

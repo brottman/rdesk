@@ -247,8 +247,16 @@ fn load_connection_config() -> Result<Config, String> {
 fn open_tools(options: &Options, target: &str) -> Result<Connection, String> {
     let password = resolve_password(options)?;
     let config = load_connection_config()?;
-    let (mut handle, mut events) =
-        viewer::start(target.to_string(), password, config, None, true, false);
+    let (mut handle, mut events) = viewer::start(
+        target.to_string(),
+        password,
+        config,
+        None,
+        true,
+        false,
+        false,
+        None,
+    );
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     loop {
         match events.try_recv() {

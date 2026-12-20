@@ -41,6 +41,24 @@ pub enum HostEvent {
 }
 
 #[derive(Clone)]
+struct HostEventSender {
+    tx: mpsc::UnboundedSender<HostEvent>,
+    ctx: Option<egui::Context>,
+}
+
+impl HostEventSender {
+    fn send(&self, event: HostEvent) -> bool {
+        let sent = self.tx.send(event).is_ok();
+        if sent {
+            if let Some(ctx) = self.ctx.as_ref() {
+                ctx.request_repaint();
+            }
+        }
+        sent
+    }
+}
+
+#[derive(Clone)]
 pub struct HostLaunch {
     pub id: String,
     pub password: String,
@@ -66,7 +84,12 @@ impl HostHandle {
     pub fn start(
         launch: HostLaunch,
         events: mpsc::UnboundedSender<HostEvent>,
+        wake: Option<egui::Context>,
     ) -> Result<(Self, u16), String> {
+        let events = HostEventSender {
+            tx: events,
+            ctx: wake,
+        };
         let cancel = CancellationToken::new();
         let thread_cancel = cancel.clone();
         let password = Arc::new(Mutex::new(launch.password.clone()));
@@ -169,58 +192,58 @@ impl Drop for HostHandle {
 }
 
 struct ChannelHostEvents {
-    tx: mpsc::UnboundedSender<HostEvent>,
+    events: HostEventSender,
 }
 
 impl HostEvents for ChannelHostEvents {
     fn log(&self, message: String) {
-        let _ = self.tx.send(HostEvent::Log(message));
+        self.events.send(HostEvent::Log(message));
     }
 
     fn error(&self, message: String) {
-        let _ = self.tx.send(HostEvent::Error(message));
+        self.events.send(HostEvent::Error(message));
     }
 
     fn status(&self, update: HostStatusUpdate) {
-        let _ = self.tx.send(HostEvent::Status(update));
+        self.events.send(HostEvent::Status(update));
     }
 
     fn indicator(&self, update: HostIndicatorUpdate) {
-        let _ = self.tx.send(HostEvent::Indicator(update));
+        self.events.send(HostEvent::Indicator(update));
     }
 
     fn open_approval(&self, request: ApprovalRequest) -> Result<oneshot::Receiver<bool>, String> {
         let (sender, receiver) = oneshot::channel();
-        self.tx
-            .send(HostEvent::Approval {
-                request_id: request.request_id,
-                peer: request.peer,
-                name: request.name,
-                code: request.code,
-                decision: sender,
-            })
-            .map_err(|_| "the UI is no longer listening for approvals".to_string())?;
-        Ok(receiver)
+        if self.events.send(HostEvent::Approval {
+            request_id: request.request_id,
+            peer: request.peer,
+            name: request.name,
+            code: request.code,
+            decision: sender,
+        }) {
+            Ok(receiver)
+        } else {
+            Err("the UI is no longer listening for approvals".to_string())
+        }
     }
 
     fn close_approval(&self, request_id: &str) {
-        let _ = self
-            .tx
+        self.events
             .send(HostEvent::ApprovalClosed(request_id.to_string()));
     }
 
     fn request_update(&self) -> Result<(), String> {
         #[cfg(windows)]
         {
-            let tx = self.tx.clone();
+            let events = self.events.clone();
             std::thread::spawn(move || match crate::updates::install_remote_update() {
                 Ok(message) => {
-                    let _ = tx.send(HostEvent::Log(format!("remote update: {message}")));
-                    let _ = tx.send(HostEvent::UpdateInstalling(message));
+                    events.send(HostEvent::Log(format!("remote update: {message}")));
+                    events.send(HostEvent::UpdateInstalling(message));
                 }
                 Err(err) => {
-                    let _ = tx.send(HostEvent::Log(format!("remote update failed: {err}")));
-                    let _ = tx.send(HostEvent::Error(format!("Remote update failed: {err}")));
+                    events.send(HostEvent::Log(format!("remote update failed: {err}")));
+                    events.send(HostEvent::Error(format!("Remote update failed: {err}")));
                 }
             });
             Ok(())
@@ -241,7 +264,7 @@ impl HostEvents for ChannelHostEvents {
     fn request_windows_update(&self) -> Result<String, String> {
         let message =
             "Windows Update requires the installed rDesk Windows service on this host".to_string();
-        let _ = self.tx.send(HostEvent::Log(format!(
+        self.events.send(HostEvent::Log(format!(
             "Windows Update rejected: {message}"
         )));
         Err(message)
@@ -249,20 +272,20 @@ impl HostEvents for ChannelHostEvents {
 }
 
 struct ChannelRelayEvents {
-    tx: mpsc::UnboundedSender<HostEvent>,
+    events: HostEventSender,
 }
 
 impl RelayHostEvents for ChannelRelayEvents {
     fn online(&self, online: bool) {
-        let _ = self.tx.send(HostEvent::Relay(online));
+        self.events.send(HostEvent::Relay(online));
     }
 
     fn log(&self, message: String) {
-        let _ = self.tx.send(HostEvent::Log(message));
+        self.events.send(HostEvent::Log(message));
     }
 
     fn error(&self, message: String) {
-        let _ = self.tx.send(HostEvent::Error(message));
+        self.events.send(HostEvent::Error(message));
     }
 }
 
@@ -278,7 +301,7 @@ async fn run_host(
     launch: HostLaunch,
     listener: TcpListener,
     cancel: CancellationToken,
-    event_tx: mpsc::UnboundedSender<HostEvent>,
+    event_tx: HostEventSender,
     password: Arc<Mutex<String>>,
     master_password: Arc<Mutex<Option<String>>>,
     allow_multiple: Arc<AtomicBool>,
@@ -286,7 +309,7 @@ async fn run_host(
     let active: Arc<Mutex<Vec<ActiveSession>>> = Arc::new(Mutex::new(Vec::new()));
     let next_id = Arc::new(AtomicU64::new(1));
     let events: Arc<dyn HostEvents> = Arc::new(ChannelHostEvents {
-        tx: event_tx.clone(),
+        events: event_tx.clone(),
     });
 
     let allow_input = Arc::new(AtomicBool::new(launch.allow_input));
@@ -312,7 +335,7 @@ async fn run_host(
     let (relay_tx, mut relay_rx) = mpsc::channel::<(BoxedIo, String)>(4);
     if let Some(relay_cfg) = launch.relay.clone() {
         let relay_events: Arc<dyn RelayHostEvents> = Arc::new(ChannelRelayEvents {
-            tx: event_tx.clone(),
+            events: event_tx.clone(),
         });
         let relay_token = cancel.child_token();
         let relay_id = launch.id.clone();
@@ -421,7 +444,7 @@ async fn run_host(
         session.cancel.cancel();
     }
     events.status(HostStatusUpdate::Stopped);
-    let _ = event_tx.send(HostEvent::Relay(false));
+    event_tx.send(HostEvent::Relay(false));
 }
 
 #[derive(Clone)]
