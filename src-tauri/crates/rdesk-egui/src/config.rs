@@ -61,6 +61,11 @@ pub struct EguiConfig {
     pub auto_start: bool,
     /// Desktop only: closing the window hides it to the tray instead of quitting.
     pub minimize_to_tray: bool,
+    /// Whether the user explicitly opted into hiding on close. Older configs
+    /// defaulted `minimize_to_tray` to true before this switch existed; they
+    /// are migrated back to closing the window until the user turns it on.
+    #[serde(default)]
+    pub minimize_to_tray_explicit: bool,
     /// Whether the first-run master-password prompt has been answered.
     pub master_password_set: bool,
     /// SHA-256 hex of the baked master password that was last applied.
@@ -107,7 +112,8 @@ impl Default for EguiConfig {
             monitor_index: 0,
             allow_multiple_viewers: true,
             auto_start: false,
-            minimize_to_tray: true,
+            minimize_to_tray: false,
+            minimize_to_tray_explicit: false,
             master_password_set: baked_master.is_some(),
             master_password_seed: baked_master.map(sha256_hex).unwrap_or_default(),
             latest_published_version: String::new(),
@@ -137,6 +143,9 @@ impl EguiConfig {
         }
         if !self.master_password.is_empty() {
             self.master_password_set = true;
+        }
+        if !self.minimize_to_tray_explicit {
+            self.minimize_to_tray = false;
         }
         if self.host_port < 1024 {
             self.host_port = 47100;
@@ -698,11 +707,31 @@ mod tests {
     #[test]
     fn first_run_and_tray_defaults_are_stable() {
         let config = EguiConfig::default();
-        assert!(config.minimize_to_tray);
+        assert!(!config.minimize_to_tray);
+        assert!(!config.minimize_to_tray_explicit);
         assert!(!config.auto_start);
         assert_eq!(
             config.master_password_set,
             rdesk_core::baked_master_password().is_some()
         );
+    }
+
+    #[test]
+    fn legacy_minimize_to_tray_requires_explicit_opt_in() {
+        let mut legacy = EguiConfig {
+            minimize_to_tray: true,
+            minimize_to_tray_explicit: false,
+            ..Default::default()
+        };
+        legacy = legacy.validate();
+        assert!(!legacy.minimize_to_tray);
+
+        let mut opted_in = EguiConfig {
+            minimize_to_tray: true,
+            minimize_to_tray_explicit: true,
+            ..Default::default()
+        };
+        opted_in = opted_in.validate();
+        assert!(opted_in.minimize_to_tray);
     }
 }

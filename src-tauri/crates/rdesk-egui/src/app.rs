@@ -8155,12 +8155,17 @@ impl RdeskApp {
                         });
                     },
                 );
+                let mut minimize_to_tray = self.config.minimize_to_tray;
                 settings_switch_row(
                     ui,
                     "Minimize to tray on close",
                     "Hide the window instead of quitting; reopen or quit from the tray icon.",
-                    &mut self.config.minimize_to_tray,
+                    &mut minimize_to_tray,
                 );
+                if minimize_to_tray != self.config.minimize_to_tray {
+                    self.config.minimize_to_tray = minimize_to_tray;
+                    self.config.minimize_to_tray_explicit = true;
+                }
                 let service_mode = self.service_mode;
                 settings_row(
                     ui,
