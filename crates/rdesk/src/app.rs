@@ -18,6 +18,7 @@ use rdesk_core::relay::RelayDevice;
 use rdesk_core::util;
 
 use crate::config::{self, AddressEntry, Config, SavedPlace};
+use crate::frames;
 use crate::host::{HostEvent, HostHandle, HostLaunch};
 use crate::icons::Icon as LucideIcon;
 use crate::secrets::{self, SavedDevice, SavedLogin};
@@ -848,6 +849,9 @@ struct ViewerSession {
     frame_size: Option<(u32, u32)>,
     pending_frames: VecDeque<Vec<u8>>,
     pending_rgba: Option<(u32, u32, Vec<u8>)>,
+    frame_decoder: Option<frames::FrameDecoder>,
+    decode_in_flight: usize,
+    decode_epoch: u64,
     canvas_rgba: Vec<u8>,
     partial_mode: bool,
     cursor_overlay: bool,
@@ -3787,6 +3791,9 @@ impl RdeskApp {
                     frame_size: Some((hello.width, hello.height)),
                     pending_frames: VecDeque::new(),
                     pending_rgba: None,
+                    frame_decoder: None,
+                    decode_in_flight: 0,
+                    decode_epoch: 0,
                     canvas_rgba: Vec::new(),
                     partial_mode: false,
                     cursor_overlay: false,
@@ -4036,6 +4043,7 @@ impl RdeskApp {
                     session.first_frame_jpeg_fallback_sent = false;
                     session.pending_frames.clear();
                     session.pending_rgba = None;
+                    session.decode_epoch = session.decode_epoch.wrapping_add(1);
                     session.partial_mode = false;
                     session.cursor_overlay = false;
                     session.cursor_shape = "default".to_string();
@@ -4094,6 +4102,7 @@ impl RdeskApp {
                         session.auto_dropped = session.auto_dropped.saturating_add(dropped);
                         session.pending_frames.clear();
                     }
+                    session.decode_epoch = session.decode_epoch.wrapping_add(1);
                     session.pending_frames.push_back(bytes);
                 }
                 true
@@ -4119,6 +4128,7 @@ impl RdeskApp {
                 let mut fallback_message = false;
                 {
                     let session = &mut self.sessions[index];
+                    session.decode_epoch = session.decode_epoch.wrapping_add(1);
                     if enabled {
                         if session.video_fallback {
                             session.video_requested = false;
@@ -4175,6 +4185,7 @@ impl RdeskApp {
                 session.video_empty_before = false;
                 session.video_fallback = true;
                 session.pending_frames.clear();
+                session.decode_epoch = session.decode_epoch.wrapping_add(1);
                 let preset = session.quality_choice.unwrap_or(session.auto_preset);
                 if let Some(handle) = session.handle.as_ref() {
                     handle.send(ClientMsg::ViewerLog {
@@ -4464,6 +4475,7 @@ impl RdeskApp {
             session.video_codec.clear();
             session.pending_frames.clear();
             session.pending_rgba = None;
+            session.decode_epoch = session.decode_epoch.wrapping_add(1);
             session.partial_mode = false;
             session.secure_desktop = false;
             session.was_secure_desktop = false;
@@ -4555,6 +4567,7 @@ impl RdeskApp {
             session.video_codec.clear();
             session.pending_frames.clear();
             session.pending_rgba = None;
+            session.decode_epoch = session.decode_epoch.wrapping_add(1);
             session.partial_mode = false;
             if session.sign_in_open {
                 session.close_sign_in();
@@ -5331,173 +5344,42 @@ impl RdeskApp {
     }
 
     fn decode_pending_frames(&mut self, ctx: &egui::Context) {
+        const MAX_DECODE_JOBS: usize = 4;
         for session in &mut self.sessions {
-            let mut decoded_any = false;
-            let started = Instant::now();
-            if let Some((width, height, rgba)) = session.pending_rgba.take() {
-                session.canvas_rgba = rgba;
-                let texture = &mut session.texture;
-                upload_session_texture(
-                    ctx,
-                    session.id,
-                    texture,
-                    width,
-                    height,
-                    &session.canvas_rgba,
-                );
-                session.frame_size = Some((width, height));
-                decoded_any = true;
-            }
-            let frames: Vec<Vec<u8>> = session.pending_frames.drain(..).collect();
-            for bytes in frames {
-                let has_header = bytes.len() >= rdesk_core::protocol::FRAME_HEADER_LEN
-                    && u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-                        == rdesk_core::protocol::FRAME_MAGIC;
-                if !has_header {
-                    let Ok(image) = image::load_from_memory(&bytes) else {
-                        continue;
-                    };
-                    let rgba = image.to_rgba8();
-                    let (width, height) = rgba.dimensions();
-                    session.canvas_rgba = rgba.into_raw();
-                    let texture = &mut session.texture;
-                    upload_session_texture(
-                        ctx,
-                        session.id,
-                        texture,
-                        width,
-                        height,
-                        &session.canvas_rgba,
-                    );
-                    session.frame_size = Some((width, height));
-                    decoded_any = true;
-                    continue;
-                }
-                let flags = bytes[4];
-                let partial = flags & rdesk_core::protocol::FRAME_FLAG_PARTIAL != 0;
-                let multi = flags & rdesk_core::protocol::FRAME_FLAG_MULTI != 0;
-                let screen_w = u16::from_be_bytes([bytes[14], bytes[15]]) as u32;
-                let screen_h = u16::from_be_bytes([bytes[16], bytes[17]]) as u32;
-                if multi {
-                    session.partial_mode = true;
-                    if session.frame_size.is_some()
-                        && screen_w > 0
-                        && screen_h > 0
-                        && bytes.len() >= rdesk_core::protocol::FRAME_HEADER_LEN + 2
-                    {
-                        let count = u16::from_be_bytes([
-                            bytes[rdesk_core::protocol::FRAME_HEADER_LEN],
-                            bytes[rdesk_core::protocol::FRAME_HEADER_LEN + 1],
-                        ]) as usize;
-                        let mut offset = rdesk_core::protocol::FRAME_HEADER_LEN + 2;
-                        for _ in 0..count {
-                            if offset + 12 > bytes.len() {
-                                break;
-                            }
-                            let crop_x =
-                                u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) as u32;
-                            let crop_y =
-                                u16::from_be_bytes([bytes[offset + 2], bytes[offset + 3]]) as u32;
-                            let length = u32::from_be_bytes([
-                                bytes[offset + 8],
-                                bytes[offset + 9],
-                                bytes[offset + 10],
-                                bytes[offset + 11],
-                            ]) as usize;
-                            offset += 12;
-                            if length == 0 || offset + length > bytes.len() {
-                                break;
-                            }
-                            if let Ok(image) =
-                                image::load_from_memory(&bytes[offset..offset + length])
-                            {
-                                let rgba = image.to_rgba8();
-                                if let Some((canvas_w, canvas_h)) = session.frame_size {
-                                    blit_crop_rgba(
-                                        &mut session.canvas_rgba,
-                                        canvas_w,
-                                        canvas_h,
-                                        &rgba,
-                                        crop_x,
-                                        crop_y,
-                                        screen_w,
-                                        screen_h,
-                                    );
-                                    decoded_any = true;
-                                }
-                            }
-                            offset += length;
-                        }
-                    }
-                    if decoded_any {
-                        if let Some((canvas_w, canvas_h)) = session.frame_size {
-                            let texture = &mut session.texture;
-                            upload_session_texture(
-                                ctx,
-                                session.id,
-                                texture,
-                                canvas_w,
-                                canvas_h,
-                                &session.canvas_rgba,
-                            );
-                        }
-                    }
-                } else if let Ok(image) =
-                    image::load_from_memory(&bytes[rdesk_core::protocol::FRAME_HEADER_LEN..])
-                {
-                    let rgba = image.to_rgba8();
-                    if partial {
-                        session.partial_mode = true;
-                        if session.frame_size.is_some() && screen_w > 0 && screen_h > 0 {
-                            let crop_x = u16::from_be_bytes([bytes[6], bytes[7]]) as u32;
-                            let crop_y = u16::from_be_bytes([bytes[8], bytes[9]]) as u32;
-                            if let Some((canvas_w, canvas_h)) = session.frame_size {
-                                blit_crop_rgba(
-                                    &mut session.canvas_rgba,
-                                    canvas_w,
-                                    canvas_h,
-                                    &rgba,
-                                    crop_x,
-                                    crop_y,
-                                    screen_w,
-                                    screen_h,
-                                );
-                                let texture = &mut session.texture;
-                                upload_session_texture(
-                                    ctx,
-                                    session.id,
-                                    texture,
-                                    canvas_w,
-                                    canvas_h,
-                                    &session.canvas_rgba,
-                                );
-                                decoded_any = true;
-                            }
-                        }
-                    } else {
-                        let (width, height) = rgba.dimensions();
-                        session.canvas_rgba = rgba.into_raw();
-                        let texture = &mut session.texture;
-                        upload_session_texture(
-                            ctx,
-                            session.id,
-                            texture,
-                            width,
-                            height,
-                            &session.canvas_rgba,
-                        );
-                        session.frame_size = Some((width, height));
-                        decoded_any = true;
-                    }
+            if let Some(decoder) = session.frame_decoder.as_ref() {
+                let results = decoder.drain();
+                for result in results {
+                    session.decode_in_flight = session.decode_in_flight.saturating_sub(1);
+                    apply_decoded_frame(session, ctx, result);
                 }
             }
-            if decoded_any {
-                let elapsed = started.elapsed().as_secs_f64() as f32 * 1000.0;
-                session.auto_decode_ms = if session.auto_decode_ms == 0.0 {
-                    elapsed
-                } else {
-                    session.auto_decode_ms * 0.8 + elapsed * 0.2
+
+            while session.decode_in_flight < MAX_DECODE_JOBS
+                && !session.pending_frames.is_empty()
+            {
+                let bytes = session
+                    .pending_frames
+                    .pop_front()
+                    .expect("pending frame queue checked above");
+                let job = frames::DecodeJob {
+                    epoch: session.decode_epoch,
+                    bytes,
+                    has_canvas: session.frame_size.is_some() && !session.canvas_rgba.is_empty(),
                 };
+                if session.frame_decoder.is_none() {
+                    session.frame_decoder = frames::FrameDecoder::spawn(ctx.clone());
+                }
+                if let Some(decoder) = session.frame_decoder.as_ref() {
+                    if decoder.submit(job) {
+                        session.decode_in_flight += 1;
+                        continue;
+                    }
+                    break;
+                }
+                // Spawning the decoder thread failed; decode synchronously
+                // rather than dropping the frame.
+                let result = frames::decode_job(job);
+                apply_decoded_frame(session, ctx, result);
             }
         }
     }
@@ -5601,6 +5483,7 @@ impl RdeskApp {
                     session.video_generation_frames = 0;
                     session.video_empty_before = false;
                     session.pending_frames.clear();
+                    session.decode_epoch = session.decode_epoch.wrapping_add(1);
                     let preset = session.quality_choice.unwrap_or(session.auto_preset);
                     if let Some(handle) = session.handle.as_ref() {
                         handle.send(ClientMsg::ViewerLog {
@@ -12123,12 +12006,127 @@ fn upload_session_texture(
     }
 }
 
+fn apply_decoded_frame(
+    session: &mut ViewerSession,
+    ctx: &egui::Context,
+    result: frames::DecodeResult,
+) {
+    if result.epoch != session.decode_epoch {
+        return;
+    }
+    let mut decoded_any = false;
+    match result.frame {
+        frames::DecodedFrame::Full {
+            width,
+            height,
+            rgba,
+        } => {
+            session.canvas_rgba = rgba;
+            session.frame_size = Some((width, height));
+            upload_session_texture(
+                ctx,
+                session.id,
+                &mut session.texture,
+                width,
+                height,
+                &session.canvas_rgba,
+            );
+            decoded_any = true;
+        }
+        frames::DecodedFrame::Crop {
+            width,
+            height,
+            x,
+            y,
+            screen_width,
+            screen_height,
+            rgba,
+        } => {
+            session.partial_mode = true;
+            if let Some((canvas_w, canvas_h)) = session.frame_size {
+                if screen_width > 0 && screen_height > 0 {
+                    blit_crop_rgba(
+                        &mut session.canvas_rgba,
+                        canvas_w,
+                        canvas_h,
+                        &rgba,
+                        width,
+                        height,
+                        x,
+                        y,
+                        screen_width,
+                        screen_height,
+                    );
+                    upload_session_texture(
+                        ctx,
+                        session.id,
+                        &mut session.texture,
+                        canvas_w,
+                        canvas_h,
+                        &session.canvas_rgba,
+                    );
+                    decoded_any = true;
+                }
+            }
+        }
+        frames::DecodedFrame::Multi {
+            screen_width,
+            screen_height,
+            crops,
+        } => {
+            session.partial_mode = true;
+            if let Some((canvas_w, canvas_h)) = session.frame_size {
+                if screen_width > 0 && screen_height > 0 {
+                    let mut any = false;
+                    for crop in crops {
+                        blit_crop_rgba(
+                            &mut session.canvas_rgba,
+                            canvas_w,
+                            canvas_h,
+                            &crop.rgba,
+                            crop.width,
+                            crop.height,
+                            crop.x,
+                            crop.y,
+                            screen_width,
+                            screen_height,
+                        );
+                        any = true;
+                    }
+                    if any {
+                        upload_session_texture(
+                            ctx,
+                            session.id,
+                            &mut session.texture,
+                            canvas_w,
+                            canvas_h,
+                            &session.canvas_rgba,
+                        );
+                        decoded_any = true;
+                    }
+                }
+            }
+        }
+        frames::DecodedFrame::Invalid => {}
+    }
+    if decoded_any {
+        let elapsed = result.decode_ms;
+        session.auto_decode_ms = if session.auto_decode_ms == 0.0 {
+            elapsed
+        } else {
+            session.auto_decode_ms * 0.8 + elapsed * 0.2
+        };
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn blit_crop_rgba(
     canvas: &mut [u8],
     canvas_w: u32,
     canvas_h: u32,
-    source: &image::RgbaImage,
+    source: &[u8],
+    source_w: u32,
+    source_h: u32,
     x: u32,
     y: u32,
     screen_w: u32,
@@ -12141,9 +12139,8 @@ fn blit_crop_rgba(
     let scale_y = canvas_h as f32 / screen_h as f32;
     let dst_x = (x as f32 * scale_x).round() as i64;
     let dst_y = (y as f32 * scale_y).round() as i64;
-    let src_w = source.width() as i64;
-    let src_h = source.height() as i64;
-    let src_data = source.as_raw();
+    let src_w = source_w as i64;
+    let src_h = source_h as i64;
     let cw = canvas_w as i64;
     let ch = canvas_h as i64;
     let start_x = dst_x.max(0);
@@ -12160,9 +12157,9 @@ fn blit_crop_rgba(
         let count = (end_x - start_x) as usize;
         let src_start = (src_row * src_w as usize + src_col0) * 4;
         let dst_start = (dst_row * canvas_w as usize + start_x as usize) * 4;
-        if src_start + count * 4 <= src_data.len() && dst_start + count * 4 <= canvas.len() {
+        if src_start + count * 4 <= source.len() && dst_start + count * 4 <= canvas.len() {
             canvas[dst_start..dst_start + count * 4]
-                .copy_from_slice(&src_data[src_start..src_start + count * 4]);
+                .copy_from_slice(&source[src_start..src_start + count * 4]);
         }
     }
 }

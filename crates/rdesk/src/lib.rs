@@ -6,6 +6,7 @@
 pub mod app;
 pub mod cli;
 pub mod config;
+pub mod frames;
 pub mod host;
 pub mod icons;
 #[cfg(target_os = "linux")]

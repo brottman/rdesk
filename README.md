@@ -596,6 +596,7 @@ crates/
   rdesk/                   Native egui/eframe desktop app and UI
     src/app.rs             UI, viewer/controls, host card, dialogs, settings
     src/cli.rs             Headless exec/cli/get tools and file transfers
+    src/frames.rs          Background JPEG decode worker for remote frames
     src/config.rs          Local config, address book, migration
     src/host.rs            In-process host lifecycle and status bridge
     src/service.rs         Windows service UI pipe (stub on other platforms)

@@ -39,6 +39,7 @@ rDesk is a pure-Rust desktop application with two roles:
 | --- | --- |
 | `crates/rdesk/src/app.rs` | egui layout, home/settings/viewer, dialogs, tray, session tabs |
 | `crates/rdesk/src/cli.rs` | Headless tools connection: `exec`, `cli`, and `get` commands |
+| `crates/rdesk/src/frames.rs` | Background JPEG decode worker and frame-header/crop parsing |
 | `crates/rdesk/src/config.rs` | Config file, address book, validation, migration |
 | `crates/rdesk/src/host.rs` | In-process host listener, session spawning, discovery/relay orchestration |
 | `crates/rdesk/src/viewer.rs` | Viewer TCP/relay connection, frame decoding, input capture |
@@ -317,10 +318,11 @@ behavior.
    - encrypted records from the host (frames → egui texture, stats/pong/input state → UI),
    - pointer/keyboard/quality events → encrypted records,
    - a 2-second ping timer.
-4. Frames are forwarded through a bounded channel. Full frames replace the texture; dirty
-   crops are painted at scaled crop coordinates. In full-frame mode only the latest
-   pending frame is kept while decoding, so a slow UI drops work instead of growing
-   latency.
+4. Frames are forwarded through a bounded channel. JPEG decompression and crop parsing
+   run on a per-session background worker; the egui thread only applies decoded RGBA
+   buffers, blits dirty crops at scaled coordinates, and uploads textures. Full frames
+   replace the texture and invalidate stale in-flight decodes; in full-frame mode only
+   the latest pending frame is kept, so a slow UI drops work instead of growing latency.
 5. When the host sends `VideoMode { enabled: true }`, the viewer decodes Annex B H.264
    access units with bundled OpenH264 in order, converting YUV to RGBA for the egui
    texture. A decode error or keyframe gap discards deltas until the next keyframe and
