@@ -8,6 +8,7 @@
 pub mod app;
 pub mod config;
 pub mod host;
+pub mod icons;
 pub mod secrets;
 pub mod viewer;
 

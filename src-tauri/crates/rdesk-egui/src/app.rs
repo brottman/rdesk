@@ -18,6 +18,7 @@ use rdesk_core::util;
 
 use crate::config::{self, AddressEntry, EguiConfig};
 use crate::host::{HostEvent, HostHandle, HostLaunch};
+use crate::icons::Icon as LucideIcon;
 use crate::secrets::{self, SavedDevice};
 use crate::viewer::{self, ViewerEvent, ViewerHandle, ViewerHello};
 
@@ -292,19 +293,6 @@ fn theme_placeholder() -> Color32 {
     Color32::from_rgb(132, 145, 162) // --placeholder #8491a2
 }
 
-fn tauri_text_input_frame(compact: bool) -> egui::Frame {
-    let (radius, margin) = if compact {
-        (7, Margin::symmetric(10, 8))
-    } else {
-        (9, Margin::symmetric(11, 12))
-    };
-    egui::Frame::new()
-        .fill(theme_input_bg())
-        .stroke(Stroke::new(1.0, theme_input_border()))
-        .corner_radius(CornerRadius::same(radius))
-        .inner_margin(margin)
-}
-
 fn tauri_text_input(
     ui: &mut Ui,
     value: &mut String,
@@ -313,8 +301,74 @@ fn tauri_text_input(
     desired_width: f32,
     compact: bool,
 ) -> egui::Response {
-    let font_size = if compact { 11.5 } else { 13.0 };
-    let response = ui.add(
+    tauri_text_input_shell(
+        ui,
+        value,
+        hint,
+        password,
+        desired_width,
+        compact,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tauri_text_input_shell(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    password: bool,
+    desired_width: f32,
+    compact: bool,
+    leading: Option<(LucideIcon, f32)>,
+    trailing_visibility: Option<&mut bool>,
+) -> egui::Response {
+    let (height, radius, pad_x, gap, font_size, icon_size, action_size) = if compact {
+        (36.0, 7, 9.0, 8.0, 11.5, 16.0, 26.0)
+    } else {
+        (45.0, 9, 11.0, 9.0, 13.0, 17.0, 26.0)
+    };
+    let width = if desired_width.is_infinite() {
+        ui.available_width()
+    } else {
+        desired_width.min(ui.available_width())
+    };
+    let width = width.max(60.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    let painter = ui.painter_at(rect.expand(5.0));
+    painter.rect(
+        rect,
+        CornerRadius::same(radius),
+        theme_input_bg(),
+        Stroke::new(1.0, theme_input_border()),
+        StrokeKind::Inside,
+    );
+    let inner = rect.shrink(1.0);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.set_clip_rect(inner);
+    child.spacing_mut().item_spacing.x = gap;
+    child.add_space(pad_x - 1.0);
+    if let Some((icon, size)) = leading {
+        let (icon_rect, _) = child.allocate_exact_size(egui::vec2(size, size), Sense::hover());
+        icon.draw(
+            &child.painter_at(icon_rect),
+            icon_rect.center(),
+            theme_muted_2(),
+            size,
+        );
+    }
+    let reserve = if trailing_visibility.is_some() {
+        action_size + gap
+    } else {
+        0.0
+    };
+    let text_width = (child.available_width() - reserve).max(20.0);
+    let response = child.add(
         egui::TextEdit::singleline(value)
             .password(password)
             .hint_text(
@@ -322,15 +376,54 @@ fn tauri_text_input(
                     .size(font_size)
                     .color(theme_placeholder()),
             )
-            .desired_width(desired_width)
-            .frame(tauri_text_input_frame(compact))
+            .desired_width(text_width)
+            .min_size(egui::vec2(text_width, 0.0))
+            .frame(egui::Frame::new())
             .font(regular_font(font_size))
             .text_color(theme_text()),
     );
+    if let Some(show) = trailing_visibility {
+        let (action_rect, action_response) =
+            child.allocate_exact_size(egui::vec2(action_size, action_size), Sense::click());
+        let action_hovered = action_response.hovered();
+        if action_hovered {
+            child.painter_at(action_rect).rect_filled(
+                action_rect,
+                CornerRadius::same(5),
+                Color32::from_rgba_unmultiplied(15, 23, 42, 13),
+            );
+        }
+        let icon = if *show {
+            LucideIcon::EyeOff
+        } else {
+            LucideIcon::Eye
+        };
+        icon.draw(
+            &child.painter_at(action_rect),
+            action_rect.center(),
+            if action_hovered {
+                theme_text_soft()
+            } else {
+                theme_muted_2()
+            },
+            icon_size - 1.0,
+        );
+        if action_response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            *show = !*show;
+        }
+    }
     if response.has_focus() {
-        let radius = if compact { 7 } else { 9 };
-        ui.painter_at(response.rect).rect_stroke(
-            response.rect,
+        painter.rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same(radius + 2),
+            Stroke::new(3.0, Color32::from_rgba_unmultiplied(0, 113, 255, 26)),
+            StrokeKind::Middle,
+        );
+        painter.rect_stroke(
+            rect,
             CornerRadius::same(radius),
             Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 113, 255, 158)),
             StrokeKind::Inside,
@@ -376,22 +469,11 @@ fn tauri_combo_icon(
     visuals: &egui::style::WidgetVisuals,
     _is_open: bool,
 ) {
-    let center = rect.center();
-    let color = visuals.fg_stroke.color;
-    let painter = ui.painter_at(rect);
-    painter.line_segment(
-        [
-            center + egui::vec2(-4.2, -2.2),
-            center + egui::vec2(0.0, 2.2),
-        ],
-        Stroke::new(1.4, color),
-    );
-    painter.line_segment(
-        [
-            center + egui::vec2(0.0, 2.2),
-            center + egui::vec2(4.2, -2.2),
-        ],
-        Stroke::new(1.4, color),
+    LucideIcon::ChevronDown.draw(
+        &ui.painter_at(rect),
+        rect.center(),
+        visuals.fg_stroke.color,
+        14.0,
     );
 }
 
@@ -3827,11 +3909,21 @@ impl RdeskApp {
                 }
             });
         ui.add_space(6.0);
-        ui.label(
-            RichText::new("Keys never leave this device in plaintext.")
-                .size(9.5)
-                .color(theme_muted()),
-        );
+        ui.horizontal(|ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+            LucideIcon::LockKeyhole.draw(
+                &ui.painter_at(icon_rect),
+                icon_rect.center(),
+                theme_muted_2(),
+                13.0,
+            );
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new("Keys never leave this device in plaintext.")
+                    .size(9.5)
+                    .color(theme_muted_2()),
+            );
+        });
     }
 
     fn connect_card(&mut self, ui: &mut Ui) {
@@ -3859,13 +3951,15 @@ impl RdeskApp {
                     .size(10.5)
                     .color(theme_muted()),
             );
-            tauri_text_input(
+            tauri_text_input_shell(
                 ui,
                 &mut self.target,
                 "123 456 789  or  192.168.1.20:47100",
                 false,
                 f32::INFINITY,
                 false,
+                Some((LucideIcon::Hash, 17.0)),
+                None,
             );
             ui.horizontal(|ui| {
                 let hint_width = (ui.available_width() - 162.0).clamp(120.0, 270.0);
@@ -3934,12 +4028,11 @@ impl RdeskApp {
 
     fn saved_hosts_list(&mut self, ui: &mut Ui) {
         if self.config.address_book.is_empty() {
-            ui.label(
-                RichText::new(
-                    "No saved hosts yet. Add one in Address Book, or save a recent connection.",
-                )
-                .size(10.5)
-                .color(theme_muted()),
+            home_empty_state(
+                ui,
+                LucideIcon::BookUser,
+                "No saved hosts",
+                "Save hosts in the Address Book, or save a password when connecting, and they appear here.",
             );
             return;
         }
@@ -3954,12 +4047,11 @@ impl RdeskApp {
             .cloned()
             .collect();
         if entries.is_empty() {
-            ui.label(
-                RichText::new(
-                    "No saved hosts yet. Add one in Address Book, or save a recent connection.",
-                )
-                .size(10.5)
-                .color(theme_muted()),
+            home_empty_state(
+                ui,
+                LucideIcon::BookUser,
+                "No saved hosts",
+                "Save hosts in the Address Book, or save a password when connecting, and they appear here.",
             );
             return;
         }
@@ -4081,14 +4173,15 @@ impl RdeskApp {
         let recent: Vec<_> = self.config.recent.iter().take(10).cloned().collect();
         if recent.is_empty() {
             if self.lan_peers.is_empty() {
-                ui.label(
-                    RichText::new(if self.lan_scanning {
+                home_empty_state(
+                    ui,
+                    LucideIcon::History,
+                    if self.lan_scanning {
                         "Looking for devices…"
                     } else {
-                        "No recent hosts yet. Devices you connect to appear here."
-                    })
-                    .size(10.5)
-                    .color(theme_muted()),
+                        "No recent hosts"
+                    },
+                    "Hosts you connect to and devices on your LAN appear here.",
                 );
             }
         } else {
@@ -4456,20 +4549,30 @@ impl RdeskApp {
             }
             ui.add_space(12.0);
             modal_field_label(ui, "Name");
-            let name_response =
-                tauri_text_input(ui, &mut label, "Office PC", false, f32::INFINITY, false);
+            let name_response = tauri_text_input_shell(
+                ui,
+                &mut label,
+                "Office PC",
+                false,
+                f32::INFINITY,
+                false,
+                Some((LucideIcon::BookUser, 15.0)),
+                None,
+            );
             if focus_name {
                 name_response.request_focus();
             }
             ui.add_space(6.0);
             modal_field_label(ui, "Device ID or address");
-            let target_response = tauri_text_input(
+            let target_response = tauri_text_input_shell(
                 ui,
                 &mut target,
                 "123 456 789 or 192.168.1.20:47100",
                 false,
                 f32::INFINITY,
                 false,
+                Some((LucideIcon::Monitor, 15.0)),
+                None,
             );
             if target_response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
             {
@@ -4503,7 +4606,16 @@ impl RdeskApp {
                 } else {
                     "Leave empty to ask each time"
                 };
-                tauri_text_input(ui, &mut password, password_hint, true, f32::INFINITY, false);
+                tauri_text_input_shell(
+                    ui,
+                    &mut password,
+                    password_hint,
+                    true,
+                    f32::INFINITY,
+                    false,
+                    Some((LucideIcon::KeyRound, 15.0)),
+                    None,
+                );
                 if editing && is_saved && !saved_host_id.is_empty() {
                     ui.add_space(4.0);
                     if modal_button(
@@ -4523,7 +4635,15 @@ impl RdeskApp {
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if modal_button(ui, "Save device", ModalButtonKind::Primary, true) {
+                if tauri_button(
+                    ui,
+                    "Save device",
+                    ModalButtonKind::Primary,
+                    true,
+                    ButtonSize::Regular,
+                    ButtonIcon::Save,
+                    0.0,
+                ) {
                     save = true;
                 }
                 if modal_button(ui, "Cancel", ModalButtonKind::Secondary, true) {
@@ -4773,6 +4893,7 @@ impl RdeskApp {
                                             UiIcon::Search,
                                             rect.center(),
                                             theme_muted(),
+                                            15.0,
                                         );
                                         ui.add(
                                             egui::TextEdit::singleline(&mut search_text)
@@ -4793,11 +4914,11 @@ impl RdeskApp {
                                         if !search_text.is_empty()
                                             && tauri_button(
                                                 ui,
-                                                "×",
-                                                ModalButtonKind::Text,
+                                                "",
+                                                ModalButtonKind::Secondary,
                                                 true,
                                                 ButtonSize::Subtle,
-                                                ButtonIcon::None,
+                                                ButtonIcon::X,
                                                 0.0,
                                             )
                                         {
@@ -4841,6 +4962,7 @@ impl RdeskApp {
                             );
                         } else {
                             for entry in visible {
+                                let saved_password = self.has_saved_password(&entry.host_id);
                                 let has_id = !entry.host_id.trim().is_empty();
                                 let target_id = target_host_id(&entry.target);
                                 let target_is_id =
@@ -4886,14 +5008,18 @@ impl RdeskApp {
                                             painter.rect(
                                                 avatar,
                                                 CornerRadius::same(9),
-                                                theme_nav_active(),
-                                                Stroke::new(1.0, theme_border()),
+                                                Color32::from_rgba_unmultiplied(0, 113, 255, 26),
+                                                Stroke::new(
+                                                    1.0,
+                                                    Color32::from_rgba_unmultiplied(0, 113, 255, 51),
+                                                ),
                                                 StrokeKind::Inside,
                                             );
                                             draw_monitor_icon(
                                                 &painter,
                                                 avatar.center(),
-                                                theme_id_color(),
+                                                theme_accent_text(),
+                                                18.0,
                                             );
                                             ui.add_space(4.0);
                                             let info_width = (ui.available_width() - 155.0)
@@ -4904,15 +5030,40 @@ impl RdeskApp {
                                                 |ui| {
                                                     ui.set_width(info_width);
                                                     ui.set_max_width(info_width);
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(&entry.label)
-                                                                .size(12.5)
-                                                                .strong().family(semibold_family())
-                                                                .color(theme_text()),
-                                                        )
-                                                        .truncate(),
-                                                    );
+                                                    ui.horizontal(|ui| {
+                                                        let title_width = info_width
+                                                            - if saved_password { 20.0 } else { 0.0 };
+                                                        ui.allocate_ui_with_layout(
+                                                            egui::vec2(title_width.max(40.0), 0.0),
+                                                            Layout::left_to_right(Align::Center),
+                                                            |ui| {
+                                                                ui.set_max_width(title_width.max(40.0));
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(&entry.label)
+                                                                            .size(12.5)
+                                                                            .strong()
+                                                                            .family(semibold_family())
+                                                                            .color(theme_text()),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                            },
+                                                        );
+                                                        if saved_password {
+                                                            let (key_rect, _) =
+                                                                ui.allocate_exact_size(
+                                                                    egui::vec2(12.0, 12.0),
+                                                                    Sense::hover(),
+                                                                );
+                                                            LucideIcon::KeyRound.draw(
+                                                                &ui.painter_at(key_rect),
+                                                                key_rect.center(),
+                                                                theme_green_text(),
+                                                                12.0,
+                                                            );
+                                                        }
+                                                    });
                                                     ui.add(
                                                         egui::Label::new(
                                                             RichText::new(location)
@@ -5136,7 +5287,6 @@ impl RdeskApp {
     fn settings_identity(&mut self, ui: &mut Ui) {
         let mut copy_id = false;
         let mut new_id = false;
-        let mut toggle_show = false;
         let mut new_password = false;
         settings_card(
             ui,
@@ -5185,25 +5335,16 @@ impl RdeskApp {
                     "Optional fallback. Normal connections are approved on this device.",
                     |ui| {
                         ui.horizontal(|ui| {
-                            tauri_text_input(
+                            tauri_text_input_shell(
                                 ui,
                                 &mut self.config.password,
                                 "",
                                 !self.show_password,
-                                86.0,
+                                150.0,
                                 true,
+                                Some((LucideIcon::LockKeyhole, 16.0)),
+                                Some(&mut self.show_password),
                             );
-                            if ui_icon_button(
-                                ui,
-                                UiIcon::Eye(self.show_password),
-                                if self.show_password {
-                                    "Hide the host password"
-                                } else {
-                                    "Show the host password"
-                                },
-                            ) {
-                                toggle_show = true;
-                            }
                             if tauri_button(
                                 ui,
                                 "Generate",
@@ -5235,9 +5376,6 @@ impl RdeskApp {
         if copy_id {
             ui.ctx().copy_text(format_id(&self.config.id));
             self.toast("ID copied", false);
-        }
-        if toggle_show {
-            self.show_password = !self.show_password;
         }
         if new_id {
             self.settings_confirm = Some(SettingsConfirm::NewId);
@@ -5473,7 +5611,8 @@ impl RdeskApp {
                                 &ui.painter_at(rect),
                                 SettingsIcon::Key,
                                 rect.center(),
-                                theme_muted(),
+                                theme_muted_2(),
+                                22.0,
                             );
                             ui.add_space(3.0);
                             ui.label(
@@ -5512,25 +5651,29 @@ impl RdeskApp {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     let (icon_rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(28.0, 28.0),
+                                        egui::vec2(33.0, 33.0),
                                         Sense::hover(),
                                     );
                                     let painter = ui.painter_at(icon_rect);
                                     painter.rect(
                                         icon_rect,
                                         CornerRadius::same(8),
-                                        theme_nav_active(),
-                                        Stroke::new(1.0, theme_border()),
+                                        Color32::from_rgba_unmultiplied(50, 190, 166, 20),
+                                        Stroke::new(
+                                            1.0,
+                                            Color32::from_rgba_unmultiplied(50, 190, 166, 46),
+                                        ),
                                         StrokeKind::Inside,
                                     );
                                     draw_settings_icon(
                                         &painter,
                                         SettingsIcon::Key,
                                         icon_rect.center(),
-                                        theme_id_color(),
+                                        theme_green_text(),
+                                        17.0,
                                     );
                                     ui.add_space(2.0);
-                                    let text_width = (ui.available_width() - 74.0).max(100.0);
+                                    let text_width = (ui.available_width() - 82.0).max(100.0);
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(text_width, 0.0),
                                         Layout::top_down(Align::Min),
@@ -5588,11 +5731,11 @@ impl RdeskApp {
                 ui.horizontal(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
-                    draw_settings_icon(
+                    LucideIcon::LockKeyhole.draw(
                         &ui.painter_at(rect),
-                        SettingsIcon::Key,
                         rect.center(),
-                        theme_muted(),
+                        theme_muted_2(),
+                        14.0,
                     );
                     ui.add(
                         egui::Label::new(
@@ -5911,7 +6054,7 @@ impl RdeskApp {
             let pending = &mut self.pending_sessions[index];
             egui::Frame::new()
                 .fill(theme_bg())
-                .inner_margin(Margin::symmetric(24, 20))
+                .inner_margin(Margin::symmetric(32, 42))
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -5920,100 +6063,234 @@ impl RdeskApp {
                                 egui::Frame::new()
                                     .fill(theme_panel())
                                     .stroke(Stroke::new(1.0, theme_border()))
-                                    .corner_radius(CornerRadius::same(13))
-                                    .inner_margin(Margin::same(18))
+                                    .corner_radius(CornerRadius::same(16))
+                                    .inner_margin(Margin::symmetric(28, 26))
+                                    .shadow(egui::epaint::Shadow {
+                                        offset: [0, 12],
+                                        blur: 30,
+                                        spread: 0,
+                                        color: Color32::from_rgba_unmultiplied(15, 23, 42, 31),
+                                    })
                                     .show(ui, |ui| {
-                                        ui.set_width(540.0);
+                                        let card_width = 700.0_f32.min(ui.available_width());
+                                        ui.set_width(card_width);
+                                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                        ui.set_width(card_width);
                                         ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 12.0;
+                                            let (icon_rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(40.0, 40.0),
+                                                Sense::hover(),
+                                            );
+                                            let icon_painter = ui.painter_at(icon_rect);
+                                            icon_painter.rect(
+                                                icon_rect,
+                                                CornerRadius::same(11),
+                                                theme_accent_soft(),
+                                                Stroke::new(
+                                                    1.0,
+                                                    Color32::from_rgba_unmultiplied(0, 113, 255, 51),
+                                                ),
+                                                StrokeKind::Inside,
+                                            );
+                                            LucideIcon::Monitor.draw(
+                                                &icon_painter,
+                                                icon_rect.center(),
+                                                theme_accent_text(),
+                                                20.0,
+                                            );
                                             ui.vertical(|ui| {
+                                                ui.add_space(1.0);
                                                 ui.label(
                                                     RichText::new("CONNECTING")
-                                                        .size(9.5)
+                                                        .size(10.5)
                                                         .color(theme_accent_text())
-                                                        .strong().family(semibold_family()),
+                                                        .strong()
+                                                        .family(semibold_family()),
                                                 );
                                                 let title = if pending.hostname.trim().is_empty() {
                                                     pending.target.clone()
                                                 } else {
                                                     pending.hostname.clone()
                                                 };
-                                                ui.label(
-                                                    RichText::new(title)
-                                                        .size(18.0)
-                                                        .strong().family(semibold_family())
-                                                        .color(theme_text()),
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(title)
+                                                            .size(18.0)
+                                                            .strong()
+                                                            .family(semibold_family())
+                                                            .color(theme_text()),
+                                                    )
+                                                    .truncate(),
                                                 );
                                             });
-                                        });
-                                        ui.add_space(8.0);
-                                        egui::Grid::new("pending-facts")
-                                            .num_columns(2)
-                                            .spacing([16.0, 6.0])
-                                            .show(ui, |ui| {
-                                                ui.label(RichText::new("Device").size(10.5).color(theme_muted()));
-                                                ui.label(
-                                                    RichText::new(if pending.hostname.trim().is_empty() {
-                                                        "Resolving…".to_string()
-                                                    } else {
-                                                        pending.hostname.clone()
-                                                    })
-                                                    .size(11.5)
-                                                    .color(theme_text_soft()),
-                                                );
-                                                ui.end_row();
-                                                ui.label(RichText::new("Device ID").size(10.5).color(theme_muted()));
-                                                ui.label(
-                                                    RichText::new(if pending.host_id.trim().is_empty() {
-                                                        "—".to_string()
-                                                    } else {
-                                                        format_id(&pending.host_id)
-                                                    })
-                                                    .size(11.5)
-                                                    .monospace()
-                                                    .color(theme_text_soft()),
-                                                );
-                                                ui.end_row();
-                                                ui.label(RichText::new("Target").size(10.5).color(theme_muted()));
-                                                ui.label(
-                                                    RichText::new(&pending.target)
-                                                        .size(11.5)
-                                                        .color(theme_text_soft()),
-                                                );
-                                                ui.end_row();
-                                                ui.label(RichText::new("Address").size(10.5).color(theme_muted()));
-                                                ui.label(
-                                                    RichText::new(if pending.address.trim().is_empty() {
-                                                        "Resolving…".to_string()
-                                                    } else {
-                                                        pending.address.clone()
-                                                    })
-                                                    .size(11.5)
-                                                    .color(theme_text_soft()),
-                                                );
-                                                ui.end_row();
-                                                ui.label(RichText::new("Quality").size(10.5).color(theme_muted()));
-                                                ui.label(
-                                                    RichText::new(preset.clone())
-                                                        .size(11.5)
-                                                        .color(theme_text_soft()),
-                                                );
-                                                ui.end_row();
-                                                ui.label(RichText::new("Status").size(10.5).color(theme_muted()));
-                                                let approval_pending = pending.phase == PendingPhase::Connecting
-                                                    && pending.approval_code.is_some();
-                                                let status = match pending.phase {
-                                                    PendingPhase::Contacting => "Contacting device…",
-                                                    PendingPhase::Password => "Device reached — enter the password",
-                                                    PendingPhase::Connecting if approval_pending => {
-                                                        "Waiting for the target to accept…"
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    let (close_rect, close_response) = ui
+                                                        .allocate_exact_size(
+                                                            egui::vec2(31.0, 31.0),
+                                                            Sense::click(),
+                                                        );
+                                                    let close_hovered = close_response.hovered();
+                                                    let close_painter = ui.painter_at(close_rect);
+                                                    if close_hovered {
+                                                        close_painter.rect(
+                                                            close_rect,
+                                                            CornerRadius::same(7),
+                                                            theme_hover_bg(),
+                                                            Stroke::new(
+                                                                1.0,
+                                                                theme_row_hover_border(),
+                                                            ),
+                                                            StrokeKind::Inside,
+                                                        );
                                                     }
-                                                    PendingPhase::Connecting => "Authenticating…",
-                                                    PendingPhase::Error => "Connection failed",
-                                                };
-                                                ui.label(
-                                                    RichText::new(status).size(11.5).color(theme_text_soft()),
-                                                );
-                                                ui.end_row();
+                                                    LucideIcon::X.draw(
+                                                        &close_painter,
+                                                        close_rect.center(),
+                                                        if close_hovered {
+                                                            theme_text()
+                                                        } else {
+                                                            theme_muted()
+                                                        },
+                                                        18.0,
+                                                    );
+                                                    if close_response
+                                                        .on_hover_text("Close")
+                                                        .on_hover_cursor(
+                                                            egui::CursorIcon::PointingHand,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action = PendingAction::Close;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(14.0);
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 5))
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                Color32::from_rgba_unmultiplied(15, 23, 42, 31),
+                                            ))
+                                            .corner_radius(CornerRadius::same(11))
+                                            .inner_margin(Margin::same(16))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                egui::Grid::new("pending-facts")
+                                                    .num_columns(2)
+                                                    .spacing([18.0, 8.0])
+                                                    .show(ui, |ui| {
+                                                        ui.label(
+                                                            RichText::new("DEVICE")
+                                                                .size(9.5)
+                                                                .color(theme_muted()),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(
+                                                                if pending.hostname.trim().is_empty() {
+                                                                    "Resolving…".to_string()
+                                                                } else {
+                                                                    pending.hostname.clone()
+                                                                },
+                                                            )
+                                                            .size(13.0)
+                                                            .color(theme_text()),
+                                                        );
+                                                        ui.end_row();
+                                                        ui.label(
+                                                            RichText::new("DEVICE ID")
+                                                                .size(9.5)
+                                                                .color(theme_muted()),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(
+                                                                if pending.host_id.trim().is_empty() {
+                                                                    "—".to_string()
+                                                                } else {
+                                                                    format_id(&pending.host_id)
+                                                                },
+                                                            )
+                                                            .size(13.0)
+                                                            .monospace()
+                                                            .color(theme_text()),
+                                                        );
+                                                        ui.end_row();
+                                                        ui.label(
+                                                            RichText::new("TARGET")
+                                                                .size(9.5)
+                                                                .color(theme_muted()),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(&pending.target)
+                                                                .size(13.0)
+                                                                .color(theme_text()),
+                                                        );
+                                                        ui.end_row();
+                                                        ui.label(
+                                                            RichText::new("ADDRESS")
+                                                                .size(9.5)
+                                                                .color(theme_muted()),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(
+                                                                if pending.address.trim().is_empty() {
+                                                                    "Resolving…".to_string()
+                                                                } else {
+                                                                    pending.address.clone()
+                                                                },
+                                                            )
+                                                            .size(13.0)
+                                                            .color(theme_text()),
+                                                        );
+                                                        ui.end_row();
+                                                        ui.label(
+                                                            RichText::new("QUALITY")
+                                                                .size(9.5)
+                                                                .color(theme_muted()),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(preset.clone())
+                                                                .size(13.0)
+                                                                .color(theme_text()),
+                                                        );
+                                                        ui.end_row();
+                                                        ui.label(
+                                                            RichText::new("STATUS")
+                                                                .size(9.5)
+                                                                .color(theme_muted()),
+                                                        );
+                                                        let approval_pending = pending.phase
+                                                            == PendingPhase::Connecting
+                                                            && pending.approval_code.is_some();
+                                                        let status = match pending.phase {
+                                                            PendingPhase::Contacting => {
+                                                                "Contacting device…"
+                                                            }
+                                                            PendingPhase::Password => {
+                                                                "Device reached — enter the password"
+                                                            }
+                                                            PendingPhase::Connecting
+                                                                if approval_pending =>
+                                                            {
+                                                                "Waiting for the target to accept…"
+                                                            }
+                                                            PendingPhase::Connecting => {
+                                                                "Authenticating…"
+                                                            }
+                                                            PendingPhase::Error => {
+                                                                "Connection failed"
+                                                            }
+                                                        };
+                                                        ui.label(
+                                                            RichText::new(status)
+                                                                .size(13.0)
+                                                                .color(theme_text()),
+                                                        );
+                                                        ui.end_row();
+                                                    });
                                             });
                                         if pending.phase == PendingPhase::Error {
                                             if let Some(error) = pending.error.as_ref() {
@@ -6022,12 +6299,30 @@ impl RdeskApp {
                                             }
                                         }
                                         if pending.phase == PendingPhase::Contacting {
-                                            ui.add_space(6.0);
-                                            ui.label(
-                                                RichText::new(format!("Contacting {}…", pending.target))
-                                                    .size(11.0)
+                                            ui.add_space(8.0);
+                                            ui.horizontal(|ui| {
+                                                let (spinner_rect, _) = ui.allocate_exact_size(
+                                                    egui::vec2(16.0, 16.0),
+                                                    Sense::hover(),
+                                                );
+                                                let time = ui.input(|input| input.time);
+                                                draw_viewer_spinner(
+                                                    &ui.painter_at(spinner_rect),
+                                                    spinner_rect.center(),
+                                                    6.2,
+                                                    theme_accent_text(),
+                                                    time,
+                                                    1.9,
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Contacting {}…",
+                                                        pending.target
+                                                    ))
+                                                    .size(11.5)
                                                     .color(theme_muted()),
-                                            );
+                                                );
+                                            });
                                         }
                                         let approval_pending = pending.phase == PendingPhase::Connecting
                                             && pending.approval_code.is_some();
@@ -6049,59 +6344,50 @@ impl RdeskApp {
                                             PendingPhase::Password | PendingPhase::Error
                                         ) || approval_pending;
                                         if can_enter_password {
-                                            ui.add_space(6.0);
-                                            ui.label(RichText::new("Device password").size(10.5).color(theme_muted()));
-                                            ui.horizontal(|ui| {
-                                                let password_response = tauri_text_input(
-                                                    ui,
-                                                    &mut pending.password,
-                                                    "Enter the device password to connect directly",
-                                                    !pending.show_password,
-                                                    f32::INFINITY,
-                                                    false,
-                                                );
-                                                if password_response.lost_focus()
-                                                    && ui.input(|input| {
-                                                        input.key_pressed(egui::Key::Enter)
-                                                    })
-                                                    && !approval_pending
-                                                {
-                                                    action = if pending.password.trim().is_empty() {
-                                                        PendingAction::AskApproval
-                                                    } else {
-                                                        PendingAction::ConnectPassword
-                                                    };
-                                                }
-                                                if tauri_button(
-                                                    ui,
-                                                    if pending.show_password {
-                                                        "Hide"
-                                                    } else {
-                                                        "Show"
-                                                    },
-                                                    ModalButtonKind::Secondary,
-                                                    true,
-                                                    ButtonSize::Subtle,
-                                                    ButtonIcon::None,
-                                                    0.0,
-                                                ) {
-                                                    pending.show_password = !pending.show_password;
-                                                }
-                                            });
+                                            ui.add_space(12.0);
+                                            ui.label(
+                                                RichText::new("Device password")
+                                                    .size(10.5)
+                                                    .family(medium_family())
+                                                    .color(theme_muted()),
+                                            );
+                                            let password_response = tauri_text_input_shell(
+                                                ui,
+                                                &mut pending.password,
+                                                "Enter the device password to connect directly",
+                                                !pending.show_password,
+                                                f32::INFINITY,
+                                                false,
+                                                Some((LucideIcon::LockKeyhole, 17.0)),
+                                                Some(&mut pending.show_password),
+                                            );
+                                            if password_response.lost_focus()
+                                                && ui.input(|input| {
+                                                    input.key_pressed(egui::Key::Enter)
+                                                })
+                                                && !approval_pending
+                                            {
+                                                action = if pending.password.trim().is_empty() {
+                                                    PendingAction::AskApproval
+                                                } else {
+                                                    PendingAction::ConnectPassword
+                                                };
+                                            }
+                                            ui.add_space(4.0);
                                             ui.label(
                                                 RichText::new(
                                                     "With the host password the host accepts straight away — no approval prompt on the target.",
                                                 )
                                                 .size(10.0)
-                                                .color(theme_muted()),
+                                                .color(theme_muted_2()),
                                             );
-                                            ui.add_space(6.0);
+                                            ui.add_space(12.0);
                                             ui.horizontal(|ui| {
                                                 ui.vertical(|ui| {
                                                     ui.label(
                                                         RichText::new("Remember password")
-                                                            .size(10.5)
-                                                            .strong().family(semibold_family())
+                                                            .size(11.5)
+                                                            .family(medium_family())
                                                             .color(theme_text_soft()),
                                                     );
                                                     ui.label(
@@ -6109,7 +6395,7 @@ impl RdeskApp {
                                                             "Save it after connecting, encrypted at rest on this machine",
                                                         )
                                                         .size(10.0)
-                                                        .color(theme_muted()),
+                                                        .color(theme_muted_2()),
                                                     );
                                                 });
                                                 ui.with_layout(
@@ -6179,23 +6465,44 @@ impl RdeskApp {
                                             if pending.phase == PendingPhase::Connecting
                                                 && !approval_pending
                                             {
-                                                ui.label(
-                                                    RichText::new("Connecting…")
-                                                        .size(11.0)
-                                                        .color(theme_muted()),
-                                                );
+                                                ui.horizontal(|ui| {
+                                                    let (spinner_rect, _) = ui.allocate_exact_size(
+                                                        egui::vec2(16.0, 16.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    let time = ui.input(|input| input.time);
+                                                    draw_viewer_spinner(
+                                                        &ui.painter_at(spinner_rect),
+                                                        spinner_rect.center(),
+                                                        6.2,
+                                                        theme_accent_text(),
+                                                        time,
+                                                        1.9,
+                                                    );
+                                                    ui.label(
+                                                        RichText::new("Connecting…")
+                                                            .size(11.5)
+                                                            .color(theme_muted()),
+                                                    );
+                                                });
                                             }
-                                            if tauri_button(
-                                                ui,
-                                                "Cancel",
-                                                ModalButtonKind::Text,
-                                                true,
-                                                ButtonSize::Regular,
-                                                ButtonIcon::ArrowRight,
-                                                0.0,
-                                            ) {
-                                                action = PendingAction::Close;
-                                            }
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if tauri_button(
+                                                        ui,
+                                                        "Cancel",
+                                                        ModalButtonKind::Text,
+                                                        true,
+                                                        ButtonSize::Regular,
+                                                        ButtonIcon::ArrowRight,
+                                                        0.0,
+                                                    ) {
+                                                        action = PendingAction::Close;
+                                                    }
+                                                },
+                                            );
+                                        });
                                         });
                                     });
                             });
@@ -6583,7 +6890,7 @@ fn session_tab_widget(
     } else {
         theme_muted()
     };
-    draw_monitor_icon(&painter, icon_center, icon_color);
+    draw_monitor_icon(&painter, icon_center, icon_color, 14.0);
     let text_color = if active {
         theme_text()
     } else if response.hovered() {
@@ -6594,18 +6901,21 @@ fn session_tab_widget(
     let text_pos = egui::pos2(rect.left() + 31.0, rect.center().y - galley.size().y / 2.0);
     painter.galley(text_pos, galley, text_color);
     if close_response.hovered() {
-        painter.rect_filled(close_rect, CornerRadius::same(5), theme_hover_bg());
+        painter.rect_filled(
+            close_rect,
+            CornerRadius::same(5),
+            Color32::from_rgba_unmultiplied(15, 23, 42, 23),
+        );
     }
-    painter.text(
+    LucideIcon::X.draw(
+        &painter,
         close_rect.center(),
-        Align2::CENTER_CENTER,
-        "×",
-        egui::FontId::proportional(13.0),
         if close_response.hovered() {
             theme_text()
         } else {
-            theme_muted()
+            theme_muted_2()
         },
+        13.0,
     );
     let close = close_response.clicked() || response.middle_clicked();
     let select = response.clicked() && !close_response.clicked() && !response.middle_clicked();
@@ -6625,70 +6935,129 @@ fn session_tab_plus(ui: &mut Ui) -> bool {
     let hovered = response.hovered();
     let painter = ui.painter_at(rect);
     if hovered {
-        painter.rect_filled(rect, CornerRadius::same(7), theme_hover_bg());
+        painter.rect(
+            rect,
+            CornerRadius::same(7),
+            theme_hover_bg(),
+            Stroke::new(1.0, theme_row_hover_border()),
+            StrokeKind::Inside,
+        );
     }
     let center = rect.center();
-    let color = if hovered { theme_text() } else { theme_muted() };
-    painter.line_segment(
-        [
-            center + egui::vec2(-5.0, 0.0),
-            center + egui::vec2(5.0, 0.0),
-        ],
-        Stroke::new(1.4, color),
-    );
-    painter.line_segment(
-        [
-            center + egui::vec2(0.0, -5.0),
-            center + egui::vec2(0.0, 5.0),
-        ],
-        Stroke::new(1.4, color),
-    );
+    let color = if hovered {
+        theme_text()
+    } else {
+        theme_muted_2()
+    };
+    LucideIcon::Plus.draw(&painter, center, color, 16.0);
     response.on_hover_text("New session").clicked()
+}
+
+fn context_menu_item(
+    ui: &mut Ui,
+    label: &str,
+    icon: LucideIcon,
+    danger: bool,
+    enabled: bool,
+) -> bool {
+    let width = 188.0;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, 32.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = enabled && response.hovered();
+    let painter = ui.painter_at(rect);
+    if hovered {
+        let fill = if danger {
+            Color32::from_rgba_unmultiplied(192, 48, 66, 33)
+        } else {
+            Color32::from_rgba_unmultiplied(15, 23, 42, 18)
+        };
+        painter.rect_filled(rect, CornerRadius::same(7), fill);
+    }
+    let text_color = if !enabled {
+        theme_muted_2()
+    } else if danger {
+        theme_red_text()
+    } else if hovered {
+        theme_text()
+    } else {
+        theme_text_soft()
+    };
+    let icon_color = if !enabled {
+        theme_muted_2()
+    } else if danger {
+        theme_red()
+    } else {
+        theme_muted()
+    };
+    let icon_center = egui::pos2(rect.left() + 9.0 + 7.0, rect.center().y);
+    icon.draw(&painter, icon_center, icon_color, 14.0);
+    painter.text(
+        egui::pos2(rect.left() + 9.0 + 14.0 + 9.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        regular_font(11.0),
+        text_color,
+    );
+    if enabled {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    } else {
+        false
+    }
 }
 
 fn host_context_menu(ui: &mut Ui, host_id: &str, saved_password: bool) -> Option<HostMenuAction> {
     let mut action = None;
-    let item = |ui: &mut Ui, label: &str, color: Color32, enabled: bool| -> bool {
-        let button = egui::Button::new(RichText::new(label).size(11.5).color(color))
-            .frame(false)
-            .min_size(egui::vec2(190.0, 25.0));
-        ui.add_enabled(enabled, button).clicked()
-    };
-    if item(ui, "Open CLI", theme_text_soft(), true) {
+    if context_menu_item(ui, "Open CLI", LucideIcon::Terminal, false, true) {
         action = Some(HostMenuAction::OpenCli);
         ui.close();
     }
-    if item(ui, "Open files", theme_text_soft(), true) {
+    if context_menu_item(ui, "Open files", LucideIcon::FolderOpen, false, true) {
         action = Some(HostMenuAction::OpenFiles);
         ui.close();
     }
-    if item(
+    if context_menu_item(
         ui,
         "Copy device ID",
-        theme_text_soft(),
+        LucideIcon::Copy,
+        false,
         !host_id.trim().is_empty(),
     ) {
         action = Some(HostMenuAction::CopyId);
         ui.close();
     }
-    if item(ui, "Update host now", theme_text_soft(), true) {
+    if context_menu_item(ui, "Update host now", LucideIcon::RefreshCw, false, true) {
         action = Some(HostMenuAction::UpdateHost);
         ui.close();
     }
-    if item(ui, "Install Windows updates", theme_red(), true) {
+    if context_menu_item(
+        ui,
+        "Install Windows updates",
+        LucideIcon::RefreshCw,
+        true,
+        true,
+    ) {
         action = Some(HostMenuAction::WindowsUpdate);
         ui.close();
     }
-    if item(
+    if context_menu_item(
         ui,
         "Forget saved password",
-        theme_red(),
+        LucideIcon::Trash2,
+        true,
         saved_password && !host_id.trim().is_empty(),
     ) {
         action = Some(HostMenuAction::ForgetPassword);
         ui.close();
     }
-    if item(ui, "Restart machine", theme_red(), true) {
+    if context_menu_item(ui, "Restart machine", LucideIcon::RotateCcw, true, true) {
         action = Some(HostMenuAction::RestartMachine);
         ui.close();
     }
@@ -6716,105 +7085,18 @@ fn draw_viewer_icon(
     color: Color32,
     size: f32,
 ) {
-    let scale = size / 16.0;
-    let stroke = Stroke::new((1.45 * scale).max(1.05), color);
-    let p = |x: f32, y: f32| center + egui::vec2(x, y) * scale;
-    match icon {
-        ViewerIcon::Sliders => {
-            for (index, y) in [-4.2_f32, 0.0, 4.2].iter().enumerate() {
-                painter.line_segment(
-                    [p(-6.5, *y), p(6.5, *y)],
-                    Stroke::new((1.25 * scale).max(1.0), color),
-                );
-                let knob_x = match index {
-                    0 => -2.4,
-                    1 => 2.8,
-                    _ => -1.0,
-                };
-                painter.circle_filled(p(knob_x, *y), 1.45 * scale, color);
-            }
-        }
-        ViewerIcon::ChevronUp => {
-            painter.add(egui::Shape::line(
-                vec![p(-4.5, 2.0), p(0.0, -2.4), p(4.5, 2.0)],
-                Stroke::new((1.65 * scale).max(1.1), color),
-            ));
-        }
-        ViewerIcon::Fullscreen => {
-            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                painter.line_segment([p(6.0 * sx, 6.0 * sy), p(2.6 * sx, 6.0 * sy)], stroke);
-                painter.line_segment([p(6.0 * sx, 6.0 * sy), p(6.0 * sx, 2.6 * sy)], stroke);
-            }
-        }
-        ViewerIcon::Shrink | ViewerIcon::Minimize => {
-            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                painter.line_segment([p(6.2 * sx, 6.2 * sy), p(2.6 * sx, 2.6 * sy)], stroke);
-                painter.line_segment([p(2.6 * sx, 2.6 * sy), p(5.0 * sx, 2.6 * sy)], stroke);
-                painter.line_segment([p(2.6 * sx, 2.6 * sy), p(2.6 * sx, 5.0 * sy)], stroke);
-            }
-        }
-        ViewerIcon::Maximize => {
-            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                painter.line_segment([p(2.4 * sx, 2.4 * sy), p(6.0 * sx, 6.0 * sy)], stroke);
-                painter.line_segment([p(6.0 * sx, 6.0 * sy), p(3.6 * sx, 6.0 * sy)], stroke);
-                painter.line_segment([p(6.0 * sx, 6.0 * sy), p(6.0 * sx, 3.6 * sy)], stroke);
-            }
-        }
-        ViewerIcon::Close => {
-            painter.line_segment([p(-5.0, -5.0), p(5.0, 5.0)], stroke);
-            painter.line_segment([p(-5.0, 5.0), p(5.0, -5.0)], stroke);
-        }
-        ViewerIcon::EyeOff => {
-            let mut points = Vec::with_capacity(26);
-            for step in 0..=12 {
-                let x = -7.0 + 14.0 * (step as f32 / 12.0);
-                let y = -4.2 * (1.0 - (x / 7.0).powi(2));
-                points.push(center + egui::vec2(x, y) * scale);
-            }
-            for step in (0..=12).rev() {
-                let x = -7.0 + 14.0 * (step as f32 / 12.0);
-                let y = 4.2 * (1.0 - (x / 7.0).powi(2));
-                points.push(center + egui::vec2(x, y) * scale);
-            }
-            painter.add(egui::Shape::closed_line(points, stroke));
-            painter.circle_filled(center, 2.2 * scale, color);
-            painter.line_segment(
-                [p(-6.8, 6.8), p(6.8, -6.8)],
-                Stroke::new((1.55 * scale).max(1.15), color),
-            );
-        }
-        ViewerIcon::Keyboard => {
-            let body = egui::Rect::from_center_size(center, egui::vec2(14.0, 9.5) * scale);
-            painter.rect_stroke(
-                body,
-                CornerRadius::same((2.0 * scale).round().max(1.0) as u8),
-                stroke,
-                StrokeKind::Inside,
-            );
-            for row in 0..2 {
-                let y = -1.9 + row as f32 * 2.2;
-                for index in 0..4 {
-                    let x = -4.2 + index as f32 * 2.8;
-                    painter.circle_filled(p(x, y), 0.75 * scale, color);
-                }
-            }
-            painter.line_segment([p(-2.0, 2.4), p(2.0, 2.4)], stroke);
-        }
-        ViewerIcon::MousePointer => {
-            let cursor = vec![
-                p(-3.0, -6.0),
-                p(4.2, 0.8),
-                p(0.4, 1.2),
-                p(2.6, 5.2),
-                p(0.7, 6.2),
-                p(-1.5, 2.1),
-                p(-3.0, 4.0),
-            ];
-            painter.add(egui::Shape::convex_polygon(cursor, color, Stroke::NONE));
-        }
-    }
+    let lucide = match icon {
+        ViewerIcon::Sliders => LucideIcon::SlidersHorizontal,
+        ViewerIcon::ChevronUp => LucideIcon::ChevronUp,
+        ViewerIcon::Fullscreen | ViewerIcon::Maximize => LucideIcon::Maximize,
+        ViewerIcon::Shrink | ViewerIcon::Minimize => LucideIcon::Minimize,
+        ViewerIcon::Close => LucideIcon::X,
+        ViewerIcon::EyeOff => LucideIcon::EyeOff,
+        ViewerIcon::Keyboard => LucideIcon::Keyboard,
+        ViewerIcon::MousePointer => LucideIcon::MousePointer,
+    };
+    lucide.draw(painter, center, color, size);
 }
-
 fn draw_viewer_spinner(
     painter: &egui::Painter,
     center: egui::Pos2,
@@ -8650,28 +8932,9 @@ fn ellipsize(
     }
 }
 
-fn draw_monitor_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
-    let screen =
-        egui::Rect::from_center_size(center + egui::vec2(0.0, -1.5), egui::vec2(14.0, 10.0));
-    painter.rect_stroke(
-        screen,
-        CornerRadius::same(2),
-        Stroke::new(1.3, color),
-        StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [center + egui::vec2(0.0, 3.5), center + egui::vec2(0.0, 6.5)],
-        Stroke::new(1.3, color),
-    );
-    painter.line_segment(
-        [
-            center + egui::vec2(-4.0, 6.5),
-            center + egui::vec2(4.0, 6.5),
-        ],
-        Stroke::new(1.3, color),
-    );
+fn draw_monitor_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32, size: f32) {
+    LucideIcon::Monitor.draw(painter, center, color, size);
 }
-
 fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -> DeviceCardAction {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
     let hovered = response.hovered() && !card.busy;
@@ -8701,26 +8964,27 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
         egui::pos2(content_left, rect.top() + pad),
         egui::vec2(30.0, 30.0),
     );
+    let (avatar_bg, avatar_border, avatar_fg) = if card.online {
+        (
+            Color32::from_rgba_unmultiplied(0, 113, 255, 26),
+            Color32::from_rgba_unmultiplied(0, 113, 255, 51),
+            theme_accent_text(),
+        )
+    } else {
+        (
+            Color32::from_rgb(221, 227, 235),
+            Color32::from_rgba_unmultiplied(15, 23, 42, 31),
+            Color32::from_rgb(89, 102, 120),
+        )
+    };
     painter.rect(
         avatar,
         CornerRadius::same(8),
-        if card.online {
-            theme_nav_active()
-        } else {
-            theme_inset_bg()
-        },
-        Stroke::new(1.0, theme_border()),
+        avatar_bg,
+        Stroke::new(1.0, avatar_border),
         StrokeKind::Inside,
     );
-    draw_monitor_icon(
-        &painter,
-        avatar.center(),
-        if card.online {
-            theme_id_color()
-        } else {
-            theme_muted()
-        },
-    );
+    draw_monitor_icon(&painter, avatar.center(), avatar_fg, 16.0);
 
     let mut update_rect = egui::Rect::NOTHING;
     let mut reserve_update = 0.0;
@@ -8845,25 +9109,40 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
     }
 
     if !card.busy && card.saved_password {
-        draw_settings_icon(
+        LucideIcon::KeyRound.draw(
             &painter,
-            SettingsIcon::Key,
-            egui::pos2(badge_rect.right() + 12.0, badge_rect.center().y),
-            theme_muted(),
+            egui::pos2(badge_rect.right() + 10.0, badge_rect.center().y),
+            theme_green_text(),
+            12.0,
         );
     }
 
-    painter.text(
-        egui::pos2(content_right, footer_top + 9.0),
-        Align2::RIGHT_CENTER,
-        if card.busy { "Busy" } else { "Use" },
-        semibold_font(10.5),
-        if card.busy {
-            theme_muted()
-        } else {
-            theme_accent_text()
-        },
-    );
+    if hovered && !card.busy {
+        let use_galley =
+            painter.layout_no_wrap("Use".to_string(), semibold_font(10.5), theme_accent_text());
+        let pill = egui::Rect::from_min_size(
+            egui::pos2(
+                content_right - use_galley.size().x - 18.0,
+                footer_top + 9.0 - 10.5,
+            ),
+            egui::vec2(use_galley.size().x + 18.0, 21.0),
+        );
+        painter.rect(
+            pill,
+            CornerRadius::same(6),
+            Color32::from_rgba_unmultiplied(0, 113, 255, 20),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 113, 255, 43)),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            egui::pos2(
+                pill.left() + 9.0,
+                pill.center().y - use_galley.size().y / 2.0,
+            ),
+            use_galley,
+            theme_accent_text(),
+        );
+    }
 
     let mut update_clicked = false;
     if let Some(label) = card.update_label.as_ref() {
@@ -9028,47 +9307,13 @@ fn theme_toast_bg() -> Color32 {
 }
 
 fn draw_toast_icon(painter: &egui::Painter, kind: ToastKind, center: egui::Pos2) {
-    let (color, symbol) = match kind {
-        ToastKind::Success => (theme_green(), 0),
-        ToastKind::Error => (theme_modal_danger_text(), 1),
-        ToastKind::Info => (theme_accent_text(), 2),
+    let (icon, color) = match kind {
+        ToastKind::Success => (LucideIcon::CircleCheck, theme_green()),
+        ToastKind::Error => (LucideIcon::CircleAlert, theme_modal_danger_text()),
+        ToastKind::Info => (LucideIcon::Info, theme_accent_text()),
     };
-    let stroke = Stroke::new(1.55, color);
-    painter.circle_stroke(center, 8.5, stroke);
-    match symbol {
-        0 => {
-            painter.add(egui::Shape::line(
-                vec![
-                    center + egui::vec2(-4.0, 0.0),
-                    center + egui::vec2(-1.2, 3.0),
-                    center + egui::vec2(4.2, -3.2),
-                ],
-                Stroke::new(1.7, color),
-            ));
-        }
-        1 => {
-            painter.line_segment(
-                [
-                    center + egui::vec2(0.0, -4.2),
-                    center + egui::vec2(0.0, 0.2),
-                ],
-                stroke,
-            );
-            painter.circle_filled(center + egui::vec2(0.0, 3.4), 1.1, color);
-        }
-        _ => {
-            painter.circle_filled(center + egui::vec2(0.0, -3.6), 1.1, color);
-            painter.line_segment(
-                [
-                    center + egui::vec2(0.0, -0.6),
-                    center + egui::vec2(0.0, 4.0),
-                ],
-                stroke,
-            );
-        }
-    }
+    icon.draw(painter, center, color, 18.0);
 }
-
 fn modal_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(theme_modal_bg())
@@ -9112,55 +9357,14 @@ fn rdesk_modal<T>(
 }
 
 fn draw_modal_icon(painter: &egui::Painter, icon: ModalIcon, center: egui::Pos2, color: Color32) {
-    let stroke = Stroke::new(1.65, color);
-    let p = |x: f32, y: f32| center + egui::vec2(x, y);
     match icon {
-        ModalIcon::Alert => {
-            let points = vec![p(0.0, -8.0), p(8.2, 7.0), p(-8.2, 7.0)];
-            painter.add(egui::Shape::closed_line(points, stroke));
-            painter.line_segment([p(0.0, -2.2), p(0.0, 2.1)], stroke);
-            painter.circle_filled(p(0.0, 4.7), 1.15, color);
-        }
-        ModalIcon::Key => {
-            painter.circle_stroke(p(-4.0, -2.0), 4.0, stroke);
-            painter.circle_filled(p(-4.0, -2.0), 1.1, color);
-            painter.line_segment([p(0.0, -2.0), p(8.4, -2.0)], stroke);
-            painter.line_segment([p(4.8, -2.0), p(4.8, 1.4)], stroke);
-            painter.line_segment([p(7.6, -2.0), p(7.6, 0.9)], stroke);
-        }
-        ModalIcon::Server => {
-            painter.rect_stroke(
-                egui::Rect::from_min_size(p(-7.5, -7.5), egui::vec2(15.0, 6.2)),
-                CornerRadius::same(2),
-                stroke,
-                StrokeKind::Inside,
-            );
-            painter.rect_stroke(
-                egui::Rect::from_min_size(p(-7.5, 1.3), egui::vec2(15.0, 6.2)),
-                CornerRadius::same(2),
-                stroke,
-                StrokeKind::Inside,
-            );
-            painter.circle_filled(p(-4.8, -4.4), 0.9, color);
-            painter.circle_filled(p(-4.8, 4.4), 0.9, color);
-        }
-        ModalIcon::BookUser => {
-            draw_book_user_icon(painter, center, color, 20.0);
-        }
-        ModalIcon::UserCheck => {
-            painter.circle_stroke(p(-1.2, -4.0), 3.4, stroke);
-            painter.add(egui::Shape::line(
-                vec![p(-7.4, 7.0), p(-5.0, 3.0), p(-1.2, 1.4), p(2.0, 3.0)],
-                stroke,
-            ));
-            painter.add(egui::Shape::line(
-                vec![p(2.8, 1.2), p(4.8, 3.3), p(8.3, -1.4)],
-                Stroke::new(1.8, color),
-            ));
-        }
+        ModalIcon::Alert => LucideIcon::TriangleAlert.draw(painter, center, color, 20.0),
+        ModalIcon::Key => LucideIcon::KeyRound.draw(painter, center, color, 20.0),
+        ModalIcon::Server => LucideIcon::Server.draw(painter, center, color, 20.0),
+        ModalIcon::BookUser => LucideIcon::BookUser.draw(painter, center, color, 20.0),
+        ModalIcon::UserCheck => LucideIcon::UserCheck.draw(painter, center, color, 20.0),
     }
 }
-
 fn modal_header(
     ui: &mut Ui,
     tone: ModalTone,
@@ -9259,7 +9463,7 @@ fn modal_header(
             ViewerIcon::Close,
             close_rect.center(),
             close_color,
-            16.0,
+            17.0,
         );
         if closable {
             let response = close_response
@@ -9305,6 +9509,7 @@ enum ButtonIcon {
     Copy,
     Key,
     Save,
+    X,
 }
 
 fn tauri_button(
@@ -9327,7 +9532,11 @@ fn tauri_button(
             ButtonSize::Subtle => (24.0, 7.0, 10.0, 5, 4.0, 12.0),
         }
     };
-    let font = semibold_font(font_size);
+    let font = if size == ButtonSize::Subtle && !text_only {
+        regular_font(font_size)
+    } else {
+        semibold_font(font_size)
+    };
     let measure_color = if enabled {
         Color32::WHITE
     } else {
@@ -9514,25 +9723,44 @@ fn tauri_button(
         }
     }
     let galley = painter.layout_no_wrap(label.to_string(), font, text_color);
-    let content_width = galley.size().x + icon_space;
+    let text_width = galley.size().x;
+    let content_width = text_width + icon_space;
     let start_x = draw_rect.center().x - content_width / 2.0;
-    if has_icon {
+    if icon == ButtonIcon::ArrowRight && has_icon {
+        painter.galley(
+            egui::pos2(start_x, draw_rect.center().y - galley.size().y / 2.0),
+            galley,
+            text_color,
+        );
         draw_button_icon(
             &painter,
             icon,
-            egui::pos2(start_x + icon_size / 2.0, draw_rect.center().y),
+            egui::pos2(
+                start_x + text_width + gap + icon_size / 2.0,
+                draw_rect.center().y,
+            ),
             text_color,
             icon_size,
         );
+    } else {
+        if has_icon {
+            draw_button_icon(
+                &painter,
+                icon,
+                egui::pos2(start_x + icon_size / 2.0, draw_rect.center().y),
+                text_color,
+                icon_size,
+            );
+        }
+        painter.galley(
+            egui::pos2(
+                start_x + icon_space,
+                draw_rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            text_color,
+        );
     }
-    painter.galley(
-        egui::pos2(
-            start_x + icon_space,
-            draw_rect.center().y - galley.size().y / 2.0,
-        ),
-        galley,
-        text_color,
-    );
     if enabled {
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -9607,64 +9835,21 @@ fn draw_button_icon(
     color: Color32,
     size: f32,
 ) {
-    let scale = size / 16.0;
-    let p = |x: f32, y: f32| center + egui::vec2(x, y) * scale;
-    let stroke = Stroke::new((1.65 * scale).max(1.15), color);
-    match icon {
-        ButtonIcon::None => {}
-        ButtonIcon::Play => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![p(-3.6, -4.7), p(5.2, 0.0), p(-3.6, 4.7)],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        ButtonIcon::Stop => {
-            painter.rect_filled(
-                egui::Rect::from_center_size(center, egui::vec2(8.4, 8.4) * scale),
-                CornerRadius::same(1),
-                color,
-            );
-        }
-        ButtonIcon::ArrowRight => {
-            painter.line_segment([p(-6.2, 0.0), p(6.0, 0.0)], stroke);
-            painter.line_segment([p(1.4, -4.2), p(6.0, 0.0)], stroke);
-            painter.line_segment([p(1.4, 4.2), p(6.0, 0.0)], stroke);
-        }
-        ButtonIcon::Plus => {
-            painter.line_segment([p(-5.2, 0.0), p(5.2, 0.0)], stroke);
-            painter.line_segment([p(0.0, -5.2), p(0.0, 5.2)], stroke);
-        }
-        ButtonIcon::Refresh => {
-            draw_refresh_icon(painter, center, color);
-        }
-        ButtonIcon::Trash => {
-            draw_ui_icon(painter, UiIcon::Delete, center, color);
-        }
-        ButtonIcon::Copy => {
-            draw_ui_icon(painter, UiIcon::Copy, center, color);
-        }
-        ButtonIcon::Key => {
-            draw_settings_icon(painter, SettingsIcon::Key, center, color);
-        }
-        ButtonIcon::Save => {
-            let body = egui::Rect::from_center_size(center, egui::vec2(12.0, 12.0) * scale);
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
-            painter.rect_filled(
-                egui::Rect::from_min_size(p(-3.5, -5.0), egui::vec2(7.0, 4.0) * scale),
-                CornerRadius::same(1),
-                color,
-            );
-            painter.rect_stroke(
-                egui::Rect::from_center_size(p(0.0, 3.0), egui::vec2(5.0, 4.0) * scale),
-                CornerRadius::same(1),
-                Stroke::new((1.1 * scale).max(0.9), color),
-                StrokeKind::Inside,
-            );
-        }
-    }
+    let lucide = match icon {
+        ButtonIcon::None => return,
+        ButtonIcon::Play => LucideIcon::Play,
+        ButtonIcon::Stop => LucideIcon::Square,
+        ButtonIcon::ArrowRight => LucideIcon::ArrowRight,
+        ButtonIcon::Plus => LucideIcon::Plus,
+        ButtonIcon::Refresh => LucideIcon::RefreshCw,
+        ButtonIcon::Trash => LucideIcon::Trash2,
+        ButtonIcon::Copy => LucideIcon::Copy,
+        ButtonIcon::Key => LucideIcon::KeyRound,
+        ButtonIcon::Save => LucideIcon::Save,
+        ButtonIcon::X => LucideIcon::X,
+    };
+    lucide.draw(painter, center, color, size);
 }
-
 fn modal_field_label(ui: &mut Ui, label: &str) {
     ui.label(RichText::new(label).size(11.0).color(theme_muted()));
     ui.add_space(1.0);
@@ -9725,18 +9910,18 @@ fn settings_card(
             ui.set_width(inner_width);
             ui.set_max_width(inner_width);
             ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(37.0, 37.0), Sense::hover());
                 let painter = ui.painter_at(rect);
                 painter.rect(
                     rect,
                     CornerRadius::same(9),
-                    theme_nav_active(),
-                    Stroke::new(1.0, theme_border()),
+                    Color32::from_rgba_unmultiplied(0, 113, 255, 23),
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 113, 255, 43)),
                     StrokeKind::Inside,
                 );
-                draw_settings_icon(&painter, icon, rect.center(), theme_id_color());
+                draw_settings_icon(&painter, icon, rect.center(), theme_accent_text(), 19.0);
                 ui.add_space(4.0);
-                let text_width = (inner_width - 34.0 - 12.0).max(80.0);
+                let text_width = (inner_width - 37.0 - 12.0).max(80.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(text_width, 0.0),
                     Layout::top_down(Align::Min),
@@ -9771,95 +9956,20 @@ fn draw_settings_icon(
     icon: SettingsIcon,
     center: egui::Pos2,
     color: Color32,
+    size: f32,
 ) {
-    let stroke = Stroke::new(1.5, color);
-    match icon {
-        SettingsIcon::Key => {
-            painter.circle_stroke(center + egui::vec2(-4.5, -0.5), 3.4, stroke);
-            painter.line_segment(
-                [
-                    center + egui::vec2(-1.1, -0.5),
-                    center + egui::vec2(7.0, -0.5),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    center + egui::vec2(4.0, -0.5),
-                    center + egui::vec2(4.0, 2.3),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    center + egui::vec2(6.5, -0.5),
-                    center + egui::vec2(6.5, 1.5),
-                ],
-                stroke,
-            );
-        }
-        SettingsIcon::Network => {
-            let a = center + egui::vec2(-5.5, -4.5);
-            let b = center + egui::vec2(5.5, -4.5);
-            let c = center + egui::vec2(0.0, 5.5);
-            painter.line_segment([a, b], stroke);
-            painter.line_segment([a, c], stroke);
-            painter.line_segment([b, c], stroke);
-            for node in [a, b, c] {
-                painter.circle_filled(node, 2.2, color);
-            }
-        }
-        SettingsIcon::Sliders => {
-            for (index, y) in [-4.5_f32, 0.0, 4.5].iter().enumerate() {
-                painter.line_segment(
-                    [center + egui::vec2(-7.0, *y), center + egui::vec2(7.0, *y)],
-                    Stroke::new(1.35, color),
-                );
-                let knob_x = match index {
-                    0 => -2.5,
-                    1 => 3.0,
-                    _ => -4.0,
-                };
-                painter.circle_filled(center + egui::vec2(knob_x, *y), 2.1, color);
-            }
-        }
-        SettingsIcon::Info => {
-            painter.circle_stroke(center, 7.0, stroke);
-            painter.line_segment(
-                [
-                    center + egui::vec2(0.0, -1.0),
-                    center + egui::vec2(0.0, 4.0),
-                ],
-                stroke,
-            );
-            painter.circle_filled(center + egui::vec2(0.0, -4.2), 1.1, color);
-        }
-        SettingsIcon::Shield => {
-            let points = vec![
-                center + egui::vec2(-6.0, -6.0),
-                center + egui::vec2(6.0, -6.0),
-                center + egui::vec2(6.0, 0.5),
-                center + egui::vec2(3.5, 4.0),
-                center + egui::vec2(0.0, 6.5),
-                center + egui::vec2(-3.5, 4.0),
-                center + egui::vec2(-6.0, 0.5),
-            ];
-            painter.add(egui::Shape::closed_line(points, stroke));
-            painter.add(egui::Shape::line(
-                vec![
-                    center + egui::vec2(-2.8, 0.0),
-                    center + egui::vec2(-0.6, 2.2),
-                    center + egui::vec2(3.2, -2.0),
-                ],
-                Stroke::new(1.35, color),
-            ));
-        }
-    }
+    let lucide = match icon {
+        SettingsIcon::Key => LucideIcon::KeyRound,
+        SettingsIcon::Network => LucideIcon::Network,
+        SettingsIcon::Sliders => LucideIcon::SlidersHorizontal,
+        SettingsIcon::Info => LucideIcon::Info,
+        SettingsIcon::Shield => LucideIcon::ShieldCheck,
+    };
+    lucide.draw(painter, center, color, size);
 }
-
 fn settings_row(ui: &mut Ui, title: &str, description: &str, add_control: impl FnOnce(&mut Ui)) {
     let total = ui.available_width();
-    let label_width = (total * 0.36).clamp(110.0, 240.0);
+    let label_width = (total * 0.34).clamp(105.0, 240.0);
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(label_width, 0.0),
@@ -9922,8 +10032,11 @@ fn settings_switch_row(ui: &mut Ui, title: &str, description: &str, checked: &mu
 
 fn settings_callout(ui: &mut Ui, icon: SettingsIcon, title: &str, text: &str) {
     egui::Frame::new()
-        .fill(theme_inset_bg())
-        .stroke(Stroke::new(1.0, theme_border()))
+        .fill(Color32::from_rgba_unmultiplied(0, 113, 255, 13))
+        .stroke(Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(0, 113, 255, 31),
+        ))
         .corner_radius(CornerRadius::same(9))
         .inner_margin(Margin::same(11))
         .show(ui, |ui| {
@@ -9932,7 +10045,13 @@ fn settings_callout(ui: &mut Ui, icon: SettingsIcon, title: &str, text: &str) {
             ui.set_max_width(inner_width);
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
-                draw_settings_icon(&ui.painter_at(rect), icon, rect.center(), theme_id_color());
+                draw_settings_icon(
+                    &ui.painter_at(rect),
+                    icon,
+                    rect.center(),
+                    theme_accent_text(),
+                    16.0,
+                );
                 ui.add_space(2.0);
                 let text_width = (inner_width - 20.0 - 10.0).max(80.0);
                 ui.allocate_ui_with_layout(
@@ -9946,10 +10065,10 @@ fn settings_callout(ui: &mut Ui, icon: SettingsIcon, title: &str, text: &str) {
                                 .size(10.5)
                                 .strong()
                                 .family(semibold_family())
-                                .color(theme_text()),
+                                .color(theme_accent_text_strong()),
                         );
                         ui.add(
-                            egui::Label::new(RichText::new(text).size(10.0).color(theme_muted_2()))
+                            egui::Label::new(RichText::new(text).size(9.5).color(theme_muted()))
                                 .wrap(),
                         );
                     },
@@ -10020,42 +10139,12 @@ fn tab_button(ui: &mut Ui, tab: HomeTab, active: bool) -> bool {
     let start_x = rect.center().x - content_width / 2.0;
     let icon_center = egui::pos2(start_x + 7.5, rect.center().y - 1.0);
     let icon_color = text_color;
-    match tab {
-        HomeTab::Saved => {
-            draw_book_user_icon(&painter, icon_center, icon_color, 15.0);
-        }
-        HomeTab::Recent => {
-            let stroke = Stroke::new(1.4, icon_color);
-            painter.circle_stroke(icon_center, 6.0, stroke);
-            painter.line_segment(
-                [
-                    icon_center + egui::vec2(0.0, -3.2),
-                    icon_center + egui::vec2(0.0, 0.2),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    icon_center + egui::vec2(0.0, 0.2),
-                    icon_center + egui::vec2(2.8, 1.2),
-                ],
-                stroke,
-            );
-        }
-        HomeTab::Relay => {
-            let stroke = Stroke::new(1.35, icon_color);
-            painter.circle_stroke(icon_center, 6.2, stroke);
-            let r = egui::Rect::from_center_size(icon_center, egui::vec2(5.4, 12.4));
-            painter.rect_stroke(r, CornerRadius::same(5), stroke, StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    icon_center + egui::vec2(-6.0, 0.0),
-                    icon_center + egui::vec2(6.0, 0.0),
-                ],
-                stroke,
-            );
-        }
-    }
+    let icon = match tab {
+        HomeTab::Saved => LucideIcon::BookUser,
+        HomeTab::Recent => LucideIcon::History,
+        HomeTab::Relay => LucideIcon::Globe,
+    };
+    icon.draw(&painter, icon_center, icon_color, 15.0);
     painter.galley(
         egui::pos2(
             start_x + 15.0 + 6.0,
@@ -10110,13 +10199,19 @@ fn sidebar_nav_item(ui: &mut Ui, icon: NavIcon, label: &str, active: bool) -> bo
     );
     let icon_center = egui::pos2(rect.left() + 20.5, rect.center().y);
     let icon_color = if active {
-        theme_id_color()
+        theme_accent_text()
     } else if hovered {
         theme_text_soft()
     } else {
         theme_muted()
     };
-    draw_nav_icon(&painter, icon, icon_center, icon_color);
+    draw_nav_icon(
+        &painter,
+        icon,
+        icon_center,
+        icon_color,
+        if active { 2.2 } else { 1.8 },
+    );
     painter.text(
         egui::pos2(rect.left() + 40.5, rect.center().y),
         Align2::LEFT_CENTER,
@@ -10138,108 +10233,23 @@ fn sidebar_nav_item(ui: &mut Ui, icon: NavIcon, label: &str, active: bool) -> bo
     response.clicked()
 }
 
-fn draw_nav_icon(painter: &egui::Painter, icon: NavIcon, center: egui::Pos2, color: Color32) {
-    let stroke = Stroke::new(1.45, color);
-    match icon {
-        NavIcon::Monitor => {
-            let screen = egui::Rect::from_center_size(
-                center + egui::vec2(0.0, -2.2),
-                egui::vec2(16.0, 11.0),
-            );
-            painter.rect_stroke(screen, CornerRadius::same(2), stroke, StrokeKind::Inside);
-            painter.line_segment(
-                [center + egui::vec2(0.0, 3.3), center + egui::vec2(0.0, 6.5)],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    center + egui::vec2(-4.5, 6.5),
-                    center + egui::vec2(4.5, 6.5),
-                ],
-                stroke,
-            );
-        }
-        NavIcon::Folder => {
-            let body =
-                egui::Rect::from_center_size(center + egui::vec2(0.0, 0.8), egui::vec2(16.5, 11.5));
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
-            painter.add(egui::Shape::line(
-                vec![
-                    center + egui::vec2(-8.2, -4.9),
-                    center + egui::vec2(-8.2, -7.2),
-                    center + egui::vec2(-3.2, -7.2),
-                    center + egui::vec2(-1.8, -4.9),
-                ],
-                stroke,
-            ));
-        }
-        NavIcon::BookUser => {
-            let book = egui::Rect::from_center_size(center, egui::vec2(14.5, 17.0));
-            painter.rect_stroke(book, CornerRadius::same(2), stroke, StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    egui::pos2(book.left() + 3.8, book.top()),
-                    egui::pos2(book.left() + 3.8, book.bottom()),
-                ],
-                Stroke::new(1.2, color),
-            );
-            painter.add(egui::Shape::line(
-                vec![
-                    center + egui::vec2(0.5, 1.0),
-                    center + egui::vec2(4.5, 2.4),
-                    center + egui::vec2(0.5, 3.8),
-                ],
-                Stroke::new(1.2, color),
-            ));
-            painter.line_segment(
-                [center + egui::vec2(0.5, 1.0), center + egui::vec2(0.5, 3.8)],
-                Stroke::new(1.2, color),
-            );
-        }
-        NavIcon::Settings => {
-            painter.circle_stroke(center, 5.6, stroke);
-            painter.circle_filled(center, 2.0, color);
-            for index in 0..8 {
-                let angle = index as f32 * std::f32::consts::FRAC_PI_4;
-                let direction = egui::vec2(angle.cos(), angle.sin());
-                painter.line_segment([center + direction * 6.6, center + direction * 8.6], stroke);
-            }
-        }
-    }
+fn draw_nav_icon(
+    painter: &egui::Painter,
+    icon: NavIcon,
+    center: egui::Pos2,
+    color: Color32,
+    stroke_width: f32,
+) {
+    let lucide = match icon {
+        NavIcon::Monitor => LucideIcon::Monitor,
+        NavIcon::Folder => LucideIcon::FolderOpen,
+        NavIcon::BookUser => LucideIcon::BookUser,
+        NavIcon::Settings => LucideIcon::Settings,
+    };
+    lucide.draw_stroked(painter, center, color, 19.0, stroke_width);
 }
-
 fn draw_wifi_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
-    let dot = center + egui::vec2(0.0, 5.0);
-    painter.circle_filled(dot, 1.3, color);
-    for radius in [4.0_f32, 7.0, 10.0] {
-        let points: Vec<egui::Pos2> = (0..=10)
-            .map(|step| {
-                let angle = -std::f32::consts::PI * 0.75
-                    + (std::f32::consts::PI * 0.5) * (step as f32 / 10.0);
-                dot + egui::vec2(angle.cos(), angle.sin()) * radius
-            })
-            .collect();
-        painter.add(egui::Shape::line(points, Stroke::new(1.35, color)));
-    }
-}
-
-fn draw_refresh_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
-    let stroke = Stroke::new(1.45, color);
-    let radius = 6.0;
-    let start = 0.65_f32;
-    let end = 5.45_f32;
-    let points: Vec<egui::Pos2> = (0..=18)
-        .map(|step| {
-            let angle = start + (end - start) * (step as f32 / 18.0);
-            center + egui::vec2(angle.cos(), angle.sin()) * radius
-        })
-        .collect();
-    painter.add(egui::Shape::line(points, stroke));
-    let tip = center + egui::vec2(end.cos(), end.sin()) * radius;
-    let tangent = egui::vec2(-end.sin(), end.cos());
-    let normal = egui::vec2(end.cos(), end.sin());
-    painter.line_segment([tip, tip - tangent * 3.2 + normal * 2.2], stroke);
-    painter.line_segment([tip, tip - tangent * 3.2 - normal * 2.2], stroke);
+    LucideIcon::Wifi.draw(painter, center, color, 15.0);
 }
 
 fn sidebar_update_link(ui: &mut Ui) -> bool {
@@ -10251,7 +10261,16 @@ fn sidebar_update_link(ui: &mut Ui) -> bool {
         painter.rect_filled(rect, CornerRadius::same(8), theme_hover_bg());
     }
     let center = egui::pos2(rect.left() + 20.0, rect.center().y);
-    draw_refresh_icon(&painter, center, theme_accent_text());
+    LucideIcon::RefreshCw.draw(
+        &painter,
+        center,
+        if hovered {
+            theme_text()
+        } else {
+            theme_accent_text()
+        },
+        17.0,
+    );
     painter.text(
         egui::pos2(rect.left() + 37.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -10280,52 +10299,11 @@ enum AddressEmptyIcon {
 }
 
 fn draw_book_user_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32, size: f32) {
-    let scale = size / 16.0;
-    let stroke = Stroke::new((1.45 * scale).max(1.15), color);
-    let book = egui::Rect::from_center_size(center, egui::vec2(14.0 * scale, 16.0 * scale));
-    painter.rect_stroke(
-        book,
-        CornerRadius::same((2.4 * scale).round() as u8),
-        stroke,
-        StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            center + egui::vec2(-4.3, -7.2) * scale,
-            center + egui::vec2(-4.3, 7.2) * scale,
-        ],
-        Stroke::new((1.2 * scale).max(1.0), color),
-    );
-    painter.circle_stroke(center + egui::vec2(2.4, -2.6) * scale, 2.4 * scale, stroke);
-    painter.line_segment(
-        [
-            center + egui::vec2(-0.9, 3.0) * scale,
-            center + egui::vec2(5.7, 3.0) * scale,
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            center + egui::vec2(2.4, 0.2) * scale,
-            center + egui::vec2(2.4, 3.0) * scale,
-        ],
-        stroke,
-    );
+    LucideIcon::BookUser.draw(painter, center, color, size);
 }
-
 fn draw_search_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32, size: f32) {
-    let scale = size / 16.0;
-    let stroke = Stroke::new((1.55 * scale).max(1.2), color);
-    painter.circle_stroke(center + egui::vec2(-1.8, -1.8) * scale, 5.8 * scale, stroke);
-    painter.line_segment(
-        [
-            center + egui::vec2(2.4, 2.4) * scale,
-            center + egui::vec2(7.4, 7.4) * scale,
-        ],
-        Stroke::new((1.9 * scale).max(1.3), color),
-    );
+    LucideIcon::Search.draw(painter, center, color, size);
 }
-
 fn address_empty_state(ui: &mut Ui, icon: AddressEmptyIcon, title: &str, body: &str) {
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 210.0),
@@ -10374,6 +10352,42 @@ fn address_empty_state(ui: &mut Ui, icon: AddressEmptyIcon, title: &str, body: &
     );
 }
 
+fn home_empty_state(ui: &mut Ui, icon: LucideIcon, title: &str, body: &str) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 210.0),
+        Layout::top_down(Align::Center),
+        |ui| {
+            ui.add_space(52.0);
+            let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::hover());
+            icon.draw(
+                &ui.painter_at(icon_rect),
+                icon_rect.center(),
+                theme_muted_2(),
+                24.0,
+            );
+            ui.add_space(7.0);
+            ui.label(
+                RichText::new(title)
+                    .size(12.0)
+                    .strong()
+                    .family(semibold_family())
+                    .color(theme_muted()),
+            );
+            ui.add_space(2.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(270.0_f32.min(ui.available_width()), 0.0),
+                Layout::top_down(Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(body).size(10.5).color(theme_muted_2()))
+                            .wrap(),
+                    );
+                },
+            );
+        },
+    );
+}
+
 fn relative_time(timestamp_ms: u64) -> String {
     let seconds = util::now_ms().saturating_sub(timestamp_ms) / 1000;
     if seconds < 60 {
@@ -10410,154 +10424,66 @@ fn ui_icon_button_danger(ui: &mut Ui, icon: UiIcon, tooltip: &str) -> bool {
 }
 
 fn ui_icon_button_styled(ui: &mut Ui, icon: UiIcon, tooltip: &str, danger: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(27.0, 27.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(31.0, 31.0), Sense::click());
     let hovered = response.hovered();
     let painter = ui.painter_at(rect);
     if hovered {
-        painter.rect_filled(rect, CornerRadius::same(7), theme_hover_bg());
+        if danger {
+            painter.rect(
+                rect,
+                CornerRadius::same(7),
+                Color32::from_rgba_unmultiplied(192, 48, 66, 33),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(224, 79, 95, 82)),
+                StrokeKind::Inside,
+            );
+        } else {
+            painter.rect(
+                rect,
+                CornerRadius::same(7),
+                theme_hover_bg(),
+                Stroke::new(1.0, theme_row_hover_border()),
+                StrokeKind::Inside,
+            );
+        }
     }
     let color = if danger {
-        theme_red()
+        if hovered {
+            theme_red_text()
+        } else {
+            theme_red_text().gamma_multiply(0.85)
+        }
     } else if hovered {
         theme_text()
     } else {
-        theme_text_soft()
+        theme_muted()
     };
-    draw_ui_icon(&painter, icon, rect.center(), color);
+    draw_ui_icon(&painter, icon, rect.center(), color, 16.0);
     response.on_hover_text(tooltip).clicked()
 }
 
-fn draw_ui_icon(painter: &egui::Painter, icon: UiIcon, center: egui::Pos2, color: Color32) {
-    let stroke = Stroke::new(1.45, color);
-    match icon {
-        UiIcon::Eye(visible) => {
-            let mut points = Vec::with_capacity(26);
-            for step in 0..=12 {
-                let x = -7.0 + 14.0 * (step as f32 / 12.0);
-                let y = -4.2 * (1.0 - (x / 7.0).powi(2));
-                points.push(center + egui::vec2(x, y));
-            }
-            for step in (0..=12).rev() {
-                let x = -7.0 + 14.0 * (step as f32 / 12.0);
-                let y = 4.2 * (1.0 - (x / 7.0).powi(2));
-                points.push(center + egui::vec2(x, y));
-            }
-            painter.add(egui::Shape::closed_line(points, stroke));
-            if visible {
-                painter.circle_filled(center, 2.2, color);
+fn draw_ui_icon(
+    painter: &egui::Painter,
+    icon: UiIcon,
+    center: egui::Pos2,
+    color: Color32,
+    size: f32,
+) {
+    let lucide = match icon {
+        UiIcon::Eye(shown) => {
+            if shown {
+                LucideIcon::EyeOff
             } else {
-                painter.line_segment(
-                    [
-                        center + egui::vec2(-6.8, 6.8),
-                        center + egui::vec2(6.8, -6.8),
-                    ],
-                    Stroke::new(1.55, color),
-                );
+                LucideIcon::Eye
             }
         }
-        UiIcon::Copy => {
-            let back =
-                egui::Rect::from_min_size(center + egui::vec2(-6.0, -6.5), egui::vec2(8.5, 11.0));
-            let front =
-                egui::Rect::from_min_size(center + egui::vec2(-2.5, -3.5), egui::vec2(9.0, 11.5));
-            painter.rect_stroke(back, CornerRadius::same(2), stroke, StrokeKind::Inside);
-            painter.rect_filled(
-                egui::Rect::from_min_size(center + egui::vec2(-4.2, -5.2), egui::vec2(11.0, 12.0)),
-                CornerRadius::same(2),
-                theme_panel(),
-            );
-            painter.rect_stroke(front, CornerRadius::same(2), stroke, StrokeKind::Inside);
-        }
-        UiIcon::Edit => {
-            painter.line_segment(
-                [
-                    center + egui::vec2(-5.5, 5.5),
-                    center + egui::vec2(3.8, -3.8),
-                ],
-                Stroke::new(1.55, color),
-            );
-            painter.line_segment(
-                [
-                    center + egui::vec2(3.8, -3.8),
-                    center + egui::vec2(6.0, -1.6),
-                ],
-                Stroke::new(1.4, color),
-            );
-            painter.line_segment(
-                [
-                    center + egui::vec2(3.8, -3.8),
-                    center + egui::vec2(1.6, -6.0),
-                ],
-                Stroke::new(1.4, color),
-            );
-            painter.line_segment(
-                [
-                    center + egui::vec2(-5.5, 5.5),
-                    center + egui::vec2(-3.0, 3.9),
-                ],
-                Stroke::new(1.4, color),
-            );
-        }
-        UiIcon::Refresh => {
-            draw_refresh_icon(painter, center, color);
-        }
-        UiIcon::Delete => {
-            painter.line_segment(
-                [
-                    center + egui::vec2(-6.0, -4.8),
-                    center + egui::vec2(6.0, -4.8),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    center + egui::vec2(-2.2, -5.0),
-                    center + egui::vec2(-2.2, -6.6),
-                ],
-                Stroke::new(1.3, color),
-            );
-            painter.line_segment(
-                [
-                    center + egui::vec2(2.2, -5.0),
-                    center + egui::vec2(2.2, -6.6),
-                ],
-                Stroke::new(1.3, color),
-            );
-            painter.line_segment(
-                [
-                    center + egui::vec2(-2.2, -6.6),
-                    center + egui::vec2(2.2, -6.6),
-                ],
-                Stroke::new(1.3, color),
-            );
-            let body =
-                egui::Rect::from_min_size(center + egui::vec2(-4.5, -4.2), egui::vec2(9.0, 10.5));
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    center + egui::vec2(-1.7, -1.8),
-                    center + egui::vec2(-1.7, 4.0),
-                ],
-                Stroke::new(1.1, color),
-            );
-            painter.line_segment(
-                [
-                    center + egui::vec2(1.7, -1.8),
-                    center + egui::vec2(1.7, 4.0),
-                ],
-                Stroke::new(1.1, color),
-            );
-        }
-        UiIcon::Search => {
-            painter.circle_stroke(center + egui::vec2(-1.5, -1.5), 4.2, stroke);
-            painter.line_segment(
-                [center + egui::vec2(1.8, 1.8), center + egui::vec2(6.0, 6.0)],
-                Stroke::new(1.55, color),
-            );
-        }
-    }
+        UiIcon::Copy => LucideIcon::Copy,
+        UiIcon::Edit => LucideIcon::Pencil,
+        UiIcon::Refresh => LucideIcon::RefreshCw,
+        UiIcon::Delete => LucideIcon::Trash2,
+        UiIcon::Search => LucideIcon::Search,
+    };
+    lucide.draw(painter, center, color, size);
 }
-
 fn toggle_switch(ui: &mut Ui, checked: &mut bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(40.0, 22.0), Sense::click());
     let clicked = response.clicked();
