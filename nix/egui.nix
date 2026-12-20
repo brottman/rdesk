@@ -3,6 +3,7 @@
   rustPlatform,
   makeWrapper,
   pkg-config,
+  nasm,
   alsa-lib,
   libxkbcommon,
   xkeyboard-config,
@@ -70,6 +71,7 @@ rustPlatform.buildRustPackage {
   nativeBuildInputs = [
     pkg-config
     makeWrapper
+    nasm
   ];
 
   buildInputs = runtimeLibs;

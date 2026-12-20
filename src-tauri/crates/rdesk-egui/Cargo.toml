@@ -33,6 +33,8 @@ tokio-util = { version = "0.7", features = ["rt"] }
 base64 = "0.22"
 aes-gcm = "0.10"
 rand = "0.8"
+openh264 = "0.9"
+rfd = "0.15"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

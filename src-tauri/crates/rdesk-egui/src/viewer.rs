@@ -4,20 +4,26 @@
 //! JPEG frames and input commands directly over channels to the egui UI. There
 //! is no local WebSocket bridge or browser canvas in this path.
 
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use openh264::decoder::Decoder;
+use openh264::formats::YUVSource;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::{interval, timeout};
 use tokio_util::sync::CancellationToken;
 
-use rdesk_core::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON};
+use rdesk_core::crypto::{self, ChannelCrypto, KIND_FRAME, KIND_JSON, KIND_VIDEO};
 use rdesk_core::io::BoxedIo;
-use rdesk_core::protocol::{CaptureSettings, ClientMsg, DisplayInfo, Mods, ServerMsg};
+use rdesk_core::protocol::{
+    CaptureSettings, ClientMsg, DisplayInfo, FileEntry, Mods, ServerMsg, VIDEO_FLAG_KEYFRAME,
+    VIDEO_HEADER_LEN, VIDEO_MAGIC,
+};
 use rdesk_core::relay::{self, RelayDevice};
 use rdesk_core::{discovery, util};
 
@@ -28,6 +34,7 @@ pub struct ContactInfo {
     pub host_id: String,
     pub hostname: String,
     pub address: String,
+    pub mac: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +50,13 @@ pub struct ViewerHello {
     pub shell: String,
     pub resume_token: String,
     pub peer_addr: String,
+    pub fit_display: bool,
+    pub secure_login: bool,
+    pub sas: bool,
+    pub clipboard: bool,
+    pub file_transfer_v2: bool,
+    pub file_transfer_v3: bool,
+    pub tools: bool,
 }
 
 #[derive(Debug)]
@@ -50,6 +64,21 @@ pub enum ViewerEvent {
     ApprovalCode(String),
     Hello(ViewerHello),
     Frame(Vec<u8>),
+    VideoFrame {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    VideoMode {
+        enabled: bool,
+        codec: String,
+        width: u32,
+        height: u32,
+        generation: u16,
+    },
+    VideoFailed(String),
+    StreamMode(bool),
+    Clipboard(String),
     Stats {
         fps: f32,
         kbps: f32,
@@ -63,6 +92,34 @@ pub enum ViewerEvent {
     Latency(u64),
     InputState(bool),
     Displays(Vec<DisplayInfo>, usize),
+    ShellStarted(String),
+    ShellOutput(String),
+    ShellExited(String),
+    FileList {
+        path: String,
+        home: String,
+        drives: Vec<String>,
+        entries: Vec<FileEntry>,
+        error: String,
+    },
+    FileStart {
+        transfer_id: u64,
+        name: String,
+        size: u64,
+    },
+    FileChunk {
+        transfer_id: u64,
+        data: String,
+    },
+    FileChunks {
+        transfer_id: u64,
+        chunks: Vec<String>,
+    },
+    FileDone {
+        transfer_id: u64,
+        error: String,
+    },
+    FileOpDone(String),
     Info(String),
     Error(String),
     Closed(String),
@@ -70,12 +127,82 @@ pub enum ViewerEvent {
 
 pub enum ViewerCommand {
     Message(ClientMsg),
+    /// A flow-controlled upload message; the writer releases one gate slot once
+    /// the record has been written to the encrypted stream.
+    Gated(ClientMsg),
     PasswordProof(String),
+}
+
+struct FlowGate {
+    state: Mutex<(usize, bool)>,
+    wake: Condvar,
+}
+
+impl FlowGate {
+    fn new(permits: usize) -> Self {
+        Self {
+            state: Mutex::new((permits, false)),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        loop {
+            if state.1 {
+                return false;
+            }
+            if state.0 > 0 {
+                state.0 -= 1;
+                return true;
+            }
+            state = self.wake.wait(state).unwrap_or_else(|err| err.into_inner());
+        }
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.0 += 1;
+        self.wake.notify_one();
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.1 = true;
+        self.wake.notify_all();
+    }
+}
+
+/// Cloneable sender for background upload threads. Chunks are gated so a fast
+/// local disk cannot queue an unbounded amount of encoded data in memory.
+#[derive(Clone)]
+pub struct UploadHandle {
+    commands: mpsc::UnboundedSender<ViewerCommand>,
+    gate: Arc<FlowGate>,
+}
+
+impl UploadHandle {
+    pub fn send(&self, msg: ClientMsg) -> bool {
+        self.commands.send(ViewerCommand::Message(msg)).is_ok()
+    }
+
+    pub fn send_upload(&self, msg: ClientMsg) -> bool {
+        if !self.gate.acquire() {
+            return false;
+        }
+        if self.commands.send(ViewerCommand::Gated(msg)).is_err() {
+            self.gate.release();
+            false
+        } else {
+            true
+        }
+    }
 }
 
 pub struct ViewerHandle {
     cancel: CancellationToken,
     commands: mpsc::UnboundedSender<ViewerCommand>,
+    gate: Arc<FlowGate>,
     thread: Option<JoinHandle<()>>, // detached on stop; the runtime exits on cancel
 }
 
@@ -86,6 +213,13 @@ impl ViewerHandle {
 
     pub fn send_password_proof(&self, password: String) {
         let _ = self.commands.send(ViewerCommand::PasswordProof(password));
+    }
+
+    pub fn upload_handle(&self) -> UploadHandle {
+        UploadHandle {
+            commands: self.commands.clone(),
+            gate: self.gate.clone(),
+        }
     }
 
     pub fn stop(&mut self) {
@@ -105,11 +239,15 @@ pub fn start(
     password: String,
     config: EguiConfig,
     resume_token: Option<String>,
+    tools_only: bool,
 ) -> (ViewerHandle, mpsc::UnboundedReceiver<ViewerEvent>) {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
+    let gate = Arc::new(FlowGate::new(4));
     let thread_cancel = cancel.clone();
+    let thread_gate = gate.clone();
+    let spawn_gate = gate.clone();
     let thread = std::thread::Builder::new()
         .name("rdesk-viewer".to_string())
         .spawn(move || {
@@ -119,6 +257,7 @@ pub fn start(
             {
                 Ok(runtime) => runtime,
                 Err(err) => {
+                    thread_gate.close();
                     let _ = event_tx.send(ViewerEvent::Error(format!(
                         "could not start the viewer runtime: {err}"
                     )));
@@ -131,9 +270,11 @@ pub fn start(
                     &password,
                     &config,
                     resume_token.as_deref(),
+                    tools_only,
                     command_rx,
                     event_tx.clone(),
                     thread_cancel.clone(),
+                    spawn_gate.clone(),
                 )
                 .await;
                 if !thread_cancel.is_cancelled() {
@@ -149,26 +290,81 @@ pub fn start(
                     }
                 }
             });
+            thread_gate.close();
         })
         .ok();
     (
         ViewerHandle {
             cancel,
             commands: command_tx,
+            gate,
             thread,
         },
         event_rx,
     )
 }
 
+struct H264Decoder {
+    decoder: Decoder,
+    generation: u16,
+    awaiting_keyframe: bool,
+}
+
+fn new_h264_decoder(generation: u16) -> Result<H264Decoder, String> {
+    let decoder = Decoder::new().map_err(|err| format!("Could not start H.264 decoder: {err}"))?;
+    Ok(H264Decoder {
+        decoder,
+        generation,
+        awaiting_keyframe: true,
+    })
+}
+
+fn decode_h264_record(
+    state: &mut H264Decoder,
+    data: &[u8],
+) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    if data.len() < VIDEO_HEADER_LEN {
+        return Ok(None);
+    }
+    let magic = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+    if magic != VIDEO_MAGIC {
+        return Ok(None);
+    }
+    let keyframe = data[4] & VIDEO_FLAG_KEYFRAME != 0;
+    let generation = u16::from_be_bytes([data[14], data[15]]);
+    if generation != state.generation {
+        return Ok(None);
+    }
+    if state.awaiting_keyframe && !keyframe {
+        return Ok(None);
+    }
+    if keyframe {
+        state.awaiting_keyframe = false;
+    }
+    let payload = &data[VIDEO_HEADER_LEN..];
+    match state.decoder.decode(payload) {
+        Ok(Some(yuv)) => {
+            let (width, height) = yuv.dimensions();
+            let mut rgba = vec![0u8; width * height * 4];
+            yuv.write_rgba8(&mut rgba);
+            Ok(Some((width as u32, height as u32, rgba)))
+        }
+        Ok(None) => Ok(None),
+        Err(err) => Err(format!("H.264 decode failed: {err}")),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_viewer(
     target: &str,
     password: &str,
     config: &EguiConfig,
     resume_token: Option<&str>,
+    tools_only: bool,
     mut commands: mpsc::UnboundedReceiver<ViewerCommand>,
     events: mpsc::UnboundedSender<ViewerEvent>,
     cancel: CancellationToken,
+    gate: Arc<FlowGate>,
 ) -> Result<(), String> {
     let mut on_approval_code = |code| {
         let _ = events.send(ViewerEvent::ApprovalCode(code));
@@ -206,6 +402,12 @@ async fn run_viewer(
         channel,
         hello,
     } = connection;
+    if tools_only && !hello.tools {
+        return Err(
+            "This host does not support sessionless CLI/file connections. Update rDesk on the remote machine."
+                .to_string(),
+        );
+    }
     let _ = events.send(ViewerEvent::Hello(hello.clone()));
     let _ = events.send(ViewerEvent::InputState(hello.input_enabled));
 
@@ -219,23 +421,28 @@ async fn run_viewer(
         "quality" => 1920,
         _ => 1600,
     };
-    let start = ClientMsg::Start {
-        fps: settings.fps,
-        quality,
-        max_width,
-        name: util::sanitize_label(&util::hostname(), 64),
-        cursor: false,
-        partial: false,
-        video: false,
-        file_v2: false,
-        file_v3: false,
-    };
-    write_client_message(&mut writer, &channel, &start).await?;
+    if tools_only {
+        write_client_message(&mut writer, &channel, &ClientMsg::OpenTools).await?;
+    } else {
+        let start = ClientMsg::Start {
+            fps: settings.fps,
+            quality,
+            max_width,
+            name: util::sanitize_label(&util::hostname(), 64),
+            cursor: false,
+            partial: true,
+            video: true,
+            file_v2: true,
+            file_v3: hello.file_transfer_v3,
+        };
+        write_client_message(&mut writer, &channel, &start).await?;
+    }
 
     let reader_crypto = channel.clone();
     let reader_events = events.clone();
     let reader_cancel = cancel.clone();
     let read_task = tokio::spawn(async move {
+        let mut video_decoder: Option<H264Decoder> = None;
         loop {
             tokio::select! {
                 _ = reader_cancel.cancelled() => break,
@@ -244,12 +451,30 @@ async fn run_viewer(
                         Ok((kind, data)) => {
                             if kind == KIND_FRAME {
                                 let _ = reader_events.send(ViewerEvent::Frame(data));
+                            } else if kind == KIND_VIDEO {
+                                if let Some(state) = video_decoder.as_mut() {
+                                    match decode_h264_record(state, &data) {
+                                        Ok(Some((width, height, rgba))) => {
+                                            let _ = reader_events.send(ViewerEvent::VideoFrame {
+                                                width,
+                                                height,
+                                                rgba,
+                                            });
+                                        }
+                                        Ok(None) => {}
+                                        Err(err) => {
+                                            video_decoder = None;
+                                            let _ = reader_events.send(ViewerEvent::VideoFailed(err));
+                                        }
+                                    }
+                                }
                             } else if kind == KIND_JSON {
                                 let msg = match serde_json::from_slice::<ServerMsg>(&data) {
                                     Ok(msg) => msg,
                                     Err(_) => continue,
                                 };
                                 match msg {
+                                    ServerMsg::Hello { .. } => {}
                                     ServerMsg::Stats {
                                         fps,
                                         kbps,
@@ -279,8 +504,97 @@ async fn run_viewer(
                                     ServerMsg::InputState { enabled } => {
                                         let _ = reader_events.send(ViewerEvent::InputState(enabled));
                                     }
+                                    ServerMsg::StreamMode { partial } => {
+                                        let _ = reader_events.send(ViewerEvent::StreamMode(partial));
+                                    }
+                                    ServerMsg::VideoMode {
+                                        enabled,
+                                        codec,
+                                        width,
+                                        height,
+                                        generation,
+                                    } => {
+                                        if enabled {
+                                            match new_h264_decoder(generation) {
+                                                Ok(decoder) => video_decoder = Some(decoder),
+                                                Err(err) => {
+                                                    video_decoder = None;
+                                                    let _ = reader_events
+                                                        .send(ViewerEvent::VideoFailed(err));
+                                                }
+                                            }
+                                        } else {
+                                            video_decoder = None;
+                                        }
+                                        let _ = reader_events.send(ViewerEvent::VideoMode {
+                                            enabled,
+                                            codec,
+                                            width,
+                                            height,
+                                            generation,
+                                        });
+                                    }
                                     ServerMsg::Displays { displays, selected } => {
                                         let _ = reader_events.send(ViewerEvent::Displays(displays, selected));
+                                    }
+                                    ServerMsg::Clipboard { text } => {
+                                        let _ = reader_events.send(ViewerEvent::Clipboard(text));
+                                    }
+                                    ServerMsg::ShellStarted { shell } => {
+                                        let _ = reader_events.send(ViewerEvent::ShellStarted(shell));
+                                    }
+                                    ServerMsg::ShellOutput { data } => {
+                                        let _ = reader_events.send(ViewerEvent::ShellOutput(data));
+                                    }
+                                    ServerMsg::ShellExited { message } => {
+                                        let _ = reader_events.send(ViewerEvent::ShellExited(message));
+                                    }
+                                    ServerMsg::FileList {
+                                        path,
+                                        home,
+                                        drives,
+                                        entries,
+                                        error,
+                                    } => {
+                                        let _ = reader_events.send(ViewerEvent::FileList {
+                                            path,
+                                            home,
+                                            drives,
+                                            entries,
+                                            error,
+                                        });
+                                    }
+                                    ServerMsg::FileStart {
+                                        transfer_id,
+                                        name,
+                                        size,
+                                    } => {
+                                        let _ = reader_events.send(ViewerEvent::FileStart {
+                                            transfer_id,
+                                            name,
+                                            size,
+                                        });
+                                    }
+                                    ServerMsg::FileChunk { transfer_id, data } => {
+                                        let _ = reader_events.send(ViewerEvent::FileChunk {
+                                            transfer_id,
+                                            data,
+                                        });
+                                    }
+                                    ServerMsg::FileChunks { transfer_id, chunks } => {
+                                        let _ = reader_events.send(ViewerEvent::FileChunks {
+                                            transfer_id,
+                                            chunks,
+                                        });
+                                    }
+                                    ServerMsg::FileDone { transfer_id, error } => {
+                                        let _ = reader_events.send(ViewerEvent::FileDone {
+                                            transfer_id,
+                                            error,
+                                        });
+                                    }
+                                    ServerMsg::FileOpDone { error } => {
+                                        let _ = reader_events.send(ViewerEvent::FileOpDone(error));
                                     }
                                     ServerMsg::Info { message } => {
                                         let _ = reader_events.send(ViewerEvent::Info(message));
@@ -299,8 +613,11 @@ async fn run_viewer(
                                     }
                                     ServerMsg::UpdateResult { .. }
                                     | ServerMsg::RestartResult { .. }
-                                    | ServerMsg::WindowsUpdateResult { .. } => {}
-                                    _ => {}
+                                    | ServerMsg::WindowsUpdateResult { .. }
+                                    | ServerMsg::CursorMode { .. }
+                                    | ServerMsg::Cursor { .. }
+                                    | ServerMsg::AccessDecision { .. }
+                                    | ServerMsg::Unknown => {}
                                 }
                             }
                         }
@@ -310,6 +627,7 @@ async fn run_viewer(
                         }
                         Err(err) => {
                             let _ = reader_events.send(ViewerEvent::Error(format!("Viewer stream failed: {err}")));
+                            let _ = reader_events.send(ViewerEvent::Closed("Connection ended".to_string()));
                             break;
                         }
                     }
@@ -321,6 +639,7 @@ async fn run_viewer(
     let writer_crypto = channel.clone();
     let writer_cancel = cancel.clone();
     let writer_events = events.clone();
+    let writer_gate = gate.clone();
     let write_task = tokio::spawn(async move {
         let mut ping = interval(Duration::from_secs(2));
         loop {
@@ -328,8 +647,16 @@ async fn run_viewer(
                 _ = writer_cancel.cancelled() => break,
                 command = commands.recv() => {
                     let Some(command) = command else { break };
-                    let ViewerCommand::Message(msg) = command else { continue };
-                    if let Err(err) = write_client_message(&mut writer, &writer_crypto, &msg).await {
+                    let (msg, gated) = match command {
+                        ViewerCommand::Message(msg) => (msg, false),
+                        ViewerCommand::Gated(msg) => (msg, true),
+                        ViewerCommand::PasswordProof(_) => continue,
+                    };
+                    let result = write_client_message(&mut writer, &writer_crypto, &msg).await;
+                    if gated {
+                        writer_gate.release();
+                    }
+                    if let Err(err) = result {
                         let _ = writer_events.send(ViewerEvent::Error(format!("Could not send input: {err}")));
                         break;
                     }
@@ -349,6 +676,7 @@ async fn run_viewer(
         _ = read_task => {}
         _ = write_task => {}
     }
+    gate.close();
     Ok(())
 }
 
@@ -404,7 +732,7 @@ async fn wait_for_approval(
                             .await
                             .map_err(OpenFailure::Failed)?;
                     }
-                    Some(ViewerCommand::Message(_)) => {}
+                    Some(ViewerCommand::Message(_) | ViewerCommand::Gated(_)) => {}
                     None => {
                         task.abort();
                         return Err(OpenFailure::Failed("Connection canceled".to_string()));
@@ -555,9 +883,16 @@ async fn open_viewer_connection(
             monitor,
             session_id,
             input_enabled,
+            fit_display,
+            secure_login,
+            sas,
+            clipboard,
             host_version,
-            shell,
             resume_token,
+            file_transfer_v2,
+            file_transfer_v3,
+            shell,
+            tools,
             ..
         } => ViewerHello {
             host_id: if host_id.is_empty() {
@@ -575,6 +910,13 @@ async fn open_viewer_connection(
             shell,
             resume_token,
             peer_addr: peer_label,
+            fit_display,
+            secure_login,
+            sas,
+            clipboard,
+            file_transfer_v2,
+            file_transfer_v3,
+            tools,
         },
         other => {
             return Err(OpenFailure::Failed(format!(
@@ -611,6 +953,7 @@ pub async fn contact(target: &str, config: &EguiConfig) -> Result<ContactInfo, S
             host_id: id.clone(),
             hostname: String::new(),
             address: format!("relay:{id}"),
+            mac: None,
         });
     }
 
@@ -629,10 +972,12 @@ pub async fn contact(target: &str, config: &EguiConfig) -> Result<ContactInfo, S
                 .await
                 .map_err(|_| "The device did not answer the contact request in time".to_string())?
                 .map_err(|err| format!("The device did not respond as an rDesk host: {err}"))?;
+            let mac = rdesk_core::wol::lookup_mac(&addr);
             return Ok(ContactInfo {
                 host_id: peer.id,
                 hostname: peer.hostname,
                 address: addr,
+                mac,
             });
         }
         if let Some(relay_cfg) = config.relay() {
@@ -643,6 +988,7 @@ pub async fn contact(target: &str, config: &EguiConfig) -> Result<ContactInfo, S
                 host_id: id.clone(),
                 hostname: String::new(),
                 address: format!("relay:{id}"),
+                mac: None,
             });
         }
         return Err(
@@ -664,10 +1010,12 @@ pub async fn contact(target: &str, config: &EguiConfig) -> Result<ContactInfo, S
         .await
         .map_err(|_| "The device did not answer the contact request in time".to_string())?
         .map_err(|err| format!("The device did not respond as an rDesk host: {err}"))?;
+    let mac = rdesk_core::wol::lookup_mac(&addr);
     Ok(ContactInfo {
         host_id: String::new(),
         hostname: String::new(),
         address: addr,
+        mac,
     })
 }
 

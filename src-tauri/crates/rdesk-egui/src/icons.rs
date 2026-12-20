@@ -51,6 +51,16 @@ pub enum Icon {
     Terminal,
     RotateCcw,
     Power,
+    Folder,
+    FolderPlus,
+    FileText,
+    HardDrive,
+    Download,
+    Upload,
+    Star,
+    ArrowUp,
+    Pause,
+    Home,
 }
 
 #[derive(Clone, Copy)]
@@ -125,6 +135,16 @@ impl Icon {
             Icon::Terminal => TERMINAL_ICON,
             Icon::RotateCcw => ROTATECCW_ICON,
             Icon::Power => POWER_ICON,
+            Icon::Folder => FOLDER_ICON,
+            Icon::FolderPlus => FOLDERPLUS_ICON,
+            Icon::FileText => FILETEXT_ICON,
+            Icon::HardDrive => HARDDRIVE_ICON,
+            Icon::Download => DOWNLOAD_ICON,
+            Icon::Upload => UPLOAD_ICON,
+            Icon::Star => STAR_ICON,
+            Icon::ArrowUp => ARROWUP_ICON,
+            Icon::Pause => PAUSE_ICON,
+            Icon::Home => HOME_ICON,
         }
     }
 
@@ -2010,6 +2030,254 @@ const POWER_ICON: &[Prim] = &[
             (4.52, 8.01),
             (5.63, 6.64),
         ],
+        closed: false,
+    },
+];
+
+const FOLDER_ICON: &[Prim] = &[Prim::Path {
+    pts: &[
+        (3.0, 20.0),
+        (3.0, 5.0),
+        (3.2, 4.1),
+        (3.9, 3.4),
+        (4.8, 3.2),
+        (7.8, 3.2),
+        (8.7, 3.5),
+        (9.4, 4.1),
+        (10.5, 5.8),
+        (18.6, 5.8),
+        (19.6, 6.2),
+        (20.4, 7.0),
+        (20.8, 8.0),
+        (20.8, 18.0),
+        (20.6, 19.0),
+        (20.0, 19.8),
+        (19.0, 20.2),
+        (4.8, 20.2),
+        (3.9, 20.0),
+    ],
+    closed: true,
+}];
+
+const FOLDERPLUS_ICON: &[Prim] = &[
+    Prim::Path {
+        pts: &[
+            (3.0, 20.0),
+            (3.0, 5.0),
+            (3.2, 4.1),
+            (3.9, 3.4),
+            (4.8, 3.2),
+            (7.8, 3.2),
+            (8.7, 3.5),
+            (9.4, 4.1),
+            (10.5, 5.8),
+            (18.6, 5.8),
+            (19.6, 6.2),
+            (20.4, 7.0),
+            (20.8, 8.0),
+            (20.8, 18.0),
+            (20.6, 19.0),
+            (20.0, 19.8),
+            (19.0, 20.2),
+            (4.8, 20.2),
+            (3.9, 20.0),
+        ],
+        closed: true,
+    },
+    Prim::Path {
+        pts: &[(12.0, 11.0), (12.0, 17.0)],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(9.0, 14.0), (15.0, 14.0)],
+        closed: false,
+    },
+];
+
+const FILETEXT_ICON: &[Prim] = &[
+    Prim::Path {
+        pts: &[
+            (15.0, 2.0),
+            (6.0, 2.0),
+            (4.9, 2.2),
+            (4.0, 3.0),
+            (3.8, 4.1),
+            (3.8, 19.9),
+            (4.0, 21.0),
+            (4.9, 21.8),
+            (6.0, 22.0),
+            (18.0, 22.0),
+            (19.1, 21.8),
+            (20.0, 21.0),
+            (20.2, 19.9),
+            (20.2, 7.2),
+            (15.0, 2.0),
+        ],
+        closed: true,
+    },
+    Prim::Path {
+        pts: &[
+            (14.0, 2.2),
+            (14.0, 5.8),
+            (15.0, 7.0),
+            (16.2, 7.8),
+            (20.0, 7.8),
+        ],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(8.0, 9.0), (10.0, 9.0)],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(8.0, 13.0), (16.0, 13.0)],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(8.0, 17.0), (16.0, 17.0)],
+        closed: false,
+    },
+];
+
+const HARDDRIVE_ICON: &[Prim] = &[
+    Prim::Path {
+        pts: &[
+            (5.0, 13.0),
+            (6.8, 5.4),
+            (7.1, 4.5),
+            (8.0, 4.0),
+            (16.0, 4.0),
+            (16.9, 4.5),
+            (17.2, 5.4),
+            (19.0, 13.0),
+        ],
+        closed: false,
+    },
+    Prim::Rect {
+        x: 2.0,
+        y: 13.0,
+        w: 20.0,
+        h: 8.0,
+        rx: 2.0,
+    },
+    Prim::Circle {
+        cx: 6.0,
+        cy: 17.0,
+        r: 1.0,
+    },
+    Prim::Path {
+        pts: &[(10.0, 17.0), (18.0, 17.0)],
+        closed: false,
+    },
+];
+
+const DOWNLOAD_ICON: &[Prim] = &[
+    Prim::Path {
+        pts: &[
+            (21.0, 15.0),
+            (21.0, 19.0),
+            (20.6, 20.1),
+            (19.8, 20.8),
+            (18.8, 21.0),
+            (5.2, 21.0),
+            (4.2, 20.8),
+            (3.4, 20.1),
+            (3.0, 19.0),
+            (3.0, 15.0),
+        ],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(12.0, 15.0), (12.0, 3.0)],
+        closed: false,
+    },
+];
+
+const UPLOAD_ICON: &[Prim] = &[
+    Prim::Path {
+        pts: &[
+            (21.0, 15.0),
+            (21.0, 19.0),
+            (20.6, 20.1),
+            (19.8, 20.8),
+            (18.8, 21.0),
+            (5.2, 21.0),
+            (4.2, 20.8),
+            (3.4, 20.1),
+            (3.0, 19.0),
+            (3.0, 15.0),
+        ],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(7.0, 8.0), (12.0, 3.0), (17.0, 8.0)],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(12.0, 3.0), (12.0, 15.0)],
+        closed: false,
+    },
+];
+
+const STAR_ICON: &[Prim] = &[Prim::Path {
+    pts: &[
+        (12.0, 2.6),
+        (14.6, 8.0),
+        (20.4, 8.8),
+        (16.2, 12.9),
+        (17.2, 18.7),
+        (12.0, 16.0),
+        (6.8, 18.7),
+        (7.8, 12.9),
+        (3.6, 8.8),
+        (9.4, 8.0),
+    ],
+    closed: true,
+}];
+
+const ARROWUP_ICON: &[Prim] = &[
+    Prim::Path {
+        pts: &[(12.0, 19.0), (12.0, 5.0)],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(5.0, 12.0), (12.0, 5.0), (19.0, 12.0)],
+        closed: false,
+    },
+];
+
+const PAUSE_ICON: &[Prim] = &[
+    Prim::Rect {
+        x: 6.0,
+        y: 4.0,
+        w: 4.0,
+        h: 16.0,
+        rx: 1.0,
+    },
+    Prim::Rect {
+        x: 14.0,
+        y: 4.0,
+        w: 4.0,
+        h: 16.0,
+        rx: 1.0,
+    },
+];
+
+const HOME_ICON: &[Prim] = &[
+    Prim::Path {
+        pts: &[(3.0, 10.5), (12.0, 3.0), (21.0, 10.5)],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(5.0, 9.5), (5.0, 20.5), (19.0, 20.5), (19.0, 9.5)],
+        closed: false,
+    },
+    Prim::Path {
+        pts: &[(10.0, 20.5), (10.0, 14.0), (14.0, 14.0), (14.0, 20.5)],
         closed: false,
     },
 ];

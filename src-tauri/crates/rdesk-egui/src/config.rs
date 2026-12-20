@@ -1,7 +1,7 @@
 //! Local configuration and address-book persistence for the egui app.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -38,6 +38,14 @@ impl AddressEntry {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedPlace {
+    pub path: String,
+    pub label: String,
+    pub at: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EguiConfig {
@@ -55,6 +63,12 @@ pub struct EguiConfig {
     pub address_book: Vec<AddressEntry>,
     pub address_book_seeded: bool,
     pub recent: Vec<RecentEntry>,
+    /// Remembered Wake-on-LAN MACs keyed by `id:<host id>` or `target:<addr>`.
+    pub wol_macs: HashMap<String, String>,
+    /// Pinned remote folders per host, used by the file transfer panel.
+    pub file_places: HashMap<String, Vec<SavedPlace>>,
+    /// Last display index chosen per host, restored on the next session.
+    pub display_prefs: HashMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +101,9 @@ impl Default for EguiConfig {
             address_book: Vec::new(),
             address_book_seeded: false,
             recent: Vec::new(),
+            wol_macs: HashMap::new(),
+            file_places: HashMap::new(),
+            display_prefs: HashMap::new(),
         }
     }
 }
@@ -125,7 +142,65 @@ impl EguiConfig {
             }
         }
         dedupe_address_book(&mut self.address_book);
+        self.wol_macs
+            .retain(|_, value| match rdesk_core::wol::parse_mac(value) {
+                Ok(mac) => {
+                    *value = rdesk_core::wol::format_mac(mac);
+                    true
+                }
+                Err(_) => false,
+            });
+        for places in self.file_places.values_mut() {
+            places.retain(|place| !place.path.trim().is_empty());
+            places.truncate(12);
+        }
         self
+    }
+
+    pub fn remembered_mac(&self, host_id: &str, target: &str) -> String {
+        self.wol_macs
+            .get(&wol_key(host_id, target))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn remember_mac(&mut self, host_id: &str, target: &str, mac: &str) -> bool {
+        let Ok(parsed) = rdesk_core::wol::parse_mac(mac) else {
+            return false;
+        };
+        self.wol_macs.insert(
+            wol_key(host_id, target),
+            rdesk_core::wol::format_mac(parsed),
+        );
+        true
+    }
+
+    pub fn places_for_host(&self, host_id: &str) -> Vec<SavedPlace> {
+        let key = place_key(host_id);
+        self.file_places.get(&key).cloned().unwrap_or_default()
+    }
+
+    pub fn set_places_for_host(&mut self, host_id: &str, mut places: Vec<SavedPlace>) {
+        places.truncate(12);
+        let key = place_key(host_id);
+        if places.is_empty() {
+            self.file_places.remove(&key);
+        } else {
+            self.file_places.insert(key, places);
+        }
+    }
+
+    pub fn remembered_display(&self, host_id: &str) -> Option<usize> {
+        if host_id.trim().is_empty() {
+            return None;
+        }
+        self.display_prefs.get(host_id.trim()).copied()
+    }
+
+    pub fn remember_display(&mut self, host_id: &str, index: usize) {
+        if !host_id.trim().is_empty() {
+            self.display_prefs.insert(host_id.trim().to_string(), index);
+        }
     }
 
     pub fn relay(&self) -> Option<rdesk_core::relay::RelayConfig> {
@@ -138,6 +213,33 @@ impl EguiConfig {
             out.push(self.master_password.clone());
         }
         out
+    }
+}
+
+pub fn wol_key(host_id: &str, target: &str) -> String {
+    let id = host_id.trim();
+    if !id.is_empty() {
+        return format!("id:{id}");
+    }
+    let clean = target.trim();
+    let clean = clean
+        .strip_prefix("relay:")
+        .or_else(|| clean.strip_prefix("RELAY:"))
+        .unwrap_or(clean)
+        .trim();
+    if util::normalize_id(clean).is_some() {
+        format!("id:{clean}")
+    } else {
+        format!("target:{}", target.trim().to_lowercase())
+    }
+}
+
+pub fn place_key(host_id: &str) -> String {
+    let id = host_id.trim();
+    if id.is_empty() {
+        "unknown".to_string()
+    } else {
+        id.to_string()
     }
 }
 
