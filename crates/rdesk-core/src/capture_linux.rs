@@ -1347,6 +1347,7 @@ struct LinuxVideoState {
     announced: bool,
     last_video_setting: bool,
     generation: u16,
+    last_output_at: Instant,
     discard_until_keyframe: bool,
     restart_after_drop: bool,
 }
@@ -1363,6 +1364,7 @@ impl LinuxVideoState {
             announced: false,
             last_video_setting: false,
             generation: 0,
+            last_output_at: Instant::now(),
             discard_until_keyframe: false,
             restart_after_drop: false,
         }
@@ -1459,6 +1461,7 @@ impl LinuxVideoState {
                             self.generation,
                         );
                         self.encoder = Some(encoder);
+                        self.last_output_at = Instant::now();
                     }
                     Err(err) => {
                         settings.note(format!("Linux hardware H.264 unavailable: {err}"));
@@ -1495,6 +1498,7 @@ impl LinuxVideoState {
                         self.target_height,
                         self.generation,
                     );
+                    self.last_output_at = Instant::now();
                 }
                 Err(err) => {
                     self.disable(
@@ -1562,6 +1566,19 @@ impl LinuxVideoState {
             None => return Ok(false),
         };
 
+        if frames.is_empty() && self.last_output_at.elapsed() >= Duration::from_secs(5) {
+            // An encoder can accept input forever without ever producing a
+            // usable access unit. Fall back to JPEG instead of freezing the
+            // viewer on its first frame.
+            self.disable(
+                settings,
+                "Linux video encoder produced no frames; switching to JPEG",
+            );
+            return Ok(false);
+        }
+        if !frames.is_empty() {
+            self.last_output_at = Instant::now();
+        }
         for item in frames {
             if self.discard_until_keyframe {
                 if item.keyframe {

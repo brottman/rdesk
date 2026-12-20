@@ -719,7 +719,9 @@ Windows-only.
   quality menu is disabled while H.264 is active; Adaptive does not retune the
   video stream. Machines without a hardware encoder stay on JPEG crops.
 - **H.264 decode:** the viewer bundles OpenH264; if a host cannot encode H.264
-  the session stays on the JPEG crop path.
+  the session stays on the JPEG crop path. If an advertised hardware H.264
+  stream does not produce a usable first frame, the viewer requests a keyframe
+  and then switches the session back to JPEG automatically.
 - **UAC secure desktop, the lock screen, and some protected content cannot be
   captured by the portable host.** The installed service agent (desktop-following
   DXGI/GDI) can capture them.

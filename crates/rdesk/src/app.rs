@@ -856,6 +856,9 @@ struct ViewerSession {
     video_empty_before: bool,
     video_fallback: bool,
     video_requested: bool,
+    connected_at: Instant,
+    first_frame_keyframe_requested: bool,
+    first_frame_jpeg_fallback_sent: bool,
     tool: Option<ToolMode>,
     displays: Vec<rdesk_core::protocol::DisplayInfo>,
     selected_display: Option<usize>,
@@ -3790,6 +3793,9 @@ impl RdeskApp {
                     video_empty_before: false,
                     video_fallback: false,
                     video_requested: true,
+                    connected_at: now,
+                    first_frame_keyframe_requested: false,
+                    first_frame_jpeg_fallback_sent: false,
                     tool: pending_tool,
                     displays: Vec::new(),
                     selected_display: None,
@@ -4019,6 +4025,9 @@ impl RdeskApp {
                     session.video_empty_before = false;
                     session.video_fallback = false;
                     session.video_requested = true;
+                    session.connected_at = Instant::now();
+                    session.first_frame_keyframe_requested = false;
+                    session.first_frame_jpeg_fallback_sent = false;
                     session.pending_frames.clear();
                     session.pending_rgba = None;
                     session.partial_mode = false;
@@ -4120,6 +4129,11 @@ impl RdeskApp {
                             session.send_preset_start(preset);
                             fallback_message = true;
                         } else {
+                            if session.texture.is_none() {
+                                session.connected_at = Instant::now();
+                                session.first_frame_keyframe_requested = false;
+                                session.first_frame_jpeg_fallback_sent = false;
+                            }
                             session.video_requested = true;
                             session.video_generation = generation;
                             session.video_generation_frames = 0;
@@ -5534,8 +5548,54 @@ impl RdeskApp {
 
     fn process_session_timers(&mut self) {
         let mut toasts: Vec<(String, bool)> = Vec::new();
+        let mut first_frame_fallback = false;
         for session in &mut self.sessions {
             session.refresh_transfers();
+            // Some hardware H.264 encoders advertise a stream but never emit a
+            // usable first keyframe. Ask for a keyframe, then fall back to JPEG
+            // if no frame has appeared, instead of spinning forever.
+            if session.connected
+                && !session.reconnecting
+                && session.error.is_none()
+                && session.texture.is_none()
+                && session.pending_frames.is_empty()
+                && session.pending_rgba.is_none()
+                && !session.video_codec.is_empty()
+                && !session.video_fallback
+            {
+                let elapsed = session.connected_at.elapsed();
+                if elapsed >= Duration::from_millis(1200)
+                    && !session.first_frame_keyframe_requested
+                {
+                    session.first_frame_keyframe_requested = true;
+                    if let Some(handle) = session.handle.as_ref() {
+                        handle.send(ClientMsg::RequestKeyframe);
+                        handle.send(ClientMsg::ViewerLog {
+                            message: "viewer requested a keyframe while waiting for the first H.264 frame"
+                                .to_string(),
+                        });
+                    }
+                }
+                if elapsed >= Duration::from_secs(4) && !session.first_frame_jpeg_fallback_sent {
+                    session.first_frame_jpeg_fallback_sent = true;
+                    session.video_requested = false;
+                    session.video_fallback = true;
+                    session.video_codec.clear();
+                    session.video_generation = 0;
+                    session.video_generation_frames = 0;
+                    session.video_empty_before = false;
+                    session.pending_frames.clear();
+                    let preset = session.quality_choice.unwrap_or(session.auto_preset);
+                    if let Some(handle) = session.handle.as_ref() {
+                        handle.send(ClientMsg::ViewerLog {
+                            message: "first H.264 frame timed out; falling back to JPEG"
+                                .to_string(),
+                        });
+                    }
+                    session.send_preset_start(preset);
+                    first_frame_fallback = true;
+                }
+            }
             if let Some(at) = session.auto_sign_in_pending {
                 if at.elapsed() >= Duration::from_secs(5) {
                     session.auto_sign_in_pending = None;
@@ -5557,6 +5617,12 @@ impl RdeskApp {
             if let Some((message, error)) = session.toast_request.take() {
                 toasts.push((message, error));
             }
+        }
+        if first_frame_fallback {
+            toasts.push((
+                "Host H.264 stream did not start — using JPEG screen updates".to_string(),
+                false,
+            ));
         }
         for (message, error) in toasts {
             self.toast(message, error);

@@ -1206,6 +1206,7 @@ mod stream_impl {
         video_announced: bool,
         last_video_setting: bool,
         video_generation: u16,
+        video_started_at: Instant,
         discard_until_keyframe: bool,
         send_drop: bool,
         jpeg_last: Vec<u8>,
@@ -1229,6 +1230,7 @@ mod stream_impl {
                 video_announced: false,
                 last_video_setting: settings.video(),
                 video_generation: 0,
+                video_started_at: Instant::now(),
                 discard_until_keyframe: false,
                 send_drop: false,
                 jpeg_last: Vec::new(),
@@ -1330,6 +1332,7 @@ mod stream_impl {
                             );
                             settings.note(format!("video encoder: {}", encoder.backend_name()));
                             self.video_encoder = Some(encoder);
+                            self.video_started_at = Instant::now();
                             self.jpeg_last.clear();
                             self.jpeg_full = None;
                         }
@@ -1395,34 +1398,44 @@ mod stream_impl {
                 if let Some(result) = encoded_result {
                     match result {
                         Ok(encoded) => {
-                            for item in encoded {
-                                if self.discard_until_keyframe {
-                                    if item.keyframe {
-                                        self.discard_until_keyframe = false;
-                                    } else {
-                                        settings.note_video_discard();
-                                        continue;
+                            if encoded.is_empty()
+                                && self.video_started_at.elapsed() >= Duration::from_secs(5)
+                            {
+                                settings.note(
+                                    "video encoder produced no frames; falling back to JPEG"
+                                        .to_string(),
+                                );
+                                encoder_failed = true;
+                            } else {
+                                for item in encoded {
+                                    if self.discard_until_keyframe {
+                                        if item.keyframe {
+                                            self.discard_until_keyframe = false;
+                                        } else {
+                                            settings.note_video_discard();
+                                            continue;
+                                        }
+                                    }
+                                    if !push_video_frame(
+                                        frame_tx,
+                                        settings,
+                                        item,
+                                        self.video_width,
+                                        self.video_height,
+                                        width,
+                                        height,
+                                        self.video_generation,
+                                    ) {
+                                        settings.note_video_drop();
+                                        self.send_drop = true;
+                                        self.discard_until_keyframe = true;
                                     }
                                 }
-                                if !push_video_frame(
-                                    frame_tx,
-                                    settings,
-                                    item,
-                                    self.video_width,
-                                    self.video_height,
-                                    width,
-                                    height,
-                                    self.video_generation,
-                                ) {
-                                    settings.note_video_drop();
-                                    self.send_drop = true;
-                                    self.discard_until_keyframe = true;
-                                }
+                                settings.set_timings(
+                                    capture_ms,
+                                    encode_started.elapsed().as_secs_f32() * 1000.0,
+                                );
                             }
-                            settings.set_timings(
-                                capture_ms,
-                                encode_started.elapsed().as_secs_f32() * 1000.0,
-                            );
                         }
                         Err(err) => {
                             settings.note(format!("video encoder stopped: {err}"));

@@ -1,7 +1,7 @@
 {
   "name": "rdesk",
   "private": true,
-  "version": "0.4.78",
+  "version": "0.4.79",
   "license": "UNLICENSED",
   "description": "A RustDesk-inspired remote desktop with LAN and self-hosted relay support.",
   "scripts": {

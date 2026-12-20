@@ -11,7 +11,7 @@ exclude = ["relay"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.78"
+version = "0.4.79"
 
 [profile.dev]
 opt-level = 1
