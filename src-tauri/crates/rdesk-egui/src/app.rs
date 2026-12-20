@@ -666,6 +666,7 @@ enum PendingAction {
 enum ViewerAction {
     None,
     Close,
+    ToggleViewOnlyMode,
 }
 
 struct TabAction {
@@ -4803,12 +4804,14 @@ impl RdeskApp {
     ) {
         match action {
             HostMenuAction::ViewOnly => {
-                let host_id = if host_id.trim().is_empty() {
-                    None
-                } else {
-                    Some(host_id)
-                };
-                self.open_connection(target, Some(label), host_id, None, true, None);
+                if self.remote_update_enabled {
+                    let host_id = if host_id.trim().is_empty() {
+                        None
+                    } else {
+                        Some(host_id)
+                    };
+                    self.open_connection(target, Some(label), host_id, None, true, None);
+                }
             }
             HostMenuAction::ToggleViewOnly => {}
             HostMenuAction::OpenCli | HostMenuAction::OpenFiles => {
@@ -5006,25 +5009,26 @@ impl RdeskApp {
         for key in keys {
             match key {
                 egui::Key::R => {
-                    let next = !self.view_only_mode;
-                    self.set_view_only_mode(next);
-                }
-                egui::Key::M => self.open_master_dialog(),
-                egui::Key::U => {
                     self.remote_update_enabled = !self.remote_update_enabled;
-                    self.toast(
-                        if self.remote_update_enabled {
-                            "Remote update mode enabled — Relay tab visible with Update buttons for older hosts"
-                        } else {
-                            "Remote update mode disabled"
-                        },
-                        false,
-                    );
                     if self.remote_update_enabled {
+                        self.page = Page::Home;
+                        self.home_tab = HomeTab::Relay;
+                        self.active_tab = None;
                         self.refresh_published_version();
                         self.refresh_relay_devices();
+                        self.toast(
+                            "Remote update and view-only mode enabled — Relay tab and view-only options are available",
+                            false,
+                        );
+                    } else {
+                        self.set_view_only_mode(false);
+                        if self.home_tab == HomeTab::Relay {
+                            self.home_tab = HomeTab::Saved;
+                        }
+                        self.toast("Remote update and view-only mode disabled", false);
                     }
                 }
+                egui::Key::M => self.open_master_dialog(),
                 _ => {}
             }
         }
@@ -5610,6 +5614,9 @@ impl RdeskApp {
     }
 
     fn toggle_tab_view_only(&mut self, tab_id: TabId) {
+        if !self.remote_update_enabled {
+            return;
+        }
         match tab_id {
             TabId::Session(id) => {
                 if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
@@ -6698,7 +6705,7 @@ impl RdeskApp {
                 }
             })
             .collect();
-        let (connect, _, menu) = draw_device_grid(ui, &cards);
+        let (connect, _, menu) = draw_device_grid(ui, &cards, self.remote_update_enabled);
         if let Some((index, action)) = menu {
             let entry = &entries[index];
             let label = if entry.label.trim().is_empty() {
@@ -6817,7 +6824,7 @@ impl RdeskApp {
                     }
                 })
                 .collect();
-            let (connect, _, menu) = draw_device_grid(ui, &cards);
+            let (connect, _, menu) = draw_device_grid(ui, &cards, self.remote_update_enabled);
             if let Some((index, action)) = menu {
                 let entry = &recent[index];
                 let label = if entry.label.trim().is_empty() {
@@ -6894,7 +6901,7 @@ impl RdeskApp {
                     }
                 })
                 .collect();
-            let (connect, _, menu) = draw_device_grid(ui, &cards);
+            let (connect, _, menu) = draw_device_grid(ui, &cards, self.remote_update_enabled);
             if let Some((index, action)) = menu {
                 let peer = &peers[index];
                 let target = format!("{}:{}", peer.ip, peer.port);
@@ -7061,7 +7068,7 @@ impl RdeskApp {
                 }
             })
             .collect();
-        let (connect, update, menu) = draw_device_grid(ui, &cards);
+        let (connect, update, menu) = draw_device_grid(ui, &cards, self.remote_update_enabled);
         if let Some((index, action)) = menu {
             let device = &devices[index];
             let id = device.id.clone();
@@ -8801,6 +8808,7 @@ impl RdeskApp {
                             &title,
                             active,
                             session.view_only,
+                            self.remote_update_enabled,
                             &host_id,
                             saved_password,
                         );
@@ -8827,6 +8835,7 @@ impl RdeskApp {
                             &title,
                             active,
                             pending.view_only,
+                            self.remote_update_enabled,
                             &pending.host_id,
                             saved_password,
                         );
@@ -9575,10 +9584,20 @@ impl RdeskApp {
             Some(TabId::Session(id)) => {
                 if let Some(index) = self.sessions.iter().position(|session| session.id == id) {
                     let comparison = self.comparison_version();
-                    let action =
-                        draw_viewer_session(ui, ctx, &mut self.sessions[index], &comparison);
+                    let action = draw_viewer_session(
+                        ui,
+                        ctx,
+                        &mut self.sessions[index],
+                        &comparison,
+                        self.remote_update_enabled,
+                        self.view_only_mode,
+                    );
                     match action {
                         ViewerAction::Close => self.close_session(id),
+                        ViewerAction::ToggleViewOnlyMode => {
+                            let next = !self.view_only_mode;
+                            self.set_view_only_mode(next);
+                        }
                         ViewerAction::None => {}
                     }
                 } else {
@@ -9924,12 +9943,14 @@ fn release_session_input(session: &mut ViewerSession) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn session_tab_widget(
     ui: &mut Ui,
     tab_id: TabId,
     title: &str,
     active: bool,
     view_only: bool,
+    view_only_enabled: bool,
     host_id: &str,
     saved_password: bool,
 ) -> TabAction {
@@ -10056,7 +10077,13 @@ fn session_tab_widget(
     let select = response.clicked() && !close_response.clicked() && !response.middle_clicked();
     let mut menu = None;
     response.context_menu(|ui| {
-        menu = host_context_menu(ui, host_id, saved_password, Some(view_only));
+        menu = host_context_menu(
+            ui,
+            host_id,
+            saved_password,
+            Some(view_only),
+            view_only_enabled,
+        );
     });
     TabAction {
         select,
@@ -10164,28 +10191,31 @@ fn host_context_menu(
     host_id: &str,
     saved_password: bool,
     tab_view_only: Option<bool>,
+    view_only_enabled: bool,
 ) -> Option<HostMenuAction> {
     let mut action = None;
-    if let Some(view_only) = tab_view_only {
-        let label = if view_only {
-            "Switch to full control"
-        } else {
-            "Switch to view only"
-        };
-        let icon = if view_only {
-            LucideIcon::Eye
-        } else {
-            LucideIcon::EyeOff
-        };
-        if context_menu_item(ui, label, icon, false, true) {
+    if view_only_enabled {
+        if let Some(view_only) = tab_view_only {
+            let label = if view_only {
+                "Switch to full control"
+            } else {
+                "Switch to view only"
+            };
+            let icon = if view_only {
+                LucideIcon::Eye
+            } else {
+                LucideIcon::EyeOff
+            };
+            if context_menu_item(ui, label, icon, false, true) {
+                ui.close();
+                return Some(HostMenuAction::ToggleViewOnly);
+            }
+        } else if context_menu_item(ui, "View-only session", LucideIcon::EyeOff, false, true) {
             ui.close();
-            return Some(HostMenuAction::ToggleViewOnly);
+            return Some(HostMenuAction::ViewOnly);
         }
-    } else if context_menu_item(ui, "View-only session", LucideIcon::EyeOff, false, true) {
-        ui.close();
-        return Some(HostMenuAction::ViewOnly);
+        context_menu_separator(ui);
     }
-    context_menu_separator(ui);
     if context_menu_item(ui, "Open CLI", LucideIcon::Terminal, false, true) {
         action = Some(HostMenuAction::OpenCli);
         ui.close();
@@ -10248,6 +10278,7 @@ enum ViewerIcon {
     MousePointer,
     KeyRound,
     Folder,
+    EyeOff,
 }
 
 fn draw_viewer_icon(
@@ -10267,6 +10298,7 @@ fn draw_viewer_icon(
         ViewerIcon::MousePointer => LucideIcon::MousePointer,
         ViewerIcon::KeyRound => LucideIcon::KeyRound,
         ViewerIcon::Folder => LucideIcon::Folder,
+        ViewerIcon::EyeOff => LucideIcon::EyeOff,
     };
     lucide.draw(painter, center, color, size);
 }
@@ -10977,6 +11009,8 @@ fn draw_viewer_controls_menu(
     ctx: &egui::Context,
     session: &mut ViewerSession,
     controls_rect: egui::Rect,
+    hidden_features_enabled: bool,
+    view_only_mode: bool,
 ) -> ViewerAction {
     if !session.menu_open {
         return ViewerAction::None;
@@ -11019,6 +11053,7 @@ fn draw_viewer_controls_menu(
     let mut sign_in_clicked = false;
     let mut sas_clicked = false;
     let mut toggle_files = false;
+    let mut toggle_view_only_mode = false;
 
     let area = egui::Area::new(egui::Id::unique(("viewer-controls-menu", session_id)))
         .order(egui::Order::Foreground)
@@ -11036,6 +11071,18 @@ fn draw_viewer_controls_menu(
                 .show(ui, |ui| {
                     ui.set_width(240.0);
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+                    if hidden_features_enabled {
+                        let (icon, label) = if view_only_mode {
+                            (ViewerIcon::MousePointer, "Full control (all sessions)")
+                        } else {
+                            (ViewerIcon::EyeOff, "View only (all sessions)")
+                        };
+                        if viewer_menu_item(ui, icon, label, false) {
+                            toggle_view_only_mode = true;
+                            close_menu = true;
+                        }
+                        viewer_menu_separator(ui);
+                    }
                     if input_allowed
                         && viewer_menu_item(
                             ui,
@@ -11156,6 +11203,9 @@ fn draw_viewer_controls_menu(
     if sas_clicked {
         session.send_sas();
     }
+    if toggle_view_only_mode {
+        return ViewerAction::ToggleViewOnlyMode;
+    }
     if toggle_files {
         if session.files_open {
             session.files_open = false;
@@ -11189,6 +11239,8 @@ fn draw_viewer_statusbar(
     ctx: &egui::Context,
     session: &mut ViewerSession,
     comparison_version: &str,
+    hidden_features_enabled: bool,
+    view_only_mode: bool,
 ) -> ViewerAction {
     let status_rect = ui.max_rect();
     let center_y = status_rect.center().y;
@@ -11390,7 +11442,13 @@ fn draw_viewer_statusbar(
     }
 
     if session.menu_open {
-        draw_viewer_controls_menu(ctx, session, controls_rect)
+        draw_viewer_controls_menu(
+            ctx,
+            session,
+            controls_rect,
+            hidden_features_enabled,
+            view_only_mode,
+        )
     } else {
         let _ = available;
         ViewerAction::None
@@ -11401,6 +11459,8 @@ fn draw_viewer_session(
     ctx: &egui::Context,
     session: &mut ViewerSession,
     comparison_version: &str,
+    hidden_features_enabled: bool,
+    view_only_mode: bool,
 ) -> ViewerAction {
     let is_view_only = session.view_only;
     let time = ui.input(|input| input.time);
@@ -11693,7 +11753,16 @@ fn draw_viewer_session(
         .allocate_ui_with_layout(
             egui::vec2(available.x.max(1.0), status_h),
             Layout::top_down(Align::Min),
-            |ui| draw_viewer_statusbar(ui, ctx, session, comparison_version),
+            |ui| {
+                draw_viewer_statusbar(
+                    ui,
+                    ctx,
+                    session,
+                    comparison_version,
+                    hidden_features_enabled,
+                    view_only_mode,
+                )
+            },
         )
         .inner;
     if status_action != ViewerAction::None {
@@ -13393,7 +13462,13 @@ fn ellipsize(
 fn draw_monitor_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32, size: f32) {
     LucideIcon::Monitor.draw(painter, center, color, size);
 }
-fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -> DeviceCardAction {
+fn device_card_widget(
+    ui: &mut Ui,
+    card: &DeviceCard,
+    width: f32,
+    height: f32,
+    view_only_enabled: bool,
+) -> DeviceCardAction {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
     let hovered = response.hovered() && !card.busy;
     let fill = if hovered {
@@ -13635,7 +13710,13 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
     let connect_clicked = !card.busy && !update_clicked && response.clicked();
     let mut menu_action = None;
     response.context_menu(|ui| {
-        menu_action = host_context_menu(ui, &card.host_id, card.saved_password, None);
+        menu_action = host_context_menu(
+            ui,
+            &card.host_id,
+            card.saved_password,
+            None,
+            view_only_enabled,
+        );
     });
     DeviceCardAction {
         connect: connect_clicked,
@@ -13647,6 +13728,7 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
 fn draw_device_grid(
     ui: &mut Ui,
     cards: &[DeviceCard],
+    view_only_enabled: bool,
 ) -> (
     Option<usize>,
     Option<usize>,
@@ -13675,7 +13757,7 @@ fn draw_device_grid(
             ui.spacing_mut().item_spacing.x = 0.0;
             for (column_index, card) in row.iter().enumerate() {
                 let index = row_index * columns + column_index;
-                let action = device_card_widget(ui, card, card_width, height);
+                let action = device_card_widget(ui, card, card_width, height, view_only_enabled);
                 if action.connect {
                     connect = Some(index);
                 }
@@ -15085,7 +15167,7 @@ fn hidden_hotkey_key(event: &egui::Event) -> Option<egui::Key> {
         return None;
     }
     let chosen = physical_key.unwrap_or(*key);
-    matches!(chosen, egui::Key::M | egui::Key::R | egui::Key::U).then_some(chosen)
+    matches!(chosen, egui::Key::M | egui::Key::R).then_some(chosen)
 }
 
 fn parse_version(value: &str) -> Vec<u64> {
@@ -15188,10 +15270,7 @@ mod tests {
             hidden_hotkey_key(&key_event(egui::Key::M, all)),
             Some(egui::Key::M)
         );
-        assert_eq!(
-            hidden_hotkey_key(&key_event(egui::Key::U, all)),
-            Some(egui::Key::U)
-        );
+        assert_eq!(hidden_hotkey_key(&key_event(egui::Key::U, all)), None);
         assert_eq!(hidden_hotkey_key(&key_event(egui::Key::V, all)), None);
         let missing_shift = egui::Modifiers {
             shift: false,
