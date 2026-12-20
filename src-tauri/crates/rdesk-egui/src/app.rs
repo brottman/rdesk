@@ -656,7 +656,6 @@ enum PendingAction {
 enum ViewerAction {
     None,
     Close,
-    ViewOnlyToggled,
 }
 
 struct TabAction {
@@ -667,6 +666,8 @@ struct TabAction {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HostMenuAction {
+    ViewOnly,
+    ToggleViewOnly,
     OpenCli,
     OpenFiles,
     CopyId,
@@ -734,6 +735,7 @@ struct PendingSession {
     show_password: bool,
     remember: bool,
     saved: bool,
+    view_only: bool,
     handle: Option<ViewerHandle>,
     rx: Option<mpsc::UnboundedReceiver<ViewerEvent>>,
     contact_rx: Option<mpsc::UnboundedReceiver<Result<viewer::ContactInfo, String>>>,
@@ -797,6 +799,7 @@ struct ViewerSession {
     input_enabled: bool,
     approval_code: Option<String>,
     stats: ViewerStats,
+    view_only: bool,
     texture: Option<egui::TextureHandle>,
     frame_size: Option<(u32, u32)>,
     pending_frame: Option<Vec<u8>>,
@@ -917,7 +920,7 @@ pub struct RdeskApp {
     active_tab: Option<TabId>,
     next_session_id: u64,
     next_pending_id: u64,
-    viewer_view_only: bool,
+    view_only_mode: bool,
 
     addr_label: String,
     addr_target: String,
@@ -936,7 +939,6 @@ pub struct RdeskApp {
     addr_password: String,
     toasts: Vec<Toast>,
     next_toast_id: u64,
-    last_view_only_title: bool,
     applied_fullscreen: bool,
     maximize_after_frames: u8,
 }
@@ -1036,7 +1038,7 @@ impl RdeskApp {
             active_tab: None,
             next_session_id: 1,
             next_pending_id: 1,
-            viewer_view_only: false,
+            view_only_mode: false,
             addr_label: String::new(),
             addr_target: String::new(),
             addr_notes: String::new(),
@@ -1054,7 +1056,6 @@ impl RdeskApp {
             master_dialog_error: None,
             toasts: Vec::new(),
             next_toast_id: 1,
-            last_view_only_title: false,
             applied_fullscreen: false,
             maximize_after_frames: 2,
         }
@@ -1601,6 +1602,7 @@ impl RdeskApp {
         hostname: Option<String>,
         host_id: Option<String>,
         initial_password: Option<String>,
+        view_only: bool,
     ) {
         let target = target.trim().to_string();
         if target.is_empty() {
@@ -1612,6 +1614,7 @@ impl RdeskApp {
         let host_id = host_id
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| target_host_id(&target));
+        let view_only = view_only || self.view_only_mode;
         self.pending_sessions.push(PendingSession {
             id,
             target,
@@ -1626,6 +1629,7 @@ impl RdeskApp {
             show_password: false,
             remember: true,
             saved: false,
+            view_only,
             handle: None,
             rx: None,
             contact_rx: None,
@@ -1642,7 +1646,7 @@ impl RdeskApp {
             return;
         }
         self.target.clear();
-        self.open_connection(target, None, None, None);
+        self.open_connection(target, None, None, None, false);
     }
 
     fn contact_pending(&mut self, id: u64) {
@@ -2028,6 +2032,7 @@ impl RdeskApp {
                 let session_id = self.next_session_id;
                 self.next_session_id += 1;
                 let initial_preset = ViewerPreset::from_config(&self.config.viewer_preset);
+                let view_only = pending.view_only || self.view_only_mode;
                 self.sessions.push(ViewerSession {
                     id: session_id,
                     target,
@@ -2048,6 +2053,7 @@ impl RdeskApp {
                         height: hello.height,
                         ..Default::default()
                     },
+                    view_only,
                     texture: None,
                     frame_size: Some((hello.width, hello.height)),
                     pending_frame: None,
@@ -2673,6 +2679,15 @@ impl RdeskApp {
         password: String,
     ) {
         match action {
+            HostMenuAction::ViewOnly => {
+                let host_id = if host_id.trim().is_empty() {
+                    None
+                } else {
+                    Some(host_id)
+                };
+                self.open_connection(target, Some(label), host_id, None, true);
+            }
+            HostMenuAction::ToggleViewOnly => {}
             HostMenuAction::OpenCli => {
                 self.toast("Remote CLI is not available in the egui app yet.", false);
             }
@@ -2862,27 +2877,9 @@ impl RdeskApp {
         });
         for key in keys {
             match key {
-                egui::Key::V => {
-                    self.viewer_view_only = !self.viewer_view_only;
-                    self.sync_view_only_change();
-                }
                 egui::Key::R => {
-                    self.remote_update_enabled = !self.remote_update_enabled;
-                    if self.remote_update_enabled {
-                        self.page = Page::Home;
-                        self.home_tab = HomeTab::Relay;
-                        self.active_tab = None;
-                        self.refresh_relay_devices();
-                        self.toast(
-                            "Remote update mode enabled — Relay tab visible with Update buttons for older hosts",
-                            false,
-                        );
-                    } else {
-                        if self.home_tab == HomeTab::Relay {
-                            self.home_tab = HomeTab::Saved;
-                        }
-                        self.toast("Remote update mode disabled", false);
-                    }
+                    let next = !self.view_only_mode;
+                    self.set_view_only_mode(next);
                 }
                 egui::Key::M => self.open_master_dialog(),
                 _ => {}
@@ -3021,18 +3018,6 @@ impl RdeskApp {
         }
     }
 
-    fn update_viewer_title(&mut self, ctx: &egui::Context) {
-        let wanted = self.viewer_view_only;
-        if wanted != self.last_view_only_title {
-            self.last_view_only_title = wanted;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(if wanted {
-                "rDesk — View Only".to_string()
-            } else {
-                "rDesk".to_string()
-            }));
-        }
-    }
-
     fn active_session_index(&self) -> Option<usize> {
         let TabId::Session(id) = self.active_tab? else {
             return None;
@@ -3045,21 +3030,39 @@ impl RdeskApp {
             .is_some_and(|index| self.sessions[index].fullscreen || self.sessions[index].maximized)
     }
 
-    fn sync_view_only_change(&mut self) {
-        let next = self.viewer_view_only;
-        if next {
-            for session in &mut self.sessions {
+    fn set_view_only_mode(&mut self, enabled: bool) {
+        self.view_only_mode = enabled;
+        for session in &mut self.sessions {
+            session.view_only = enabled;
+            if enabled {
                 release_session_input(session);
             }
         }
-        self.toast(
-            if next {
-                "View-only mode enabled for all sessions"
-            } else {
-                "Full control enabled for all sessions"
-            },
-            false,
-        );
+        for pending in &mut self.pending_sessions {
+            pending.view_only = enabled;
+        }
+    }
+
+    fn toggle_tab_view_only(&mut self, tab_id: TabId) {
+        match tab_id {
+            TabId::Session(id) => {
+                if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
+                    session.view_only = !session.view_only;
+                    if session.view_only {
+                        release_session_input(session);
+                    }
+                }
+            }
+            TabId::Pending(id) => {
+                if let Some(pending) = self
+                    .pending_sessions
+                    .iter_mut()
+                    .find(|pending| pending.id == id)
+                {
+                    pending.view_only = !pending.view_only;
+                }
+            }
+        }
     }
 
     fn handle_viewer_hotkeys(&mut self, ctx: &egui::Context) {
@@ -4127,6 +4130,7 @@ impl RdeskApp {
                 Some(entry.label.clone()),
                 host_id,
                 None,
+                false,
             );
         }
     }
@@ -4244,7 +4248,7 @@ impl RdeskApp {
                 } else {
                     Some(entry.host_id.clone())
                 };
-                self.open_connection(entry.target.clone(), hostname, host_id, None);
+                self.open_connection(entry.target.clone(), hostname, host_id, None, false);
             }
         }
 
@@ -4315,6 +4319,7 @@ impl RdeskApp {
                     hostname,
                     Some(peer.id.clone()),
                     None,
+                    false,
                 );
             }
         }
@@ -4479,7 +4484,7 @@ impl RdeskApp {
             } else {
                 device.name.clone()
             };
-            self.open_connection(id.clone(), Some(name), Some(id), None);
+            self.open_connection(id.clone(), Some(name), Some(id), None, false);
         }
         if let Some(err) = self.relay_error.clone() {
             ui.label(
@@ -5172,6 +5177,7 @@ impl RdeskApp {
                 Some(entry.label.clone()),
                 host_id,
                 None,
+                false,
             );
         }
     }
@@ -5929,6 +5935,7 @@ impl RdeskApp {
                             tab_id,
                             &title,
                             active,
+                            session.view_only,
                             &host_id,
                             saved_password,
                         );
@@ -5954,6 +5961,7 @@ impl RdeskApp {
                             tab_id,
                             &title,
                             active,
+                            pending.view_only,
                             &pending.host_id,
                             saved_password,
                         );
@@ -5987,6 +5995,10 @@ impl RdeskApp {
     }
 
     fn handle_tab_menu(&mut self, ctx: &egui::Context, tab_id: TabId, action: HostMenuAction) {
+        if action == HostMenuAction::ToggleViewOnly {
+            self.toggle_tab_view_only(tab_id);
+            return;
+        }
         let (target, host_id, label, password) = match tab_id {
             TabId::Session(id) => {
                 let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
@@ -6539,15 +6551,9 @@ impl RdeskApp {
         match self.active_tab {
             Some(TabId::Session(id)) => {
                 if let Some(index) = self.sessions.iter().position(|session| session.id == id) {
-                    let action = draw_viewer_session(
-                        ui,
-                        ctx,
-                        &mut self.sessions[index],
-                        &mut self.viewer_view_only,
-                    );
+                    let action = draw_viewer_session(ui, ctx, &mut self.sessions[index]);
                     match action {
                         ViewerAction::Close => self.close_session(id),
-                        ViewerAction::ViewOnlyToggled => self.sync_view_only_change(),
                         ViewerAction::None => {}
                     }
                 } else {
@@ -6753,7 +6759,6 @@ impl eframe::App for RdeskApp {
             self.refresh_relay_devices();
         }
         self.decode_pending_frames(&ctx);
-        self.update_viewer_title(&ctx);
         if self.active_tab.is_some() && !self.active_tab_exists() {
             self.select_fallback_tab();
         }
@@ -6830,6 +6835,7 @@ fn session_tab_widget(
     tab_id: TabId,
     title: &str,
     active: bool,
+    view_only: bool,
     host_id: &str,
     saved_password: bool,
 ) -> TabAction {
@@ -6860,7 +6866,15 @@ fn session_tab_widget(
         sw: 0,
         se: 0,
     };
-    let fill = if active {
+    let fill = if view_only {
+        if active {
+            Color32::from_rgb(246, 231, 209)
+        } else if response.hovered() {
+            Color32::from_rgba_unmultiplied(207, 133, 15, 46)
+        } else {
+            Color32::from_rgba_unmultiplied(207, 133, 15, 30)
+        }
+    } else if active {
         theme_bg()
     } else if response.hovered() {
         theme_surface_hover()
@@ -6868,7 +6882,13 @@ fn session_tab_widget(
         Color32::TRANSPARENT
     };
     let stroke = if active {
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(15, 23, 42, 31))
+        if view_only {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(207, 133, 15, 120))
+        } else {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(15, 23, 42, 31))
+        }
+    } else if view_only {
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(207, 133, 15, 70))
     } else {
         Stroke::NONE
     };
@@ -6879,11 +6899,20 @@ fn session_tab_widget(
                 egui::pos2(rect.left() + 1.0, rect.bottom() - 0.5),
                 egui::pos2(rect.right() - 1.0, rect.bottom() - 0.5),
             ],
-            Stroke::new(1.0, theme_bg()),
+            Stroke::new(
+                1.0,
+                if view_only {
+                    Color32::from_rgb(246, 231, 209)
+                } else {
+                    theme_bg()
+                },
+            ),
         );
     }
     let icon_center = egui::pos2(rect.left() + 18.0, rect.center().y);
-    let icon_color = if active {
+    let icon_color = if view_only {
+        theme_amber_text()
+    } else if active {
         theme_accent_text()
     } else if response.hovered() {
         theme_text_soft()
@@ -6891,7 +6920,9 @@ fn session_tab_widget(
         theme_muted()
     };
     draw_monitor_icon(&painter, icon_center, icon_color, 14.0);
-    let text_color = if active {
+    let text_color = if view_only {
+        theme_amber_text()
+    } else if active {
         theme_text()
     } else if response.hovered() {
         theme_text_soft()
@@ -6904,13 +6935,23 @@ fn session_tab_widget(
         painter.rect_filled(
             close_rect,
             CornerRadius::same(5),
-            Color32::from_rgba_unmultiplied(15, 23, 42, 23),
+            if view_only {
+                Color32::from_rgba_unmultiplied(207, 133, 15, 48)
+            } else {
+                Color32::from_rgba_unmultiplied(15, 23, 42, 23)
+            },
         );
     }
     LucideIcon::X.draw(
         &painter,
         close_rect.center(),
-        if close_response.hovered() {
+        if view_only {
+            if close_response.hovered() {
+                theme_amber_text()
+            } else {
+                theme_amber_text().gamma_multiply(0.85)
+            }
+        } else if close_response.hovered() {
             theme_text()
         } else {
             theme_muted_2()
@@ -6921,7 +6962,7 @@ fn session_tab_widget(
     let select = response.clicked() && !close_response.clicked() && !response.middle_clicked();
     let mut menu = None;
     response.context_menu(|ui| {
-        menu = host_context_menu(ui, host_id, saved_password);
+        menu = host_context_menu(ui, host_id, saved_password, Some(view_only));
     });
     TabAction {
         select,
@@ -7013,8 +7054,44 @@ fn context_menu_item(
     }
 }
 
-fn host_context_menu(ui: &mut Ui, host_id: &str, saved_password: bool) -> Option<HostMenuAction> {
+fn context_menu_separator(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(188.0, 7.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.left() + 3.0, rect.center().y),
+            egui::pos2(rect.right() - 3.0, rect.center().y),
+        ],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(15, 23, 42, 31)),
+    );
+}
+
+fn host_context_menu(
+    ui: &mut Ui,
+    host_id: &str,
+    saved_password: bool,
+    tab_view_only: Option<bool>,
+) -> Option<HostMenuAction> {
     let mut action = None;
+    if let Some(view_only) = tab_view_only {
+        let label = if view_only {
+            "Switch to full control"
+        } else {
+            "Switch to view only"
+        };
+        let icon = if view_only {
+            LucideIcon::Eye
+        } else {
+            LucideIcon::EyeOff
+        };
+        if context_menu_item(ui, label, icon, false, true) {
+            ui.close();
+            return Some(HostMenuAction::ToggleViewOnly);
+        }
+    } else if context_menu_item(ui, "View-only session", LucideIcon::EyeOff, false, true) {
+        ui.close();
+        return Some(HostMenuAction::ViewOnly);
+    }
+    context_menu_separator(ui);
     if context_menu_item(ui, "Open CLI", LucideIcon::Terminal, false, true) {
         action = Some(HostMenuAction::OpenCli);
         ui.close();
@@ -7073,7 +7150,6 @@ enum ViewerIcon {
     Maximize,
     Minimize,
     Close,
-    EyeOff,
     Keyboard,
     MousePointer,
 }
@@ -7091,7 +7167,6 @@ fn draw_viewer_icon(
         ViewerIcon::Fullscreen | ViewerIcon::Maximize => LucideIcon::Maximize,
         ViewerIcon::Shrink | ViewerIcon::Minimize => LucideIcon::Minimize,
         ViewerIcon::Close => LucideIcon::X,
-        ViewerIcon::EyeOff => LucideIcon::EyeOff,
         ViewerIcon::Keyboard => LucideIcon::Keyboard,
         ViewerIcon::MousePointer => LucideIcon::MousePointer,
     };
@@ -7243,12 +7318,9 @@ fn draw_logo_mark(painter: &egui::Painter, rect: egui::Rect, fill: Color32) {
     painter.circle_filled(dot_center, size * 0.034, fill);
 }
 
-fn paint_viewer_stage_background(painter: &egui::Painter, rect: egui::Rect, view_only: bool) {
-    let (center, edge) = if view_only {
-        (Color32::from_rgb(39, 27, 10), Color32::from_rgb(11, 8, 4))
-    } else {
-        (Color32::from_rgb(24, 27, 38), Color32::from_rgb(7, 8, 11))
-    };
+fn paint_viewer_stage_background(painter: &egui::Painter, rect: egui::Rect) {
+    let center = Color32::from_rgb(24, 27, 38);
+    let edge = Color32::from_rgb(7, 8, 11);
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.center(), center);
     let corners = [
@@ -7264,8 +7336,7 @@ fn paint_viewer_stage_background(painter: &egui::Painter, rect: egui::Rect, view
         mesh.add_triangle(0, index + 1, (index + 1) % 4 + 1);
     }
     painter.add(egui::Shape::mesh(mesh));
-    let dot_alpha = if view_only { 3 } else { 4 };
-    let dot = Color32::from_rgba_unmultiplied(255, 255, 255, dot_alpha);
+    let dot = Color32::from_rgba_unmultiplied(255, 255, 255, 4);
     let mut y = rect.top() + 11.0;
     while y < rect.bottom() {
         let mut x = rect.left() + 11.0;
@@ -7276,7 +7347,6 @@ fn paint_viewer_stage_background(painter: &egui::Painter, rect: egui::Rect, view
         y += 22.0;
     }
 }
-
 fn format_resolution(width: u32, height: u32) -> String {
     if width > 0 && height > 0 {
         format!("{width} × {height}")
@@ -7569,7 +7639,6 @@ fn viewer_chrome_button(
     icon: ViewerIcon,
     label: &str,
     active: bool,
-    view_only: bool,
     tooltip: &str,
     chevron: bool,
 ) -> (egui::Response, egui::Rect) {
@@ -7588,45 +7657,22 @@ fn viewer_chrome_button(
         .interact(rect, ui.make_persistent_id(id_salt), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hot = active || response.hovered();
-    let (fill, border, text_color, icon_color) = if view_only {
-        (
-            if hot {
-                Color32::from_rgba_unmultiplied(255, 185, 75, 56)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 185, 75, 31)
-            },
-            if hot {
-                Color32::from_rgba_unmultiplied(255, 196, 92, 179)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 185, 75, 107)
-            },
-            if hot {
-                Color32::from_rgb(255, 242, 214)
-            } else {
-                Color32::from_rgb(255, 224, 168)
-            },
-            Color32::from_rgb(255, 197, 107),
-        )
+    let fill = if hot {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 31)
     } else {
-        (
-            if hot {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 31)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 15)
-            },
-            if hot {
-                Color32::from_rgba_unmultiplied(90, 164, 255, 128)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 36)
-            },
-            if hot {
-                Color32::WHITE
-            } else {
-                Color32::from_rgb(215, 221, 232)
-            },
-            Color32::from_rgb(138, 184, 248),
-        )
+        Color32::from_rgba_unmultiplied(255, 255, 255, 15)
     };
+    let border = if hot {
+        Color32::from_rgba_unmultiplied(90, 164, 255, 128)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+    };
+    let text_color = if hot {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(215, 221, 232)
+    };
+    let icon_color = Color32::from_rgb(138, 184, 248);
     painter.rect(
         rect,
         CornerRadius::same(6),
@@ -7658,32 +7704,17 @@ fn viewer_chrome_button(
     }
     (response.on_hover_text(tooltip), rect)
 }
-
-fn viewer_menu_separator(ui: &mut Ui, view_only: bool) {
+fn viewer_menu_separator(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(240.0, 9.0), Sense::hover());
     ui.painter().line_segment(
         [
             egui::pos2(rect.left() + 2.0, rect.center().y),
             egui::pos2(rect.right() - 2.0, rect.center().y),
         ],
-        Stroke::new(
-            1.0,
-            if view_only {
-                Color32::from_rgba_unmultiplied(255, 185, 75, 36)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 26)
-            },
-        ),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 26)),
     );
 }
-
-fn viewer_menu_item(
-    ui: &mut Ui,
-    icon: ViewerIcon,
-    label: &str,
-    view_only: bool,
-    danger: bool,
-) -> bool {
+fn viewer_menu_item(ui: &mut Ui, icon: ViewerIcon, label: &str, danger: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(240.0, 32.0), Sense::click());
     let hovered = response.hovered();
     let painter = ui.painter_at(rect);
@@ -7691,21 +7722,11 @@ fn viewer_menu_item(
         painter.rect_filled(
             rect,
             CornerRadius::same(7),
-            if view_only {
-                Color32::from_rgba_unmultiplied(255, 185, 75, 36)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 26)
-            },
+            Color32::from_rgba_unmultiplied(255, 255, 255, 26),
         );
     }
     let color = if danger {
         Color32::from_rgb(255, 143, 154)
-    } else if view_only {
-        if hovered {
-            Color32::from_rgb(255, 242, 214)
-        } else {
-            Color32::from_rgb(255, 230, 184)
-        }
     } else if hovered {
         Color32::WHITE
     } else {
@@ -7733,25 +7754,13 @@ fn viewer_menu_item(
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     response.clicked()
 }
-
-fn viewer_select_visuals(view_only: bool) -> egui::Visuals {
+fn viewer_select_visuals() -> egui::Visuals {
     let mut visuals = egui::Visuals::dark();
     let fill = Color32::from_rgb(16, 18, 24);
     let border = Color32::from_rgba_unmultiplied(255, 255, 255, 46);
-    visuals.window_fill = if view_only {
-        Color32::from_rgb(36, 24, 5)
-    } else {
-        Color32::from_rgb(25, 27, 34)
-    };
+    visuals.window_fill = Color32::from_rgb(25, 27, 34);
     visuals.panel_fill = visuals.window_fill;
-    visuals.window_stroke = Stroke::new(
-        1.0,
-        if view_only {
-            Color32::from_rgba_unmultiplied(255, 185, 75, 107)
-        } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 41)
-        },
-    );
+    visuals.window_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 41));
     visuals.extreme_bg_color = fill;
     visuals.widgets.inactive.bg_fill = fill;
     visuals.widgets.inactive.weak_bg_fill = fill;
@@ -7769,14 +7778,12 @@ fn viewer_select_visuals(view_only: bool) -> egui::Visuals {
     visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
     visuals
 }
-
 fn viewer_select_row(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug + Clone + Send + Sync + 'static,
     label: &str,
     options: &[String],
     selected: usize,
-    view_only: bool,
 ) -> Option<usize> {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(240.0, 34.0), Sense::hover());
     let painter = ui.painter_at(rect);
@@ -7801,7 +7808,7 @@ fn viewer_select_row(
     );
     let mut chosen = selected;
     let mut changed = false;
-    let visuals = viewer_select_visuals(view_only);
+    let visuals = viewer_select_visuals();
     let popup_visuals = visuals.clone();
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -7842,55 +7849,15 @@ fn viewer_select_row(
     );
     changed.then_some(chosen)
 }
-
-fn viewer_toggle_switch(
-    ui: &mut Ui,
-    rect: egui::Rect,
-    checked: bool,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-) -> bool {
-    let response = ui
-        .interact(rect, ui.make_persistent_id(id_salt), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let painter = ui.painter_at(rect);
-    let fill = if checked {
-        Color32::from_rgb(24, 131, 246)
-    } else {
-        Color32::from_rgb(45, 50, 62)
-    };
-    let border = if checked {
-        Color32::from_rgb(56, 141, 255)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 46)
-    };
-    painter.rect(
-        rect,
-        CornerRadius::same(11),
-        fill,
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-    let knob_x = if checked {
-        rect.right() - 11.0
-    } else {
-        rect.left() + 11.0
-    };
-    painter.circle_filled(egui::pos2(knob_x, rect.center().y), 8.0, Color32::WHITE);
-    response.clicked()
-}
-
 fn draw_viewer_controls_menu(
     ctx: &egui::Context,
     session: &mut ViewerSession,
-    view_only: &mut bool,
     controls_rect: egui::Rect,
 ) -> ViewerAction {
     if !session.menu_open {
         return ViewerAction::None;
     }
-    let old_view_only = *view_only;
     let session_id = session.id;
-    let initial_view_only = *view_only;
     let auto_preset = session.auto_preset;
     let initial_quality = match session.quality_choice {
         None => 0usize,
@@ -7914,7 +7881,6 @@ fn draw_viewer_controls_menu(
         format!("Quality · {} fps", ViewerPreset::Quality.fps()),
     ];
     let display_options: Vec<String> = displays.iter().map(display_label).collect();
-    let mut toggle_view_only = false;
     let mut set_quality: Option<usize> = None;
     let mut set_display: Option<usize> = None;
     let mut close_menu = false;
@@ -7928,83 +7894,38 @@ fn draw_viewer_controls_menu(
         .movable(false)
         .show(ctx, |ui| {
             egui::Frame::new()
-                .fill(if initial_view_only {
-                    Color32::from_rgb(36, 24, 5)
-                } else {
-                    Color32::from_rgb(25, 27, 34)
-                })
+                .fill(Color32::from_rgb(25, 27, 34))
                 .stroke(Stroke::new(
                     1.0,
-                    if initial_view_only {
-                        Color32::from_rgba_unmultiplied(255, 185, 75, 107)
-                    } else {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 41)
-                    },
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 41),
                 ))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::same(6))
                 .show(ui, |ui| {
                     ui.set_width(240.0);
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
-                    let (row_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(240.0, 30.0), Sense::hover());
-                    let painter = ui.painter_at(row_rect);
-                    let label_galley = painter.layout_no_wrap(
-                        "VIEW ONLY (ALL SESSIONS)".to_string(),
-                        egui::FontId::proportional(9.5),
-                        Color32::from_rgb(181, 191, 206),
-                    );
-                    painter.galley(
-                        egui::pos2(
-                            row_rect.left() + 9.0,
-                            row_rect.center().y - label_galley.size().y / 2.0,
-                        ),
-                        label_galley,
-                        Color32::from_rgb(181, 191, 206),
-                    );
-                    let switch_rect = egui::Rect::from_min_size(
-                        egui::pos2(row_rect.right() - 9.0 - 39.0, row_rect.center().y - 11.0),
-                        egui::vec2(39.0, 22.0),
-                    );
-                    let row_hover = ui.interact(
-                        row_rect,
-                        ui.make_persistent_id(("viewer-menu-view-only-row", session_id)),
-                        Sense::hover(),
-                    );
-                    let _ = row_hover.on_hover_text("Toggle view-only for every session");
-                    if viewer_toggle_switch(
-                        ui,
-                        switch_rect,
-                        initial_view_only,
-                        ("viewer-menu-view-only", session_id),
-                    ) {
-                        toggle_view_only = true;
-                    }
-                    viewer_menu_separator(ui, initial_view_only);
                     if let Some(choice) = viewer_select_row(
                         ui,
                         ("viewer-menu-quality", session_id),
                         "Quality",
                         &quality_options,
                         initial_quality,
-                        initial_view_only,
                     ) {
                         set_quality = Some(choice);
                     }
                     if displays.len() > 1 {
-                        viewer_menu_separator(ui, initial_view_only);
+                        viewer_menu_separator(ui);
                         if let Some(choice) = viewer_select_row(
                             ui,
                             ("viewer-menu-display", session_id),
                             "Display",
                             &display_options,
                             selected_display_index,
-                            initial_view_only,
                         ) {
                             set_display = Some(choice);
                         }
                     }
-                    viewer_menu_separator(ui, initial_view_only);
+                    viewer_menu_separator(ui);
                     if viewer_menu_item(
                         ui,
                         if session.maximized {
@@ -8017,7 +7938,6 @@ fn draw_viewer_controls_menu(
                         } else {
                             "Maximize remote"
                         },
-                        initial_view_only,
                         false,
                     ) {
                         toggle_maximized = true;
@@ -8035,20 +7955,13 @@ fn draw_viewer_controls_menu(
                         } else {
                             "Fullscreen"
                         },
-                        initial_view_only,
                         false,
                     ) {
                         toggle_fullscreen = true;
                         close_menu = true;
                     }
-                    viewer_menu_separator(ui, initial_view_only);
-                    if viewer_menu_item(
-                        ui,
-                        ViewerIcon::Close,
-                        "Disconnect",
-                        initial_view_only,
-                        true,
-                    ) {
+                    viewer_menu_separator(ui);
+                    if viewer_menu_item(ui, ViewerIcon::Close, "Disconnect", true) {
                         disconnect = true;
                         close_menu = true;
                     }
@@ -8064,12 +7977,6 @@ fn draw_viewer_controls_menu(
     }
     if close_menu {
         session.menu_open = false;
-    }
-    if toggle_view_only {
-        *view_only = !*view_only;
-        if *view_only {
-            release_session_input(session);
-        }
     }
     if toggle_maximized {
         session.maximized = !session.maximized;
@@ -8114,36 +8021,20 @@ fn draw_viewer_controls_menu(
     }
     if disconnect {
         ViewerAction::Close
-    } else if *view_only != old_view_only {
-        ViewerAction::ViewOnlyToggled
     } else {
         ViewerAction::None
     }
 }
-
 fn draw_viewer_statusbar(
     ui: &mut Ui,
     ctx: &egui::Context,
     session: &mut ViewerSession,
-    view_only: &mut bool,
 ) -> ViewerAction {
     let status_rect = ui.max_rect();
     let center_y = status_rect.center().y;
-    let status_bg = if *view_only {
-        Color32::from_rgb(42, 27, 6)
-    } else {
-        Color32::from_rgb(16, 17, 22)
-    };
-    let border_top = if *view_only {
-        Color32::from_rgb(125, 83, 22)
-    } else {
-        Color32::from_rgb(36, 38, 48)
-    };
-    let base = if *view_only {
-        Color32::from_rgb(255, 223, 166)
-    } else {
-        Color32::from_rgb(174, 183, 197)
-    };
+    let status_bg = Color32::from_rgb(16, 17, 22);
+    let border_top = Color32::from_rgb(36, 38, 48);
+    let base = Color32::from_rgb(174, 183, 197);
     let sep_color = Color32::from_rgb(86, 92, 107);
     let painter = ui.painter_at(status_rect);
     painter.rect_filled(status_rect, 0.0, status_bg);
@@ -8208,7 +8099,6 @@ fn draw_viewer_statusbar(
         ViewerIcon::Sliders,
         controls_label,
         session.menu_open,
-        *view_only,
         "Viewer controls",
         true,
     );
@@ -8230,7 +8120,6 @@ fn draw_viewer_statusbar(
         },
         fullscreen_label,
         session.fullscreen,
-        *view_only,
         if session.fullscreen {
             "Exit fullscreen (Esc)"
         } else {
@@ -8246,51 +8135,11 @@ fn draw_viewer_statusbar(
         session.fullscreen = !session.fullscreen;
     }
 
-    struct MetaItem {
-        pill_icon: Option<ViewerIcon>,
-        text: String,
-        color: Color32,
-        width: f32,
-        tooltip: Option<String>,
-    }
-    let mut meta: Vec<MetaItem> = Vec::new();
-    let meta_text = |text: String, color: Color32, tooltip: Option<String>| {
-        let width = painter
-            .layout_no_wrap(text.clone(), egui::FontId::proportional(9.5), color)
-            .size()
-            .x;
-        MetaItem {
-            pill_icon: None,
-            text,
-            color,
-            width,
-            tooltip,
-        }
-    };
-    if *view_only {
-        let text = "VIEW ONLY".to_string();
-        let text_width = painter
-            .layout_no_wrap(
-                text.clone(),
-                egui::FontId::proportional(9.0),
-                Color32::from_rgb(231, 189, 120),
-            )
-            .size()
-            .x;
-        meta.push(MetaItem {
-            pill_icon: Some(ViewerIcon::EyeOff),
-            text,
-            color: if *view_only {
-                Color32::from_rgb(255, 208, 128)
-            } else {
-                Color32::from_rgb(231, 189, 120)
-            },
-            width: 6.0 + 10.0 + 4.0 + text_width + 6.0,
-            tooltip: None,
-        });
-    }
+    let meta_right = fullscreen_rect.left() - 10.0;
+    let available = (meta_right - (left_end_x + 15.0)).max(0.0);
+    let mut meta: Vec<(String, Color32, Option<String>)> = Vec::new();
     if let Some(ms) = session.latency_ms {
-        meta.push(meta_text(
+        meta.push((
             format!("{ms} ms"),
             base,
             Some("Measured round-trip time".to_string()),
@@ -8309,7 +8158,7 @@ fn draw_viewer_statusbar(
                 VersionHealth::Warning => "Host is on an older release",
                 VersionHealth::Current => "Host rDesk version",
             };
-            meta.push(meta_text(
+            meta.push((
                 format_app_version(&hello.host_version),
                 color,
                 Some(tooltip.to_string()),
@@ -8317,128 +8166,80 @@ fn draw_viewer_statusbar(
         }
         if !hello.session_id.trim().is_empty() {
             let short: String = hello.session_id.trim().chars().take(8).collect();
-            meta.push(meta_text(format!("Session {short}"), base, None));
+            meta.push((format!("Session {short}"), base, None));
         }
         if !hello.peer_addr.trim().is_empty() {
             let lowered = hello.peer_addr.to_lowercase();
             let via_relay = lowered.contains("via relay") || lowered.starts_with("relay:");
-            meta.push(meta_text(
+            meta.push((
                 if via_relay { "Relay" } else { "Direct" }.to_string(),
                 base,
                 None,
             ));
         }
     }
-
-    let meta_right = fullscreen_rect.left() - 10.0;
-    let available = (meta_right - (left_end_x + 15.0)).max(0.0);
+    let widths: Vec<f32> = meta
+        .iter()
+        .map(|(text, color, _)| {
+            painter
+                .layout_no_wrap(text.clone(), egui::FontId::proportional(9.5), *color)
+                .size()
+                .x
+        })
+        .collect();
     let dot_width = painter
         .layout_no_wrap("·".to_string(), egui::FontId::proportional(9.5), sep_color)
         .size()
         .x;
-    let meta_total = |items: &[MetaItem]| -> f32 {
-        let items_w: f32 = items.iter().map(|item| item.width).sum();
-        let seps = items.len().saturating_sub(1) as f32;
-        items_w + seps * (7.0 + dot_width + 7.0)
-    };
-    if meta_total(&meta) > available {
-        meta.retain(|item| item.pill_icon.is_some());
-        meta.truncate(1);
-        if meta_total(&meta) > available {
-            meta.clear();
+    let total: f32 =
+        widths.iter().sum::<f32>() + meta.len().saturating_sub(1) as f32 * (7.0 + dot_width + 7.0);
+    let mut visible_count = meta.len();
+    if total > available {
+        visible_count = 1;
+        if visible_count > 0 && widths[0] > available {
+            visible_count = 0;
         }
     }
-    let total = meta_total(&meta);
-    let mut meta_x = meta_right - total;
-    for (index, item) in meta.iter().enumerate() {
+    let shown_total: f32 = widths.iter().take(visible_count).sum::<f32>()
+        + visible_count.saturating_sub(1) as f32 * (7.0 + dot_width + 7.0);
+    let mut meta_x = meta_right - shown_total;
+    for (index, (text, color, tooltip)) in meta.iter().take(visible_count).enumerate() {
         if index > 0 {
             meta_x += 7.0;
             meta_x += paint_viewer_dot(&painter, meta_x, center_y, sep_color);
             meta_x += 7.0;
         }
-        let item_start = meta_x;
-        if item.pill_icon.is_some() {
-            let pill_rect = egui::Rect::from_min_size(
-                egui::pos2(item_start, center_y - 8.0),
-                egui::vec2(item.width, 16.0),
+        paint_viewer_text(&painter, meta_x, center_y, text, 9.5, *color);
+        if let Some(tooltip) = tooltip.as_ref() {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(meta_x, center_y - 10.0),
+                egui::vec2(widths[index], 20.0),
             );
-            let (border, fill, text_color) = if *view_only {
-                (
-                    Color32::from_rgba_unmultiplied(255, 185, 75, 140),
-                    Color32::from_rgba_unmultiplied(255, 185, 75, 51),
-                    Color32::from_rgb(255, 208, 128),
+            let response = ui
+                .interact(
+                    rect,
+                    ui.make_persistent_id(("viewer-meta", session.id, index)),
+                    Sense::hover(),
                 )
-            } else {
-                (
-                    Color32::from_rgba_unmultiplied(229, 163, 59, 77),
-                    Color32::from_rgba_unmultiplied(229, 163, 59, 31),
-                    Color32::from_rgb(231, 189, 120),
-                )
-            };
-            painter.rect(
-                pill_rect,
-                CornerRadius::same(8),
-                fill,
-                Stroke::new(1.0, border),
-                StrokeKind::Inside,
-            );
-            if let Some(icon) = item.pill_icon {
-                draw_viewer_icon(
-                    &painter,
-                    icon,
-                    egui::pos2(pill_rect.left() + 6.0 + 5.0, center_y),
-                    text_color,
-                    10.0,
-                );
-            }
-            let text_galley = painter.layout_no_wrap(
-                item.text.clone(),
-                egui::FontId::proportional(9.0),
-                text_color,
-            );
-            painter.galley(
-                egui::pos2(
-                    pill_rect.left() + 6.0 + 10.0 + 4.0,
-                    center_y - text_galley.size().y / 2.0,
-                ),
-                text_galley,
-                text_color,
-            );
-        } else {
-            paint_viewer_text(&painter, item_start, center_y, &item.text, 9.5, item.color);
-            if let Some(tooltip) = item.tooltip.as_ref() {
-                let rect = egui::Rect::from_min_size(
-                    egui::pos2(item_start, center_y - 10.0),
-                    egui::vec2(item.width, 20.0),
-                );
-                let response = ui
-                    .interact(
-                        rect,
-                        ui.make_persistent_id(("viewer-meta", session.id, index)),
-                        Sense::hover(),
-                    )
-                    .on_hover_text(tooltip.clone());
-                let _ = response;
-            }
+                .on_hover_text(tooltip.clone());
+            let _ = response;
         }
-        meta_x += item.width;
+        meta_x += widths[index];
     }
 
     if session.menu_open {
-        draw_viewer_controls_menu(ctx, session, view_only, controls_rect)
+        draw_viewer_controls_menu(ctx, session, controls_rect)
     } else {
         let _ = available;
         ViewerAction::None
     }
 }
-
 fn draw_viewer_session(
     ui: &mut Ui,
     ctx: &egui::Context,
     session: &mut ViewerSession,
-    view_only: &mut bool,
 ) -> ViewerAction {
-    let is_view_only = *view_only;
+    let is_view_only = session.view_only;
     let time = ui.input(|input| input.time);
     let available = ui.available_size();
     let status_h = 28.0;
@@ -8467,7 +8268,7 @@ fn draw_viewer_session(
                 }
                 let mut stage_action = ViewerAction::None;
                 let painter = ui.painter_at(stage_rect);
-                paint_viewer_stage_background(&painter, stage_rect, is_view_only);
+                paint_viewer_stage_background(&painter, stage_rect);
                 let remote_dims = session
                     .frame_size
                     .or_else(|| session.hello.as_ref().map(|hello| (hello.width, hello.height)))
@@ -8490,69 +8291,6 @@ fn draw_viewer_session(
                         CornerRadius::ZERO,
                         Stroke::new(3.0, Color32::from_rgba_unmultiplied(240, 163, 62, 191)),
                         StrokeKind::Inside,
-                    );
-                }
-                if live && is_view_only {
-                    let badge_rect = egui::Rect::from_min_max(
-                        egui::pos2(stage_rect.left() + 12.0, stage_rect.top() + 10.0),
-                        egui::pos2(stage_rect.right() - 12.0, stage_rect.top() + 54.0),
-                    );
-                    let title_galley = painter.layout_no_wrap(
-                        "VIEW ONLY MODE".to_string(),
-                        egui::FontId::proportional(13.0),
-                        Color32::from_rgb(255, 197, 107),
-                    );
-                    let detail_galley = painter.layout_no_wrap(
-                        "Input is not being sent to the remote host".to_string(),
-                        egui::FontId::proportional(13.0),
-                        Color32::from_rgb(255, 227, 179),
-                    );
-                    let content_width = 18.0
-                        + 10.0
-                        + title_galley.size().x
-                        + 10.0
-                        + detail_galley.size().x;
-                    painter.rect(
-                        badge_rect.expand(3.0),
-                        CornerRadius::same(15),
-                        Color32::TRANSPARENT,
-                        Stroke::new(3.0, Color32::from_rgba_unmultiplied(229, 163, 59, 46)),
-                        StrokeKind::Inside,
-                    );
-                    painter.rect(
-                        badge_rect,
-                        CornerRadius::same(12),
-                        Color32::from_rgba_unmultiplied(86, 52, 9, 245),
-                        Stroke::new(
-                            2.0,
-                            Color32::from_rgba_unmultiplied(255, 185, 75, 217),
-                        ),
-                        StrokeKind::Inside,
-                    );
-                    let start_x = badge_rect.center().x - content_width / 2.0;
-                    draw_viewer_icon(
-                        &painter,
-                        ViewerIcon::EyeOff,
-                        egui::pos2(start_x + 9.0, badge_rect.center().y),
-                        Color32::from_rgb(255, 197, 107),
-                        18.0,
-                    );
-                    let title_x = start_x + 18.0 + 10.0;
-                    painter.galley(
-                        egui::pos2(
-                            title_x,
-                            badge_rect.center().y - title_galley.size().y / 2.0,
-                        ),
-                        title_galley.clone(),
-                        Color32::from_rgb(255, 197, 107),
-                    );
-                    painter.galley(
-                        egui::pos2(
-                            title_x + title_galley.size().x + 10.0,
-                            badge_rect.center().y - detail_galley.size().y / 2.0,
-                        ),
-                        detail_galley,
-                        Color32::from_rgb(255, 227, 179),
                     );
                 }
                 if live && !is_view_only && session.input_enabled && frame_ready {
@@ -8773,7 +8511,7 @@ fn draw_viewer_session(
         .allocate_ui_with_layout(
             egui::vec2(available.x.max(1.0), status_h),
             Layout::top_down(Align::Min),
-            |ui| draw_viewer_statusbar(ui, ctx, session, view_only),
+            |ui| draw_viewer_statusbar(ui, ctx, session),
         )
         .inner;
     if status_action != ViewerAction::None {
@@ -9179,7 +8917,7 @@ fn device_card_widget(ui: &mut Ui, card: &DeviceCard, width: f32, height: f32) -
     let connect_clicked = !card.busy && !update_clicked && response.clicked();
     let mut menu_action = None;
     response.context_menu(|ui| {
-        menu_action = host_context_menu(ui, &card.host_id, card.saved_password);
+        menu_action = host_context_menu(ui, &card.host_id, card.saved_password, None);
     });
     DeviceCardAction {
         connect: connect_clicked,
@@ -10604,7 +10342,7 @@ fn hidden_hotkey_key(event: &egui::Event) -> Option<egui::Key> {
         return None;
     }
     let chosen = physical_key.unwrap_or(*key);
-    matches!(chosen, egui::Key::M | egui::Key::R | egui::Key::V).then_some(chosen)
+    matches!(chosen, egui::Key::M | egui::Key::R).then_some(chosen)
 }
 
 fn parse_version(value: &str) -> Vec<u64> {
@@ -10707,10 +10445,7 @@ mod tests {
             hidden_hotkey_key(&key_event(egui::Key::M, all)),
             Some(egui::Key::M)
         );
-        assert_eq!(
-            hidden_hotkey_key(&key_event(egui::Key::V, all)),
-            Some(egui::Key::V)
-        );
+        assert_eq!(hidden_hotkey_key(&key_event(egui::Key::V, all)), None);
         let missing_shift = egui::Modifiers {
             shift: false,
             ..all
