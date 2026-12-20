@@ -33,7 +33,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 $dir = 'C:\ProgramData\rDeskProbe'
 $service = 'rdesk-probe-temp'
 $exe = Join-Path $dir 'rdesk-probe.exe'
-$source = Join-Path (Split-Path -Parent $PSScriptRoot) 'src-tauri\target\release\rdesk-probe.exe'
+$source = Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release\rdesk-probe.exe'
 
 if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
     throw "Build the probe first: cargo build --release -p rdesk-probe"

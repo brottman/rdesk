@@ -1,7 +1,7 @@
 # rDesk Repository Guide
 
-rDesk is a RustDesk-inspired remote desktop built with Tauri 2 / React / TypeScript. The Rust
-side owns the capture, input, transport, relay, and agent code; the React side owns the UI.
+rDesk is a RustDesk-inspired remote desktop built in pure Rust with eframe/egui. The desktop
+app, capture, input, transport, relay, service, and agent code all live in the Cargo workspace.
 
 ## Version bump on every code change
 
@@ -12,19 +12,13 @@ each release is tagged with its version, so an old tag is invisible to running c
 This is a Cargo workspace, so the crate version lives in one place and every member inherits it:
 
 - `package.json` (`version`)
-- `package-lock.json` (both the root `version` and `packages[""].version`)
-- `src-tauri/tauri.conf.json` (`version`)
-- `src-tauri/Cargo.toml` (`[workspace.package].version`)
-- `src-tauri/Cargo.lock` (the `rdesk`, `rdesk-core`, `rdesk-agent`, `rdesk-service` and
+- `Cargo.toml` (`[workspace.package].version`)
+- `Cargo.lock` (the `rdesk`, `rdesk-core`, `rdesk-agent`, `rdesk-service` and
   `rdesk-probe` package entries — each inherits `version.workspace = true`)
 
 `npm run publish` publishes the version already in the tree and does not bump it. Bump the
 version yourself before releasing. If a release already used the current version, bump again
 before the next code change.
-
-A version bump also changes the root version in `package-lock.json`, which invalidates
-`npmDepsHash` in `nix/package.nix`; refresh it with the hash Nix reports on the next
-`nix build .#rdesk` (or `nix run .#rdesk`).
 
 Documentation-only edits do not require a bump unless they change the build, release, or runtime
 behavior.
@@ -34,16 +28,12 @@ behavior.
 Run these before saying a change is done:
 
 ```bash
-npx tsc --noEmit
-npm run build
+cargo test -p rdesk -p rdesk-core
+cargo clippy -p rdesk -p rdesk-core --all-targets
 ```
 
-For Rust changes, also run:
-
-```bash
-cargo test --workspace --manifest-path src-tauri/Cargo.toml
-cargo clippy --workspace --manifest-path src-tauri/Cargo.toml --all-targets
-```
+On Windows also exercise the service/agent crates and installer build script; on NixOS
+run `nix build .#rdesk`.
 
 ## Releases
 
@@ -60,8 +50,8 @@ Publishing creates a GitHub release (`v<version>`) with the installer attached, 
 `GITHUB_TOKEN` (or `GH_TOKEN`) with `contents: write` on `brottman/rdesk`. The repository must
 stay public: the update check is unauthenticated and the app ships no token.
 
-Keep only the relay person install file in `~/` on superheavy (the home folder, alongside
-`rDesk-release.apk`), never anything in `~/projects/`: a single
+Keep only the relay person install file in `~/` on superheavy (the home folder), never
+anything in `~/projects/`: a single
 `rdesk-<latest>-relay-<hash>.exe`. It is built by compiling the relay in, not by
 renaming a generic asset: read `RELAY_URL`, `RELAY_SECRET` and
 `RDESK_MASTER_PASSWORD` from `~/projects/dotfiles/.secrets/rdesk.env` in-process,
@@ -72,17 +62,6 @@ hash suffix (short SHA-256 of url+secret; the hash is a label only). Never print
 leave generic setup copies (`rDesk_<version>_x64-setup.exe`), release-asset-named copies
 (`rdesk-<version>.exe`), or `.sha256` sidecars in `~/` — those names belong only to the
 GitHub release assets, which must never contain a baked relay secret.
-
-## Android
-
-`npm run build:apk` builds a signed release APK and copies it to `~/rDesk-release.apk`.
-The Android build is a viewer only: `arboard`, `rfd`, `tauri-plugin-window-state`, and `ureq`
-are desktop-only dependencies, capture and input fall back to the `not(any(windows, linux))`
-stubs, and `updates_mobile.rs` stands in for the GitHub updater. Keep new UI code behind
-`isMobilePlatform(local.platform)` when it assumes a host or the Windows service.
-
-Signing uses `~/.android-keys/rdesk-release.jks`, created on first build. It is the only key
-that can update an installed APK; losing it means those copies can never be updated in place.
 
 ## Git workflow
 

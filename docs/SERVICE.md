@@ -12,8 +12,8 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
 - Design: this document.
 - M0 (foundation) done: `rdesk-core` owns the protocol, crypto, capture,
   display, input, transport (`io`), host session, discovery, and the
-  `HostEvents` / approval boundary. The desktop app implements the traits with
-  Tauri events and still owns its portable listener, discovery, and relay.
+  `HostEvents` / approval boundary. The egui desktop app implements the traits
+  with UI events and owns its portable listener, discovery, and relay.
 - M1 (service skeleton) done: `rdesk-service` installs/starts as `rDeskHost`
   (SYSTEM), loads `%ProgramData%\rDesk\config.json` with machine-scope DPAPI
   secrets, writes rotating logs, starts discovery and the TCP listener, and
@@ -44,7 +44,7 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
     from `480x648` to `960x540`. The service was then uninstalled cleanly.
   - the secure primitives (GDI + input on Winlogon) were validated with the
     probe; UAC and `SendSAS` remain to be exercised.
-- M4a (app service client) done: the Tauri app detects `rdesk-ui`, merges the
+- M4a (app service client) done: the desktop app detects `rdesk-ui`, merges the
   service host config/status into its home/settings screens, forwards approval
   prompts and decisions, and shows "managed by the Windows service" instead of
   local Start/Stop/host settings. The service reports live stats
@@ -52,11 +52,10 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   (14 fps, 1600x900, peer) and by launching the new app against the running
   service (`ui connected`).
 - M4b (installer) done: NSIS is `perMachine`; the release installer
-  (`scripts/build-egui-windows.ps1` + `scripts/egui-installer.nsi`) installs the
-  pure-Rust egui UI as `rdesk.exe` with `rdesk-service.exe`/`rdesk-agent.exe`
-  alongside it, using the same install path, registry identity, shortcuts,
-  service hooks, firewall cleanup and `/S /UPDATE /R` updater contract as the
-  Tauri package it replaces. The old Tauri hooks remain for the legacy build. The service recreates the TCP/UDP rules for its configured ports at
+  (`scripts/build-windows.ps1` + `scripts/installer.nsi`) installs the pure-Rust
+  desktop app as `rdesk.exe` with `rdesk-service.exe`/`rdesk-agent.exe`
+  alongside it, using `/S /UPDATE /R` updater semantics, service registration,
+  firewall rules, and uninstall cleanup. The service recreates the TCP/UDP rules for its configured ports at
   every start, so custom ports (for example using 8790 as the host port) are
   allowed too.
   A first per-machine install removes a legacy per-user install (HKCU location
@@ -117,11 +116,11 @@ cargo build -p rdesk-service
 # Run the loop without elevation. Uses a temp data directory so it does not
 # disturb the installed configuration. --no-agent leaves the UI/control pipes
 # running without launching a session agent (useful for bridge testing).
-.\src-tauri\target\debug\rdesk-service.exe --console --data-dir "$env:TEMP\rdesk-service-test"
+.\target\debug\rdesk-service.exe --console --data-dir "$env:TEMP\rdesk-service-test"
 
 # Install/remove the real service (elevated).
-.\src-tauri\target\debug\rdesk-service.exe --install
-.\src-tauri\target\debug\rdesk-service.exe --uninstall
+.\target\debug\rdesk-service.exe --install
+.\target\debug\rdesk-service.exe --uninstall
 ```
 
 `--install` seeds `%ProgramData%\rDesk\config.json` from the elevated user's
@@ -407,7 +406,7 @@ Move host configuration out of the per-user AppData folder:
 
 ## UI changes
 
-The Tauri app keeps the viewer and all per-user state. Host commands become
+The desktop app keeps the viewer and all per-user state. Host commands become
 proxies:
 
 - `start_host`, `stop_host`, `get_host_status`, `set_password`,
@@ -426,7 +425,7 @@ proxies:
 
 Implemented:
 
-- `rdesk-service.exe` and `rdesk-agent.exe` are Tauri `externalBin` sidecars,
+- `rdesk-service.exe` and `rdesk-agent.exe` are staged next to `rdesk.exe` by the NSIS installer,
   installed next to `rDesk.exe`. `scripts/prepare-service-binaries.ps1` builds
   and stages them before the bundle; the service resolves the agent next to
   its own executable.
@@ -501,7 +500,7 @@ audit logging are the mitigations.
 
 ## Code changes
 
-### M0 - decouple the engine from Tauri (no user-visible change)
+### M0 - decouple the engine from the UI toolkit (no user-visible change)
 
 - Move `engine/`, host-side `config`, `util`, and the host parts of `state` into a
   `rdesk-core` library crate (workspace member), or keep paths but remove
@@ -511,7 +510,7 @@ audit logging are the mitigations.
   - `trait ApprovalBroker` with `request(...) -> oneshot::Receiver<bool>` and a
     `respond(...)` path.
   - Explicit config/secret paths instead of `AppHandle::path()`.
-- Make `host::session` and `host::run` reusable without Tauri. The Tauri app
+- Make `host::session` and `host::run` reusable without a GUI runtime. The desktop app
   implements `HostEvents`/`ApprovalBroker` with the existing events and state.
 - Keep `cargo test` and the current UI behavior green.
 
@@ -533,7 +532,7 @@ audit logging are the mitigations.
 - Service launches the agent with the SYSTEM console-session token.
 - Service accept loop -> pipe -> `host::session`; password auth works.
 - Default-desktop capture and input via the existing engine.
-- UI pipe for status/start/stop/approval; Tauri commands proxy.
+- UI pipe for status/start/stop/approval; the egui app proxies it.
 - One-session limit, relay/discovery in the service.
 
 ### M3 - secure desktop, logon screen, UAC, SAS

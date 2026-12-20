@@ -9,16 +9,13 @@ change instead of the release script bumping it again.
 
 Without -NoBump, bumps every version field in the checkout keeps in sync:
 
-  src-tauri/tauri.conf.json
   package.json
-  package-lock.json
-  src-tauri/Cargo.toml
-  src-tauri/Cargo.lock
+  Cargo.toml
+  Cargo.lock
 
-It builds the pure-Rust egui Windows installer through
-scripts/build-egui-windows.ps1. With -NoPublish it stops after the build;
-otherwise it runs scripts/publish-update.ps1 to publish the installer as a
-GitHub release. All recent rDesktop/rPDF/rTerminal/rText style
+It builds the pure-Rust Windows installer through scripts/build-windows.ps1.
+With -NoPublish it stops after the build; otherwise it runs
+scripts/publish-update.ps1 to publish the installer as a GitHub release. All recent rDesktop/rPDF/rTerminal/rText style
 checkouts use that publisher, so this script works in any of them.
 
 .PARAMETER Bump
@@ -187,7 +184,7 @@ function Get-NextVersion {
 # The JSON patterns match one key/value pair. The Cargo.toml pattern is limited
 # to the [package] section so dependency versions are never touched.
 $jsonVersionPattern = '("version"\s*:\s*")[^"]+(")'
-$lockRootPattern = '("packages"\s*:\s*\{[\s\S]*?""\s*:\s*\{[\s\S]*?"version"\s*:\s*")[^"]+(")'
+
 
 if (-not $RepoRoot) {
     $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -197,14 +194,12 @@ if (-not (Test-Path -LiteralPath $RepoRoot -PathType Container)) {
 }
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 
-$configPath = Join-Path $RepoRoot 'src-tauri/tauri.conf.json'
 $packagePath = Join-Path $RepoRoot 'package.json'
-$lockPath = Join-Path $RepoRoot 'package-lock.json'
-$cargoPath = Join-Path $RepoRoot 'src-tauri/Cargo.toml'
-$cargoLockPath = Join-Path $RepoRoot 'src-tauri/Cargo.lock'
+$cargoPath = Join-Path $RepoRoot 'Cargo.toml'
+$cargoLockPath = Join-Path $RepoRoot 'Cargo.lock'
 
-if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
-    throw "Not an rDesk checkout: $configPath is missing."
+if (-not (Test-Path -LiteralPath $cargoPath -PathType Leaf)) {
+    throw "Not an rDesk checkout: $cargoPath is missing."
 }
 
 $cargoText = if (Test-Path -LiteralPath $cargoPath -PathType Leaf) {
@@ -220,23 +215,45 @@ $crateName = if ($crateMatch.Success) { $crateMatch.Groups[1].Value } else { $nu
 $cargoVersionPatterns = @(
     [pscustomobject]@{
         Pattern = '(?ms)(\[package\][\s\S]*?^version\s*=\s*")[^"]+(")'
-        Label = 'src-tauri/Cargo.toml'
+        Label = 'Cargo.toml'
     }
     [pscustomobject]@{
         Pattern = '(?ms)(\[workspace\.package\][\s\S]*?^version\s*=\s*")[^"]+(")'
-        Label = 'src-tauri/Cargo.toml [workspace.package]'
+        Label = 'Cargo.toml [workspace.package]'
     }
 )
-$cargoLockPattern = if ($crateName) {
-    '(\[\[package\]\]\r?\nname = "' + [regex]::Escape($crateName) + '"\r?\nversion = ")[^"]+(")'
+# Collect the package names whose versions Cargo.lock mirrors. A single-package
+# crate has one [package] entry; a Cargo workspace lists member manifests whose
+# packages inherit the workspace version.
+$crateNames = @()
+if ($crateName) {
+    $crateNames += $crateName
 }
 else {
-    $null
+    $workspaceMembers = [regex]::Match($cargoText, '(?ms)\[workspace\][\s\S]*?\bmembers\s*=\s*\[([^\]]*)\]')
+    if ($workspaceMembers.Success) {
+        foreach ($memberMatch in [regex]::Matches($workspaceMembers.Groups[1].Value, '"([^"]+)"')) {
+            $memberManifest = Join-Path (Join-Path $RepoRoot $memberMatch.Groups[1].Value) 'Cargo.toml'
+            if (Test-Path -LiteralPath $memberManifest -PathType Leaf) {
+                $memberText = [System.IO.File]::ReadAllText($memberManifest)
+                $memberName = [regex]::Match($memberText, '(?ms)\[package\][\s\S]*?^name\s*=\s*"([^"]+)"')
+                if ($memberName.Success) {
+                    $crateNames += $memberName.Groups[1].Value
+                }
+            }
+        }
+    }
+}
+$cargoLockUpdates = @()
+foreach ($name in ($crateNames | Select-Object -Unique)) {
+    $cargoLockUpdates += [pscustomobject]@{
+        Path    = $cargoLockPath
+        Pattern = '(\[\[package\]\]\r?\nname = "' + [regex]::Escape($name) + '"\r?\nversion = ")[^"]+(")'
+        Label   = "Cargo.lock ($name)"
+    }
 }
 
 $sources = [ordered]@{}
-$tauriVersion = Get-FileVersion -Path $configPath -Pattern $jsonVersionPattern
-if ($tauriVersion) { $sources['src-tauri/tauri.conf.json'] = $tauriVersion }
 $packageVersion = Get-FileVersion -Path $packagePath -Pattern $jsonVersionPattern
 if ($packageVersion) { $sources['package.json'] = $packageVersion }
 $cargoUpdates = @()
@@ -255,7 +272,7 @@ if ($cargoText) {
 }
 
 if ($sources.Count -eq 0) {
-    throw 'Could not find a version in tauri.conf.json, package.json, or Cargo.toml.'
+    throw 'Could not find a version in package.json or Cargo.toml.'
 }
 
 $distinct = @($sources.Values | Select-Object -Unique)
@@ -282,6 +299,9 @@ $appName = if (Test-Path -LiteralPath $packagePath -PathType Leaf) {
     $package = Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
     ([string]$package.name).Trim()
 }
+elseif ($crateNames.Count -gt 0) {
+    $crateNames[0]
+}
 else {
     $crateName
 }
@@ -294,20 +314,11 @@ else {
 }
 
 $updates = @()
-if ($tauriVersion) {
-    $updates += [pscustomobject]@{ Path = $configPath; Pattern = $jsonVersionPattern; Label = 'src-tauri/tauri.conf.json' }
-}
 if ($packageVersion) {
     $updates += [pscustomobject]@{ Path = $packagePath; Pattern = $jsonVersionPattern; Label = 'package.json' }
-    if (Test-Path -LiteralPath $lockPath -PathType Leaf) {
-        $updates += [pscustomobject]@{ Path = $lockPath; Pattern = $jsonVersionPattern; Label = 'package-lock.json (root)' }
-        $updates += [pscustomobject]@{ Path = $lockPath; Pattern = $lockRootPattern; Label = 'package-lock.json (packages)' }
-    }
 }
 $updates += $cargoUpdates
-if ($cargoLockPattern) {
-    $updates += [pscustomobject]@{ Path = $cargoLockPath; Pattern = $cargoLockPattern; Label = 'src-tauri/Cargo.lock' }
-}
+$updates += $cargoLockUpdates
 if (-not $NoBump -and $updates.Count -eq 0) {
     throw 'No version fields were found to update.'
 }
@@ -325,7 +336,7 @@ if ($DryRun) {
         return
     }
     if ($NoPublish) {
-        Write-Detail 'would run: scripts/build-egui-windows.ps1'
+        Write-Detail 'would run: scripts/build-windows.ps1'
     }
     else {
         $publishScript = Join-Path $RepoRoot 'scripts/publish-update.ps1'
@@ -370,14 +381,14 @@ if (-not $NoBump) {
 Push-Location -LiteralPath $RepoRoot
 try {
     if ($NoPublish) {
-        $buildScript = Join-Path $RepoRoot 'scripts/build-egui-windows.ps1'
+        $buildScript = Join-Path $RepoRoot 'scripts/build-windows.ps1'
         if (-not (Test-Path -LiteralPath $buildScript -PathType Leaf)) {
-            throw "No Windows egui builder at $buildScript."
+            throw "No Windows builder at $buildScript."
         }
-        Write-Step "Building $appName $newVersion (egui)"
+        Write-Step "Building $appName $newVersion"
         & powershell -NoProfile -ExecutionPolicy Bypass -File $buildScript
         if ($LASTEXITCODE -ne 0) {
-            throw "scripts/build-egui-windows.ps1 failed with exit code $LASTEXITCODE."
+            throw "scripts/build-windows.ps1 failed with exit code $LASTEXITCODE."
         }
         Write-Host ''
         Write-Host "Built $appName $newVersion (not published)" -ForegroundColor Green

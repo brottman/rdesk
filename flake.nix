@@ -1,5 +1,5 @@
 {
-  description = "rDesk — a RustDesk-inspired remote desktop built with Tauri";
+  description = "rDesk — a RustDesk-inspired remote desktop built with Rust and egui";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -16,17 +16,12 @@
       packages = forAllSystems (pkgs: {
         default = pkgs.callPackage ./nix/package.nix { };
         rdesk = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-        rdesk-egui = pkgs.callPackage ./nix/egui.nix { };
       });
 
       apps = forAllSystems (pkgs: {
         default = {
           type = "app";
           program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/rdesk";
-        };
-        rdesk-egui = {
-          type = "app";
-          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.rdesk-egui}/bin/rdesk-egui";
         };
       });
 
@@ -37,13 +32,8 @@
             rustc
             rustfmt
             clippy
-            nodejs
             pkg-config
-            gtk3
-            webkitgtk_4_1
-            libsoup_3
-            librsvg
-            openssl
+            nasm
             libxkbcommon
             wayland
             wayland-protocols
@@ -78,7 +68,7 @@
               pkgs.alsa-lib
             ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             export XKB_CONFIG_ROOT="${pkgs.xkeyboard-config}/share/X11/xkb"
-            echo "rDesk dev shell: npm install && npm run tauri dev (or npm run egui)"
+            echo "rDesk dev shell: cargo run -p rdesk"
           '';
         };
       });
@@ -113,16 +103,6 @@
               type = lib.types.package;
               default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
               description = "The rDesk package that provides the host daemon.";
-            };
-            binary = lib.mkOption {
-              type = lib.types.str;
-              default = "rdesk";
-              example = "rdesk-egui";
-              description = ''
-                Executable name under the package's bin directory. Set to
-                "rdesk-egui" together with the rdesk-egui package to run the
-                pure-Rust egui host daemon.
-              '';
             };
             configFile = lib.mkOption {
               type = lib.types.nullOr lib.types.path;
@@ -169,7 +149,7 @@
                 ];
                 serviceConfig = {
                   Type = "simple";
-                  ExecStart = "${hostCfg.package}/bin/${hostCfg.binary} --linux-daemon";
+                  ExecStart = "${hostCfg.package}/bin/rdesk --linux-daemon";
                   Restart = "on-failure";
                   RestartSec = 2;
                   StateDirectory = "rdesk";

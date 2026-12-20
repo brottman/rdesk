@@ -269,10 +269,10 @@ function stream(target, command) {
 }
 
 function localVersion() {
-    const config = JSON.parse(
-        fs.readFileSync(path.join(repoRoot, "src-tauri/tauri.conf.json"), "utf8"),
+    const manifest = JSON.parse(
+        fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"),
     );
-    return String(config.version).trim();
+    return String(manifest.version).trim();
 }
 
 function findOsslsigncode() {
@@ -512,11 +512,10 @@ try {
             "-czf",
             archive,
             "--exclude=./node_modules",
-            "--exclude=./dist",
             "--exclude=./.git",
-            "--exclude=./src-tauri/target",
-            "--exclude=./src-tauri/gen",
+            "--exclude=./target",
             "--exclude=./result",
+            "--exclude=./artifacts",
             ".",
         ],
         { cwd: repoRoot, stdio: ["ignore", "inherit", "inherit"] },
@@ -539,7 +538,7 @@ try {
 
     // The build runs as `brian` against the Rottmans checkout, so point the
     // Rust tools at that profile and reuse its crates instead of downloading.
-    // The egui build is self-contained Rust + NSIS; no npm install is needed.
+    // The build is self-contained Rust + NSIS; no npm install is needed.
     const remoteBuild = (script) =>
         powershell(
             buildTarget,
@@ -596,7 +595,7 @@ try {
     const info = powershell(
         buildTarget,
         [
-            `$config = Get-Content -LiteralPath '${buildDir}/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json`,
+            `$config = Get-Content -LiteralPath '${buildDir}/package.json' -Raw | ConvertFrom-Json`,
             "[pscustomobject]@{ version = [string]$config.version } | ConvertTo-Json -Compress",
         ].join("\n"),
     );
@@ -614,7 +613,7 @@ try {
     const find = powershell(
         buildTarget,
         [
-            `$installer = Get-ChildItem -LiteralPath '${buildDir}/src-tauri/target/release/bundle/nsis' -Filter ('*_${current}_*-setup.exe') | Sort-Object LastWriteTime -Descending | Select-Object -First 1`,
+            `$installer = Get-ChildItem -LiteralPath '${buildDir}/target/release/bundle/nsis' -Filter ('*_${current}_*-setup.exe') | Sort-Object LastWriteTime -Descending | Select-Object -First 1`,
             "if (-not $installer) { throw 'No installer for this version.' }",
             "$installer.FullName -replace '\\\\', '/'",
         ].join("\n"),
@@ -639,7 +638,7 @@ try {
     signInstaller(localExe, tempDir, signing);
 
     if (options.noPublish) {
-        const bundle = path.join(repoRoot, "src-tauri/target/release/bundle/nsis");
+        const bundle = path.join(repoRoot, "target/release/bundle/nsis");
         fs.mkdirSync(bundle, { recursive: true });
         const kept = path.join(bundle, path.basename(remote.installer));
         fs.copyFileSync(localExe, kept);

@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
-# Build rDesk as a standalone AppImage and copy it to ~/rDesk.AppImage (on
-# brian-laptop; from other hosts the result is also copied over SSH).
+# Build rDesk as an AppImage and copy it to ~/rDesk.AppImage
+# (on brian-laptop; from other hosts the result is also copied over SSH).
 #
 #   npm run build:appimage
-#   scripts/build-appimage.sh [--out /path/to/rDesk.AppImage]
-#
-# On NixOS the script re-execs itself inside `nix develop`, then uses the
-# Tauri-built binary plus linuxdeploy/appimagetool to assemble the AppImage
-# without relying on Tauri's NixOS-broken plugin discovery.
+#   ./scripts/build-appimage.sh [--skip-build] [--out /path/to/rDesk.AppImage]
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -149,7 +145,14 @@ copy_to_brian_laptop() {
   log "Available at ${target_host}:~/${name}"
 }
 
-OUT="${RDESK_APPIMAGE_OUT:-$HOME/rDesk.AppImage}"
+NAME="rdesk"
+BIN_NAME="rdesk"
+LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/${NAME}"
+EXEC_LINE="rdesk"
+OUT="${HOME}/rDesk.AppImage"
+SKIP_BUILD=0
+RESULT_LINK="${ROOT_DIR}/result"
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out)
@@ -157,8 +160,12 @@ while [[ $# -gt 0 ]]; do
       OUT="$2"
       shift 2
       ;;
+    --skip-build)
+      SKIP_BUILD=1
+      shift
+      ;;
     -h | --help)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -167,219 +174,107 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# On NixOS the plain shell has no pkg-config/GTK development headers. Re-enter
-# the project's Nix dev shell, which provides them.
-if ! command -v pkg-config >/dev/null 2>&1; then
-  if command -v nix >/dev/null 2>&1; then
-    log "Entering Nix dev shell..."
-    exec nix develop --command bash "$ROOT_DIR/scripts/build-appimage.sh" --out "$OUT"
+if [[ $SKIP_BUILD -eq 0 ]]; then
+  command -v nix >/dev/null 2>&1 || die "nix is required to build rDesk"
+  if [[ -d "$ROOT_DIR/.git" ]] && command -v rsync >/dev/null 2>&1; then
+    build_src="${XDG_CACHE_HOME:-$HOME/.cache}/rdesk/build-src"
+    mkdir -p "$build_src"
+    list="${XDG_CACHE_HOME:-$HOME/.cache}/rdesk/build-files"
+    git -C "$ROOT_DIR" ls-files -z -co --exclude-standard \
+      | while IFS= read -r -d '' file; do
+          [ -e "$ROOT_DIR/$file" ] && printf '%s\0' "$file"
+        done >"$list"
+    rsync -a --delete --from0 --files-from="$list" "$ROOT_DIR"/ "$build_src"/
+    flake_ref="path:$build_src"
+  else
+    flake_ref="path:$ROOT_DIR"
   fi
-  die "pkg-config is missing; install the Linux build dependencies first."
+  run_logged_step "Building rDesk" "$LOG_DIR/build.log" \
+    nix build "$flake_ref#rdesk" --out-link "$RESULT_LINK" -L \
+    || die "nix build failed"
 fi
 
-CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/rdesk-appimage"
-LOG_DIR="$CACHE"
-TOOLS="$CACHE/tools"
-mkdir -p "$TOOLS"
+RESULT="$RESULT_LINK"
+[[ -d "$RESULT/bin" ]] || die "no built result at $RESULT; run without --skip-build first."
+[[ -e "$RESULT/bin/$BIN_NAME" ]] || die "missing binary $RESULT/bin/$BIN_NAME"
 
-download() {
-  local url="$1" dest="$2"
-  if [[ -s "$dest" ]]; then
-    return
-  fi
-  local label tmp
-  label="Downloading $(basename "$dest")"
-  tmp="${dest}.tmp.$$"
-  start_progress "$label"
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/appimage-tools"
+mkdir -p "$CACHE/tools"
+PLUGIN_APPIMAGE="$CACHE/tools/plugin-appimage.AppImage"
+if [[ ! -s "$PLUGIN_APPIMAGE" ]]; then
+  start_progress "Downloading appimagetool helper"
+  url="https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage"
   if command -v curl >/dev/null 2>&1; then
-    if ! curl -fsSL --retry 3 -o "$tmp" "$url"; then
-      finish_progress "$label" 0
-      die "could not download $url"
+    if ! curl -fsSL --retry 3 -o "${PLUGIN_APPIMAGE}.tmp" "$url"; then
+      finish_progress "Downloading appimagetool helper" 0
+      die "could not download appimagetool helper"
     fi
   elif command -v wget >/dev/null 2>&1; then
-    if ! wget -q -O "$tmp" "$url"; then
-      finish_progress "$label" 0
-      die "could not download $url"
+    if ! wget -q -O "${PLUGIN_APPIMAGE}.tmp" "$url"; then
+      finish_progress "Downloading appimagetool helper" 0
+      die "could not download appimagetool helper"
     fi
   else
-    finish_progress "$label" 0
-    die "curl or wget is required to download AppImage tools."
+    finish_progress "Downloading appimagetool helper" 0
+    die "curl or wget is required to download the appimagetool helper"
   fi
-  chmod +x "$tmp"
-  mv -f "$tmp" "$dest"
-  finish_progress "$label" 1
-}
-
-LINUXDEPLOY="$TOOLS/linuxdeploy.AppImage"
-PLUGIN_APPIMAGE="$TOOLS/plugin-appimage.AppImage"
-RUNTIME="$TOOLS/runtime-x86_64"
-download "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage" "$LINUXDEPLOY"
-download "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage" "$PLUGIN_APPIMAGE"
-if [[ ! -s "$RUNTIME" ]]; then
-  start_progress "Downloading AppImage runtime"
-  runtime_tmp="${RUNTIME}.tmp.$$"
-  runtime_url="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
-  ok=0
-  for _ in 1 2 3 4 5; do
-    if command -v curl >/dev/null 2>&1; then
-      curl -fsSL --retry 2 -o "$runtime_tmp" "$runtime_url" && ok=1 && break
-    elif command -v wget >/dev/null 2>&1; then
-      wget -q -O "$runtime_tmp" "$runtime_url" && ok=1 && break
-    fi
-    sleep 2
-  done
-  if [[ $ok -ne 1 || ! -s "$runtime_tmp" ]]; then
-    rm -f "$runtime_tmp"
-    finish_progress "Downloading AppImage runtime" 0
-    die "could not download the AppImage runtime"
-  fi
-  mv -f "$runtime_tmp" "$RUNTIME"
-  finish_progress "Downloading AppImage runtime" 1
+  chmod +x "${PLUGIN_APPIMAGE}.tmp"
+  mv -f "${PLUGIN_APPIMAGE}.tmp" "$PLUGIN_APPIMAGE"
+  finish_progress "Downloading appimagetool helper" 1
 fi
 
-# appimagetool shells out to `file`. NixOS dev shells don't carry it by default.
+# appimagetool calls `file`; provide it from Nix if the shell lacks it.
 if ! command -v file >/dev/null 2>&1 && command -v nix >/dev/null 2>&1; then
-  file_bin="$(nix build --no-link --print-out-paths nixpkgs#file 2>/dev/null | tail -n1)"
-  if [[ -x "$file_bin/bin/file" ]]; then
-    export PATH="$file_bin/bin:$PATH"
+  file_out="$(nix build --no-link --print-out-paths nixpkgs#file 2>/dev/null | tail -n1 || true)"
+  if [[ -x "$file_out/bin/file" ]]; then
+    export PATH="$file_out/bin:$PATH"
   fi
 fi
+command -v file >/dev/null 2>&1 || die "the file command is required by appimagetool"
 
-run_logged_step "Building rDesk" "$LOG_DIR/build.log" \
-  npm run tauri build -- --no-bundle \
-  || die "rDesk build failed"
-
-BIN="$ROOT_DIR/src-tauri/target/release/rdesk"
-[[ -x "$BIN" ]] || die "built binary not found at $BIN"
-
-# libayatana-appindicator is loaded with dlopen, so linuxdeploy won't see it.
-APPINDICATOR_LIB=""
-if command -v nix >/dev/null 2>&1 && [[ -d /nix/store ]]; then
-  appindicator_out="$(nix build --no-link --print-out-paths nixpkgs#libayatana-appindicator 2>/dev/null | tail -n1 || true)"
-  if [[ -n "$appindicator_out" && -e "$appindicator_out/lib/libayatana-appindicator3.so.1" ]]; then
-    APPINDICATOR_LIB="$appindicator_out/lib/libayatana-appindicator3.so.1"
-  fi
-fi
-if [[ -z "$APPINDICATOR_LIB" ]]; then
-  for candidate in \
-    /usr/lib/x86_64-linux-gnu/libayatana-appindicator3.so.1 \
-    /usr/lib64/libayatana-appindicator3.so.1 \
-    /usr/lib/libayatana-appindicator3.so.1; do
-    if [[ -e "$candidate" ]]; then
-      APPINDICATOR_LIB="$candidate"
-      break
-    fi
-  done
-fi
-
-APPDIR="$ROOT_DIR/src-tauri/target/release/bundle/appimage/rDesk.AppDir"
+APPDIR="${XDG_CACHE_HOME:-$HOME/.cache}/${NAME}/appimage-build/${NAME}.AppDir"
 if [[ -d "$APPDIR" ]]; then
   chmod -R u+w "$APPDIR" 2>/dev/null || true
 fi
 rm -rf "$APPDIR"
-mkdir -p \
-  "$APPDIR/usr/bin" \
-  "$APPDIR/usr/lib" \
-  "$APPDIR/usr/lib64" \
-  "$APPDIR/usr/share/applications" \
-  "$APPDIR/usr/share/icons/hicolor/32x32/apps" \
-  "$APPDIR/usr/share/icons/hicolor/64x64/apps" \
-  "$APPDIR/usr/share/icons/hicolor/128x128/apps" \
-  "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share"
+cp -a "$RESULT/bin/." "$APPDIR/usr/bin/"
+cp -a "$RESULT/share/." "$APPDIR/usr/share/"
+chmod -R u+w "$APPDIR/usr"
 
-cp "$BIN" "$APPDIR/usr/bin/rdesk"
-chmod 755 "$APPDIR/usr/bin/rdesk"
-cp "$ROOT_DIR/nix/rdesk.desktop" "$APPDIR/usr/share/applications/rdesk.desktop"
-ln -s usr/share/applications/rdesk.desktop "$APPDIR/rdesk.desktop"
-cp "$ROOT_DIR/src-tauri/icons/32x32.png" "$APPDIR/usr/share/icons/hicolor/32x32/apps/rdesk.png"
-cp "$ROOT_DIR/src-tauri/icons/64x64.png" "$APPDIR/usr/share/icons/hicolor/64x64/apps/rdesk.png"
-cp "$ROOT_DIR/src-tauri/icons/128x128.png" "$APPDIR/usr/share/icons/hicolor/128x128/apps/rdesk.png"
-cp "$ROOT_DIR/src-tauri/icons/128x128@2x.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/rdesk.png"
-cp "$ROOT_DIR/app-icon.png" "$APPDIR/rdesk.png"
-ln -s rdesk.png "$APPDIR/.DirIcon"
-# libxkbcommon is compiled with a Nix-store path to the XKB rules. Bundle the
-# rules and point XKB_CONFIG_ROOT at the AppDir copy so it works on machines
-# that don't have that exact Nix store path.
-XKB_SOURCE=""
-if command -v strings >/dev/null 2>&1; then
-  XKB_SOURCE="$(strings "$APPDIR/usr/lib/libxkbcommon.so.0" 2>/dev/null | grep -m1 -E '^/nix/store/.*/etc/X11/xkb$' || true)"
+# The Nix wrapper normally execs the hidden binary from its /nix/store path.
+# Point it at the copy bundled in the AppDir instead.
+sed -i -E \
+  -e 's|exec -a "\$0" "/nix/store/[^"]*/bin/(\.[^"]+)"|exec -a "$0" "$(dirname "$0")/\1"|' \
+  -e 's|exec "/nix/store/[^"]*/bin/(\.[^"]+)"|exec "$(dirname "$0")/\1"|' \
+  "$APPDIR/usr/bin/$BIN_NAME"
+
+DESKTOP="$APPDIR/usr/share/applications/$NAME.desktop"
+[[ -f "$DESKTOP" ]] || die "desktop file missing: $DESKTOP"
+sed -i -E "s|^Exec=.*|Exec=$EXEC_LINE|" "$DESKTOP"
+ln -s "usr/share/applications/$NAME.desktop" "$APPDIR/$NAME.desktop"
+
+ICON="$APPDIR/usr/share/icons/hicolor/1024x1024/apps/rdesk.png"
+if [[ ! -f "$ICON" ]]; then
+  ICON="$(find "$APPDIR/usr/share/icons" -type f -name 'rdesk.png' 2>/dev/null | sort | head -n1 || true)"
 fi
-if [[ -z "$XKB_SOURCE" || ! -d "$XKB_SOURCE" ]] && command -v nix >/dev/null 2>&1; then
-  xkb_out="$(nix build --no-link --print-out-paths nixpkgs#xkeyboard-config 2>/dev/null | tail -n1 || true)"
-  if [[ -n "$xkb_out" && -d "$xkb_out/share/X11/xkb" ]]; then
-    XKB_SOURCE="$xkb_out/share/X11/xkb"
-  fi
-fi
-if [[ -n "$XKB_SOURCE" && -d "$XKB_SOURCE" ]]; then
-  mkdir -p "$APPDIR/usr/share/X11/xkb"
-  cp -rL --no-preserve=mode,ownership "$XKB_SOURCE/." "$APPDIR/usr/share/X11/xkb/"
-  chmod -R u+w "$APPDIR/usr/share/X11/xkb" 2>/dev/null || true
+if [[ -n "$ICON" && -f "$ICON" ]]; then
+  cp "$ICON" "$APPDIR/rdesk.png"
+  ln -s rdesk.png "$APPDIR/.DirIcon"
 else
-  log "Warning: XKB rules were not found; keyboard input may be unavailable."
+  log "Warning: app icon was not found in $RESULT/share/icons."
 fi
 
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 export PATH="$HERE/usr/bin:$PATH"
-export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export XKB_CONFIG_ROOT="$HERE/usr/share/X11/xkb"
 exec "$HERE/usr/bin/rdesk" "$@"
 APPRUN
 chmod 755 "$APPDIR/AppRun"
 
-if [[ -n "$APPINDICATOR_LIB" ]]; then
-  cp -L "$APPINDICATOR_LIB" "$APPDIR/usr/lib/libayatana-appindicator3.so.1"
-  chmod 644 "$APPDIR/usr/lib/libayatana-appindicator3.so.1"
-else
-  log "Warning: libayatana-appindicator3.so.1 not found; tray icon may be unavailable."
-fi
-
-# Deploy shared-library dependencies into the AppDir. Disable AppImage output
-# here: we bundle with the patched embedded appimagetool below.
-run_logged_step "Deploying libraries with linuxdeploy" "$CACHE/linuxdeploy.log" \
-  env APPIMAGE_EXTRACT_AND_RUN=1 "$LINUXDEPLOY" --verbosity 1 --appdir "$APPDIR" \
-  || die "linuxdeploy failed"
-
-# linuxdeploy intentionally skips some system libraries (X11, fontconfig,
-# harfbuzz, fribidi, freetype, ...). NixOS does not keep those in /usr/lib, so
-# copy every resolved dependency into the AppDir to make the bundle complete.
-while IFS= read -r lib; do
-  [[ -f "$lib" ]] || continue
-  name="$(basename "$lib")"
-  case "$name" in
-    ld-linux* | libc.so* | libm.so* | libdl.so* | libpthread.so* | librt.so* | libresolv.so* | libutil.so*)
-      continue
-      ;;
-  esac
-  [[ -e "$APPDIR/usr/lib/$name" ]] || cp -L "$lib" "$APPDIR/usr/lib/$name"
-done < <(ldd "$BIN" 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^\//) { print $i; break }}')
-
-# WebKit dlopens libGL/libOpenGL for rendering. Pull them from the same
-# libglvnd directory as the bundled libEGL/libGLX so the versions match.
-GLVND_DIR=""
-if command -v ldd >/dev/null 2>&1; then
-  gl_path="$(ldd "$BIN" 2>/dev/null | awk '/libEGL\.so/ { for (i = 1; i <= NF; i++) if ($i ~ /^\//) { print $i; break } }' | head -n1)"
-  if [[ -n "$gl_path" && -f "$gl_path" ]]; then
-    GLVND_DIR="$(dirname "$gl_path")"
-  fi
-fi
-if [[ -z "$GLVND_DIR" ]] && command -v nix >/dev/null 2>&1; then
-  gl_out="$(nix build --no-link --print-out-paths nixpkgs#libGL 2>/dev/null | tail -n1 || true)"
-  if [[ -n "$gl_out" && -d "$gl_out/lib" ]]; then
-    GLVND_DIR="$gl_out/lib"
-  fi
-fi
-if [[ -n "$GLVND_DIR" && -d "$GLVND_DIR" ]]; then
-  for lib in libGL.so.1 libOpenGL.so.0 libGLESv1_CM.so.1 libGLESv2.so.2; do
-    if [[ ! -e "$APPDIR/usr/lib/$lib" && -e "$GLVND_DIR/$lib" ]]; then
-      cp -L "$GLVND_DIR/$lib" "$APPDIR/usr/lib/$lib"
-    fi
-  done
-fi
-
-TOOL_DIR="$(mktemp -d /tmp/rdesk-appimagetool.XXXXXX)"
-trap 'cleanup_spinner; rm -rf "$TOOL_DIR" /tmp/rdesk-appimage-tmp.AppImage' EXIT
+TOOL_DIR="$(mktemp -d /tmp/${NAME}-appimagetool.XXXXXX)"
+trap 'cleanup_spinner; rm -rf "$TOOL_DIR"' EXIT
 
 # Locate the squashfs appended to an AppImage runtime. Kernel binfmt handlers
 # (NixOS's appimage-run) intercept execution before the runtime can see
@@ -456,12 +351,10 @@ TOOL_PREFIX="$TOOL_DIR/squashfs-root/appimagetool-prefix"
 [[ -x "$TOOL_PREFIX/AppRun" ]] || die "appimagetool-prefix missing after extraction"
 
 mkdir -p "$(dirname "$OUT")"
-APPIMAGE_TMP="/tmp/rdesk-appimage-tmp.AppImage"
-run_logged_step "Creating AppImage" "$LOG_DIR/appimagetool.log" \
-  env ARCH="${ARCH:-x86_64}" "$TOOL_PREFIX/AppRun" --runtime-file "$RUNTIME" \
-  "$APPDIR" "$APPIMAGE_TMP" \
+run_logged_step "Creating AppImage" "$TOOL_DIR/appimagetool.log" \
+  env ARCH="${ARCH:-x86_64}" "$TOOL_PREFIX/AppRun" "$APPDIR" "$TOOL_DIR/$NAME.AppImage" \
   || die "appimagetool failed"
-cp -f "$APPIMAGE_TMP" "$OUT"
+cp -f "$TOOL_DIR/$NAME.AppImage" "$OUT"
 chmod +x "$OUT"
 log "Built $OUT"
 sha256sum "$OUT"

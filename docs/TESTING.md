@@ -4,34 +4,22 @@
 
 Run from the project root unless noted.
 
-```powershell
-npm run build
-
-cd src-tauri
-cargo test --lib
-cargo test --lib capture_smoke_frame -- --ignored --nocapture
-
-cd ..\relay
-cargo test
+```bash
+cargo test -p rdesk -p rdesk-core
+cargo clippy -p rdesk -p rdesk-core --all-targets
+cargo test --manifest-path relay/Cargo.toml
 ```
 
-Last verified results (2026-10-24):
-
-- `npm run build`: TypeScript + Vite production build passed.
-- `cargo test --lib`: **19 passed, 0 failed, 1 ignored** (including X25519 approval key
-  agreement, password fallback, DPAPI roundtrip, relay URL/control parsing, and the legacy config migration).
-- `cd relay && cargo test`: **4 passed**, including an in-process host/viewer pairing and
-  bidirectional byte relay test.
-- `cargo check`: passed with no warnings.
-- Capture smoke test, release build, and installed-app checks below were verified on
-  2026-10-22 and were not re-run for the relay change or the rDesk rename.
+Capture and installer smoke tests are run on a Windows desktop with
+`cargo test -p rdesk-core capture_smoke_frame -- --ignored --nocapture` and
+`scripts/build-windows.ps1`.
 
 The ignored capture test requires an interactive Windows desktop:
 
 ```text
 running 1 test
 captured 1600x900 jpeg 114120 bytes at D:\rdesk-reference\capture-smoke.jpg
-test engine::capture::tests::capture_smoke_frame ... ok
+test capture::tests::capture_smoke_frame ... ok
 ```
 
 ## Manual verification performed
@@ -51,8 +39,8 @@ These checks were run against the installed Windows build during development:
 | Approval denied | Viewer stayed on home with “target machine declined” |
 | Password fallback | Password field appeared only after choosing the fallback; session connected |
 | Wrong password | Rejected; host shows authentication warning; viewer stays on home |
-| Host → encrypted stream → local viewer | Pass |
-| Windows Graphics Capture includes WebView2/Chrome/GPU windows and cursor | Pass (smoke JPEG) |
+| Host → encrypted stream → native viewer | Pass |
+| Windows Graphics Capture includes Chromium/GPU windows and cursor | Pass (smoke JPEG) |
 | Live session | 1600×900, 15–18 fps while changing, ~15–20 Mbps |
 | Mouse input injection | Pass; host cursor moved to the normalized target |
 | View-only switch | Pass; viewer showed “host disabled remote input” |
@@ -140,6 +128,6 @@ with the same 16+ character relay secret.
 | Password rejected | Wrong password or host busy | Re-read the host password; wait for the active session to end |
 | No frames | WGC failure, secure desktop, display disconnected | Check host status/toast; unlock the desktop; select the right display |
 | Black frames | Protected content / lock screen / UAC secure desktop | Unlock; capture cannot bypass protected surfaces |
-| Input does nothing | Host view-only, viewer's **View only** switch on, viewer not focused, or elevated target | Enable input, turn the viewer switch off, click the remote canvas, run at matching integrity |
+| Input does nothing | Host view-only, viewer's **View only** switch on, viewer not focused, or elevated target | Enable input, turn the viewer switch off, click the remote view, run at matching integrity |
 | Low FPS when idle | WGC is change-driven | Expected; move the mouse/windows to generate frames |
 | Stuck modifier key | Viewer closed while a key was held | Reconnect; press/release the key; backend releases on session end |

@@ -66,7 +66,7 @@ relay into the client instead of configuring every machine by hand. Build with:
 ```bash
 RDESK_RELAY_URL='wss://relay.example.com' \
 RDESK_RELAY_SECRET='<the same RELAY_SECRET>' \
-npm run tauri build
+npm run publish -- -NoPublish
 ```
 
 or with Nix: `rdesk.override { relayUrl = "..."; relaySecret = "..."; }`. The values
@@ -207,5 +207,5 @@ cd relay
 cargo test
 ```
 
-The app-side relay tests live in `src-tauri/src/engine/relay.rs` and cover URL
+The app-side relay tests live in `crates/rdesk-core/src/relay.rs` and cover URL
 normalization, endpoint construction, and control-message parsing.

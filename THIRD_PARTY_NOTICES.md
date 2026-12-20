@@ -8,21 +8,20 @@ each dependency is shipped by its package.
 
 | Project | License | Use |
 | --- | --- | --- |
-| [Tauri](https://tauri.app/) | MIT / Apache-2.0 | Desktop shell, IPC, windowing |
-| [React](https://react.dev/) | MIT | Webview UI |
-| [React DOM](https://react.dev/) | MIT | Webview rendering |
-| [Vite](https://vitejs.dev/) | MIT | Frontend build/dev server |
-| [TypeScript](https://www.typescriptlang.org/) | Apache-2.0 | Type checking |
-| [lucide-react](https://lucide.dev/) | ISC | UI icons |
+| [egui / eframe](https://github.com/emilk/egui) | MIT / Apache-2.0 | Native desktop UI and windowing |
+| [tray-icon](https://github.com/tauri-apps/tray-icon) | MIT / Apache-2.0 | Desktop tray integration |
+| [OpenH264](https://github.com/cisco/openh264) | BSD-2-Clause | H.264 video decoding and encoding |
+| [rfd](https://github.com/PolyMeilex/rfd) | MIT | Native file dialogs |
+| [Lucide](https://lucide.dev/) | ISC | UI icon geometry |
 
 ## Rust engine
 
 | Crate | License | Use |
 | --- | --- | --- |
 | `tokio` | MIT | Async runtime/networking |
-| `tokio-tungstenite` | MIT / Apache-2.0 | Loopback viewer WebSocket and relay tunnel |
+| `tokio-tungstenite` | MIT / Apache-2.0 | Relay tunnel WebSocket |
 | `rustls` / `ring` | Apache-2.0 / MIT / ISC | TLS to the relay (`wss://`) |
-| `futures-util` | MIT / Apache-2.0 | Async stream/sink adapters |
+| `ureq` | MIT / Apache-2.0 | GitHub update checks and downloads |
 | `aes-gcm` | MIT / Apache-2.0 | Record encryption |
 | `x25519-dalek` | BSD-3-Clause | Ephemeral approval key agreement |
 | `hkdf` | MIT / Apache-2.0 | Approval session key derivation |
@@ -33,7 +32,7 @@ each dependency is shipped by its package.
 | `jpeg-encoder` | MIT / Apache-2.0; IJG terms | JPEG frame encoding |
 | `fast_image_resize` | MIT / Apache-2.0 | SIMD image resizing |
 | `windows-capture` | MIT | Windows Graphics Capture integration |
-| `windows-sys` | MIT / Apache-2.0 | Win32 monitor enumeration and SendInput |
+| `windows-sys` | MIT / Apache-2.0 | Win32 APIs and DWM/input helpers |
 | `thiserror` | MIT / Apache-2.0 | Error types |
 | `tokio-util` | MIT | Cancellation tokens |
 

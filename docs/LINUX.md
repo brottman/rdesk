@@ -1,6 +1,6 @@
 # Linux host and viewer
 
-rDesk runs natively on Linux through the same Tauri app. The host supports several
+rDesk runs natively on Linux through the pure-Rust egui desktop app. The host supports several
 desktop compositors, hardware H.264 through FFmpeg when available, and an optional
 systemd service that can follow the display-manager greeter before login.
 
@@ -11,7 +11,7 @@ systemd service that can follow the display-manager greeter before login.
 - **Host:** share desktops on KDE Plasma, GNOME, wlroots compositors (Sway/Hyprland with
   `grim`), and X11 sessions. Input uses uinput virtual devices on both Wayland and X11.
 - **Hardware H.264:** when `ffmpeg` has an NVENC, VAAPI, Quick Sync, or V4L2 M2M encoder,
-  the host streams Annex B H.264 to the WebCodecs viewer and falls back to full-frame JPEG
+  the host streams Annex B H.264 to the native viewer and falls back to full-frame JPEG
   if the encoder is unavailable or fails.
 - **Service / pre-login:** `rdesk --linux-daemon` runs as a systemd system service,
   watches logind for the active seat session (the greeter before login, the desktop
@@ -34,9 +34,9 @@ systemd service that can follow the display-manager greeter before login.
 | Service | `rdesk --linux-daemon` + `nix/linux/rdesk-host.service`; one helper per viewer as the active logind session user |
 
 The Linux host reports full frames with the `partial` flag cleared, which the viewer
-paints onto its persistent canvas exactly like a full Windows frame. Hardware H.264 is
-advertised with the normal `VideoMode` message and uses the `Start.file_v2` / WebCodecs
-path.
+paints into its egui texture exactly like a full Windows frame. Hardware H.264 is
+advertised with the normal `VideoMode` message and decoded by the viewer's bundled
+OpenH264 path.
 
 ## Compositor backends
 
@@ -56,7 +56,7 @@ The backend is selected from the session environment (`XDG_CURRENT_DESKTOP`,
 
 ### Hardware H.264
 
-`src-tauri/crates/rdesk-core/src/video_linux.rs` launches `ffmpeg` as an encoder pipe:
+`crates/rdesk-core/src/video_linux.rs` launches `ffmpeg` as an encoder pipe:
 
 ```text
 raw BGRA frames on stdin -> h264_nvenc / h264_vaapi / h264_qsv / h264_v4l2m2m -> Annex B on stdout
@@ -176,30 +176,27 @@ From a NixOS flake:
 }
 ```
 
-Without Nix, install the Tauri runtime dependencies (`gtk3`, `webkitgtk_4_1`,
-`libsoup_3`, `librsvg`, `openssl`, `pkg-config`) and, for H.264, FFmpeg with a hardware
+Without Nix, install the egui/Wayland/X11 build and runtime libraries (ALSA,
+xkbcommon, libGL/Mesa, X11/Xcursor/Xrandr/Xi, fontconfig, freetype, D-Bus,
+`pkg-config`, and `nasm` for OpenH264) and, for H.264, FFmpeg with a hardware
 encoder, then run:
 
 ```bash
-npm install
-npm run tauri build -- --no-bundle
+cargo build --release -p rdesk
 ```
 
-The Tauri CLI merges `src-tauri/tauri.linux.conf.json`, which disables the Windows
-service sidecars and uses the cross-platform build commands.
+or build an AppImage with `./scripts/build-appimage.sh`.
 
 ## Development
 
 ```bash
 nix develop
-npm install
-npm run tauri dev
+cargo run -p rdesk
 ```
 
 The capture smoke test is an example:
 
 ```bash
-cd src-tauri
 cargo run -p rdesk-core --example linux_capture_session
 ```
 

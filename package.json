@@ -1,34 +1,14 @@
 {
   "name": "rdesk",
   "private": true,
-  "version": "0.4.76",
+  "version": "0.4.77",
   "license": "UNLICENSED",
-  "type": "module",
   "description": "A RustDesk-inspired remote desktop with LAN and self-hosted relay support.",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
-    "tauri": "tauri",
+    "dev": "cargo run -p rdesk",
     "publish": "node scripts/release.mjs",
     "publish:update": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-update.ps1",
-    "build:apk": "bash scripts/build-apk.sh",
-    "egui": "cargo run --manifest-path src-tauri/Cargo.toml -p rdesk-egui",
     "build:appimage": "bash scripts/build-appimage.sh",
-    "build:egui-appimage": "bash scripts/build-egui-appimage.sh"
-  },
-  "dependencies": {
-    "@tauri-apps/api": "^2.0.0",
-    "lucide-react": "^0.468.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1"
-  },
-  "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0",
-    "@types/react": "^18.3.12",
-    "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.4",
-    "typescript": "^5.7.2",
-    "vite": "^6.0.3"
+    "build:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1"
   }
 }

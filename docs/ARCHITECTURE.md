@@ -6,70 +6,66 @@
 
 ## Overview
 
-rDesk has two roles in one Tauri application:
+rDesk is a pure-Rust desktop application with two roles:
 
 - **Host** — listens on TCP, authenticates a viewer, captures a display, streams JPEG
   frames, and applies input events. It can also register with a relay over an outbound
   connection.
 - **Viewer** — connects to a host directly or through the relay, decrypts frames,
-  displays them to the React webview over a loopback WebSocket, and forwards input
-  toward the host.
+  displays them in the native egui UI, and forwards input toward the host.
 
 ```text
-┌───────────────────────────── Tauri process ─────────────────────────────┐
-│                                                                         │
-│  React webview (src/)                                                   │
-│   home / settings / viewer <canvas>                                     │
-│        │ invoke commands                         │ binary WS frames      │
-│        ▼                                         ▼                      │
-│  Tauri commands (commands.rs)  ──────────►  client::run bridge          │
-│        │                                           │                    │
-│        │ host lifecycle                            │ AES-GCM records     │
-│        ▼                                           ▼                    │
+┌──────────────────────────── rdesk (eframe/egui) ─────────────────────────┐
+│                                                                          │
+│  egui UI (app.rs)                                                        │
+│   home / settings / viewer (texture painter)                            │
+│        │ channels                                frame/input events      │
+│        ▼                                               ▼                 │
+│  host lifecycle (host.rs)  ──────────►  viewer runtime (viewer.rs)       │
+│        │                                           │                     │
+│        │ AES-GCM records                           │ AES-GCM records     │
+│        ▼                                           ▼                     │
 │  host::run ──► capture (DXGI/WGC/GDI) ──► JPEG ──► TCP ◄──► TCP ──► viewer │
-│        │              │                        input events              │
-│        └──► discovery UDP                      │                       │
-│                                                ▼                       │
-│                                          input::InputState (SendInput) │
-└─────────────────────────────────────────────────────────────────────────┘
+│        │              │                        input events               │
+│        └──► discovery UDP                      │                        │
+│                                                ▼                        │
+│                                          input::InputState (SendInput)  │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Source map
 
 | Path | Responsibility |
 | --- | --- |
-| `src/App.tsx` | Boot, config, host/viewer state, Tauri event wiring |
-| `src/pages/HomePage.tsx` | Device credentials, host control, connect form, nearby/recent |
-| `src/pages/SettingsPage.tsx` | Local configuration and security/network/streaming UI |
-| `src/pages/ViewerPage.tsx` | WebSocket, canvas rendering, input capture, sign-in controls, session chrome |
-| `src/lib/api.ts` | Typed `invoke` wrappers |
-| `src-tauri/src/commands.rs` | Public command boundary and runtime lifecycle |
-| `src-tauri/src/config.rs` | Config file, validation, ID/password generation |
-| `src-tauri/src/secrets.rs` | DPAPI-encrypted saved viewer passwords and Windows sign-ins |
-| `src-tauri/src/state.rs` | Shared runtime state, handles, event emitters |
-| `src-tauri/src/linux_service.rs` | Linux systemd daemon, logind session discovery, per-viewer session helper |
-| `src-tauri/crates/rdesk-core/src/capture_linux.rs` | KWin/GNOME/grim/X11 capture, monitor enumeration, Linux H.264 pipeline |
-| `src-tauri/crates/rdesk-core/src/video_linux.rs` | FFmpeg hardware H.264 encoder pipe and Annex B access-unit parser |
-| `src-tauri/crates/rdesk-core/src/crypto.rs` | X25519/HKDF approval, password fallback, record framing |
-| `src-tauri/crates/rdesk-core/src/protocol.rs` | Versioned JSON messages, settings, frame and dirty-region types |
-| `src-tauri/src/engine/discovery.rs` | UDP announcements and peer scans |
-| `src-tauri/crates/rdesk-core/src/capture.rs` | Monitor enumeration, DXGI/WGC/GDI capture, dirty-region crops |
-| `src-tauri/crates/rdesk-core/src/video.rs` | Media Foundation H.264 encoder, NV12 conversion, async MFT event pump |
-| `src-tauri/crates/rdesk-core/src/host.rs` | Host session engine: handshake, capture, stream, input |
-| `src-tauri/crates/rdesk-core/src/events.rs` | Host status/approval boundary implemented by the app or agent |
-| `src-tauri/crates/rdesk-core/src/io.rs` | Transport-agnostic session stream (`BoxedIo`) |
-| `src-tauri/src/engine/host.rs` | Portable listener, session spawning, discovery/relay orchestration |
-| `src-tauri/src/engine/client.rs` | Viewer TCP/relay connection and local WebSocket bridge |
-| `src-tauri/src/engine/relay.rs` | Relay URL handling, host registration, session tunnels |
-| `src-tauri/crates/rdesk-core/src/display.rs` | Host display-mode selection and restore |
-| `src-tauri/crates/rdesk-core/src/input.rs` | Win32 `SendInput` mapping, text/sign-in typing, and state |
-| `src-tauri/crates/rdesk-core/src/sas.rs` | `SendSAS` and the `SoftwareSASGeneration` policy check |
+| `crates/rdesk/src/app.rs` | egui layout, home/settings/viewer, dialogs, tray, session tabs |
+| `crates/rdesk/src/config.rs` | Config file, address book, validation, migration |
+| `crates/rdesk/src/host.rs` | In-process host listener, session spawning, discovery/relay orchestration |
+| `crates/rdesk/src/viewer.rs` | Viewer TCP/relay connection, frame decoding, input capture |
+| `crates/rdesk/src/linux_service.rs` | Linux systemd daemon, logind session discovery, per-viewer session helper |
+| `crates/rdesk/src/service.rs` | Windows service UI pipe (stub on other platforms) |
+| `crates/rdesk/src/secrets.rs` | DPAPI-encrypted saved viewer passwords and Windows sign-ins |
+| `crates/rdesk/src/updates.rs` | GitHub update check, download, and installer launch |
+| `crates/rdesk/src/startup.rs` | Single-instance startup and stale process cleanup |
+| `crates/rdesk/src/tray.rs` | Desktop tray menu and status |
+| `crates/rdesk-core/src/capture_linux.rs` | KWin/GNOME/grim/X11 capture, monitor enumeration, Linux H.264 pipeline |
+| `crates/rdesk-core/src/video_linux.rs` | FFmpeg hardware H.264 encoder pipe and Annex B access-unit parser |
+| `crates/rdesk-core/src/crypto.rs` | X25519/HKDF approval, password fallback, record framing |
+| `crates/rdesk-core/src/protocol.rs` | Versioned JSON messages, settings, frame and dirty-region types |
+| `crates/rdesk-core/src/discovery.rs` | UDP announcements and peer scans |
+| `crates/rdesk-core/src/capture.rs` | Monitor enumeration, DXGI/WGC/GDI capture, dirty-region crops |
+| `crates/rdesk-core/src/video.rs` | Media Foundation H.264 encoder, NV12 conversion, async MFT event pump |
+| `crates/rdesk-core/src/host.rs` | Host session engine: handshake, capture, stream, input |
+| `crates/rdesk-core/src/events.rs` | Host status/approval boundary implemented by the app or agent |
+| `crates/rdesk-core/src/io.rs` | Transport-agnostic session stream (`BoxedIo`) |
+| `crates/rdesk-core/src/relay.rs` | Relay URL handling, host registration, session tunnels |
+| `crates/rdesk-core/src/display.rs` | Host display-mode selection and restore |
+| `crates/rdesk-core/src/input.rs` | Win32 `SendInput` mapping, text/sign-in typing, and state |
+| `crates/rdesk-core/src/sas.rs` | `SendSAS` and the `SoftwareSASGeneration` policy check |
 | `relay/` | Standalone reverse-tunnel relay server (separate crate) |
 
-The protocol, crypto, capture, display, and input modules live in the Tauri-free
-`rdesk-core` crate (`src-tauri/crates/rdesk-core`, a workspace member). The app
-re-exports them under `crate::engine`, so the service and session agent can reuse
-the same code without the Tauri runtime. See `SERVICE.md` for the service plan.
+The protocol, crypto, capture, display, and input modules live in the UI-free
+`rdesk-core` crate (`crates/rdesk-core`, a workspace member). The desktop app and the
+Windows service/agent reuse that code directly. See `SERVICE.md` for the service plan.
 
 ## Transport
 
@@ -86,8 +82,8 @@ the same code without the Tauri runtime. See `SERVICE.md` for the service plan.
      and a verification code shown on both screens.
    - **Password fallback**: the existing PBKDF2/HMAC proof.
 5. The host sends an encrypted `Hello`.
-6. The viewer opens a one-shot loopback WebSocket; on accept the viewer sends `Start`
-   with frame settings and its hostname.
+6. The viewer sends `Start` with frame settings and its hostname over the encrypted
+   session.
 7. The host starts capture and streams full frames plus, when the viewer asks, dirty-region
    crops.
 
@@ -122,9 +118,10 @@ Host                                              Relay                         
 
 Both direct TCP and relayed sessions are adapted to the same `BoxedIo`
 (`Box<dyn AsyncStream>`) before `client::connect` / `host::session`, so the crypto and
-record code is transport-agnostic. The WebSocket is bridged to a `DuplexStream` with
-64 KiB chunks; records keep their own framing and ordering. The relay requires a shared
-`RELAY_SECRET`, which travels over TLS; see [`relay/README.md`](../relay/README.md).
+record code is transport-agnostic. Relayed WebSocket messages are adapted to the same
+byte stream with 64 KiB chunks; records keep their own framing and ordering. The relay
+requires a shared `RELAY_SECRET`, which travels over TLS; see
+[`relay/README.md`](../relay/README.md).
 
 ### Intro and authentication modes
 
@@ -200,8 +197,8 @@ record per JPEG. Sessions without partial support carry raw JPEG records.
 
 Hardware video uses `kind = 3` (`KIND_VIDEO`). The payload is a 16-byte header
 (`magic "RDV1" | flags | pts_ms | width | height`) followed by an Annex B H.264 access
-unit. The viewer configures WebCodecs from the preceding `VideoMode` message and falls
-back to JPEG if `VideoDecoder` is unavailable.
+unit. The viewer configures its bundled OpenH264 decoder from the preceding `VideoMode`
+message and falls back to JPEG if H.264 decoding is unavailable.
 
 ## Host pipeline
 
@@ -262,7 +259,7 @@ back to JPEG if `VideoDecoder` is unavailable.
 9. The writer encrypts JSON and frames and writes them to the TCP socket. A control
    channel is prioritized over frames, and partial-negotiated frames carry the crop header.
 10. Once per second the host emits `Stats` (frames sent, kbps, output dimensions, input
-    state) and updates its Tauri UI status.
+    state) and updates its UI status and host banner.
 11. Incoming JSON events update the live settings or drive `InputState` (mouse/keyboard).
     Input injection is gated by the host's `allow_input` atomic. A `Clipboard` message
     replaces the remote clipboard with the viewer's text; a 700 ms host timer sends the
@@ -305,47 +302,30 @@ behavior.
 
 ## Viewer pipeline
 
-1. `commands::contact_peer` resolves the target. For a direct address it opens TCP, reads
-   and validates the public intro, then returns hostname/address metadata and
-   disconnects. For a relay target it asks `/presence` instead, because the intro only
-   exists after the relayed session starts. This command never receives a password.
-2. `commands::connect_peer` connects to the confirmed address and performs the approval
-   handshake, attaching an optional password proof from the same screen. It emits
+1. `viewer::contact` resolves the target. For a direct address it opens TCP, reads and
+   validates the public intro, then returns hostname/address metadata and disconnects.
+   For a relay target it asks `/presence` instead, because the intro only exists after
+   the relayed session starts. This path never receives a password.
+2. `viewer::start` connects to the confirmed address and performs the approval handshake,
+   attaching an optional password proof from the same screen. It emits
    `approval-waiting` with the verification code, sends `RequestAccess`, and waits up to
-   70 seconds for `AccessDecision`. The request starts immediately after contact, so the
-   host prompt and the viewer's password field are live at the same time. A password
-   typed during the wait is sent on the same stream as `PasswordProof`.
-   It then reads `Hello`, binds an ephemeral loopback TCP listener, and returns a viewer
-   id plus a `ws://127.0.0.1:<port>/?token=...` URL and peer metadata. Established viewer
-   sessions live in a registry keyed by that id, one entry per tab.
-3. `client::run` accepts exactly one WebSocket connection. The request is rejected unless
-   its query token matches the random 24-byte hex token.
-4. It sends `Hello` JSON to the webview and `Start` to the host.
-5. The main loop multiplexes:
-   - TCP records from the host (frames → WS binary; stats/pong/input state → WS JSON),
-   - WebSocket text events (pointer/keyboard/quality → encrypted TCP records),
+   70 seconds for `AccessDecision`. A password typed during the wait is sent on the same
+   stream as `PasswordProof`. It then reads `Hello` and starts a viewer session task.
+3. The viewer sends `Start` to the host and multiplexes:
+   - encrypted records from the host (frames → egui texture, stats/pong/input state → UI),
+   - pointer/keyboard/quality events → encrypted records,
    - a 2-second ping timer.
-6. Frames are forwarded through a bounded channel. Full frames reset the canvas; dirty
-   crops are queued (up to 24) and painted at the scaled crop coordinates instead of
-   replacing the whole image. In full-frame mode the webview keeps only the latest pending
-   frame while decoding, so a slow UI drops work instead of growing latency.
-7. When the host sends `VideoMode { enabled: true }`, the webview creates a WebCodecs
-   `VideoDecoder`, copies each decoded `VideoFrame` into a CPU RGBA buffer with
-   `frame.copyTo`, and writes it with `putImageData` to a software-backed canvas
-   (`willReadFrequently`). Decoded frames are drawn in order through a render chain.
-   Access units are decoded strictly in arrival order; the asynchronous Blob reads are
-   serialized so a large keyframe cannot be fed after a later P-frame. A bridge drop sends
-   `video_gap`, and the webview discards deltas until the next keyframe instead of
-   painting a corrupted one. Codec selection is automatic: the viewer asks for H.264 only
-   when WebCodecs exists, the host keeps JPEG when it has no hardware encoder, and a
-   decoder error sends `Start` with `video: false` so the host returns to JPEG crops.
-   Decoder starts, decoder errors, and keyframe gaps are reported with `ViewerLog` to the
-   host log. The host's periodic line reports encoded frames/keys/IDRs, the largest access
-   unit, NAL and slice counts, refused inputs, and held deltas.
-7. On exit, the backend sends a close message, emits `viewer-closed` with its viewer id,
-   cancels the session, and removes only that entry from the viewer registry. Other tabs
-   keep their connections. Only one approval handshake may be in flight at a time because
-   the pending-password channel is shared.
+4. Frames are forwarded through a bounded channel. Full frames replace the texture; dirty
+   crops are painted at scaled crop coordinates. In full-frame mode only the latest
+   pending frame is kept while decoding, so a slow UI drops work instead of growing
+   latency.
+5. When the host sends `VideoMode { enabled: true }`, the viewer decodes Annex B H.264
+   access units with bundled OpenH264 in order, converting YUV to RGBA for the egui
+   texture. A decode error or keyframe gap discards deltas until the next keyframe and
+   requests a fresh keyframe instead of painting corruption. Hosts without a hardware
+   encoder keep the JPEG crop path, and a decoder error can renegotiate to JPEG.
+6. On exit, the session task cancels the connection, releases held input, and removes only
+   that tab from the viewer list. Other tabs keep their connections.
 
 ### File transfer
 
@@ -357,7 +337,7 @@ already authenticated and encrypted session:
 - `FileList` returns a path, the default home (`C:\Users` on Windows), and entries with
   name, path, directory flag, size, and modified time.
 - `FileStart`/`FileChunk`/`FileDone` stream a download in 256 KiB base64 JSON chunks; the
-  webview chooses a native Save As path with `rfd` and writes through a persistent local
+  viewer chooses a native Save As path with `rfd` and writes through a persistent local
   `BufWriter` (`begin_file_download`, `append_file_download`, `finish_file_download`,
   `abort_file_download`) so large files are not reopened per chunk.
 - A viewer that sets `file_v2` in `Start` gets a bounded window of download chunks (16 in
@@ -369,8 +349,7 @@ already authenticated and encrypted session:
   host creates missing parent directories, appends each decoded chunk, flushes on
   completion, and deletes partial files on cancel or write failure. Existing files are
   replaced. Upload pause is handled in the viewer while the transfer task waits, and the
-  viewer applies WebSocket `bufferedAmount` backpressure so large uploads do not build an
-  unbounded send queue.
+  viewer bounds its outgoing queue so large uploads do not build unbounded memory.
 - **Drag-and-drop:** files and folders dropped from the OS onto the active viewer are
   uploaded to the current remote folder (the panel opens and resolves the remote home if
   needed). Native paths are read in chunks with `read_local_file_chunk` and local folders
@@ -382,16 +361,16 @@ already authenticated and encrypted session:
 
 File operations run in the host session process with that session's filesystem access.
 The panel never sends file paths as local viewer paths: downloads are written by the
-viewer app, uploads are read from the browser's file picker or the paths supplied by
-Tauri's native drag-drop event.
+viewer app, uploads are read from the native file picker or drag-and-drop paths.
 
 ### Coordinate mapping
 
-The webview computes normalized coordinates from the rendered `<canvas>` rectangle:
+The egui viewer computes normalized coordinates from the rendered remote-view
+rectangle:
 
 ```text
-x = clamp((clientX - rect.left) / rect.width, 0, 1)
-y = clamp((clientY - rect.top) / rect.height, 0, 1)
+x = clamp((pointer.x - rect.left) / rect.width, 0, 1)
+y = clamp((pointer.y - rect.top) / rect.height, 0, 1)
 ```
 
 The host maps those to the selected monitor and then to the Windows virtual desktop:
@@ -410,7 +389,7 @@ Windows' wheel direction and clamped.
 ### Keyboard mapping
 
 - Modifier keys, function keys, arrows, navigation keys, and numpad keys map to Windows
-  virtual-key codes via `event.code`.
+  virtual-key codes from the egui key mapping.
 - Printable characters without Ctrl/Alt/Meta are sent as `KEYEVENTF_UNICODE`, which keeps
   text input consistent between the viewer's and host's keyboard layouts.
 - Ctrl/Alt/Meta combinations use virtual keys so shortcuts work.
@@ -485,19 +464,6 @@ packet, deduplicates by ID, excludes its own ID, and returns sorted peers. The s
 is used as the peer address. No authentication is attached to announcements; the TCP
 host approval decision or the password proof is the trust boundary.
 
-## Local WebSocket bridge
-
-Tauri events are JSON and are not a good fit for 20 frames/sec. Instead, the backend
-serves a single binary WebSocket on `127.0.0.1`:
-
-- path: `/?token=<random 24-byte hex>`
-- only one accepted connection
-- binary messages: JPEG frames
-- text messages: `stats`, `latency`, `input_state`, `hello`, `error`, `closed`
-- incoming text JSON: `pointer`, `button`, `wheel`, `key`, `start`
-
-The `connect-src` CSP allows only `ws://127.0.0.1:*` (plus the Vite dev origin).
-
 ## Configuration and state
 
 - `%APPDATA%\com.rdesk.desktop\config.json` stores ID, host password, hidden master
@@ -540,8 +506,6 @@ The `connect-src` CSP allows only `ws://127.0.0.1:*` (plus the Vite dev origin).
   the desktop.
 - `stop_host` cancels the listener and active session, waits briefly for the port to be
   released, and persists auto-start off.
-- The viewer's loopback bridge has a 25-second accept timeout. If the UI never opens the
-  WebSocket, the session is torn down and the viewer is notified.
 - On app exit, the process termination closes sockets and capture; no persistence or
   service remains.
 

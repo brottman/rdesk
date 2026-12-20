@@ -1,0 +1,19 @@
+[workspace]
+members = [
+  "crates/rdesk",
+  "crates/rdesk-core",
+  "crates/rdesk-service",
+  "crates/rdesk-agent",
+  "crates/probe",
+]
+default-members = ["crates/rdesk"]
+resolver = "2"
+
+[workspace.package]
+version = "0.4.77"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

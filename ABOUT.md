@@ -1,9 +1,10 @@
 About
 =====
 
-**rDesk** is a RustDesk-inspired remote desktop built with Tauri 2, Rust, and
-React. It supports encrypted live screen viewing and mouse/keyboard control between
-trusted Windows PCs on a local network or through a self-hosted relay.
+**rDesk** is a RustDesk-inspired remote desktop built with Rust and egui. It
+supports encrypted live screen viewing and mouse/keyboard control between
+trusted Windows and Linux machines on a local network or through a self-hosted
+relay.
 
 The app is an independent recreation, not a RustDesk fork and not affiliated with
 RustDesk. See `NOTICE`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
@@ -11,10 +12,9 @@ RustDesk. See `NOTICE`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
 Quick start
 -----------
 
-    npm install
-    npm run tauri dev
+    cargo run -p rdesk
 
-Host: Start remote control, allow the app through Windows Firewall on Private networks,
+Host: Start remote control, allow rDesk through the firewall on private networks,
 then share the 9-digit ID and password. Viewer: enter the ID (or `IP:47100`), the
 password, and connect.
 

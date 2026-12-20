@@ -7,18 +7,18 @@ Releases live on https://github.com/brottman/rdesk/releases, which every copy of
 rDesk reads through the public releases API (the shared rdesk-core updater code).
 There is no server to keep running and no folder listing to maintain.
 
-Publishing builds the pure-Rust egui desktop installer on Windows through
-scripts/build-egui-windows.ps1, creates the release for the version in
-package.json / src-tauri/tauri.conf.json (tag `v<version>`), names the setup
-`rdesk-<version>.exe`, and uploads it together with a `.sha256` sidecar. Republishing the same version replaces the
-existing asset, so a failed upload can simply be retried.
+Publishing builds the rDesk desktop installer on Windows through
+scripts/build-windows.ps1, creates the release for the version in
+package.json (tag `v<version>`), names the setup `rdesk-<version>.exe`, and
+uploads it together with a `.sha256` sidecar. Republishing the same version
+replaces the existing asset, so a failed upload can simply be retried.
 
 Needs a GitHub token with `contents: write` on the repository, in GITHUB_TOKEN or
 GH_TOKEN. A release is published, not drafted, so running copies see it
 immediately: bump the version before publishing.
 
-The version comes from src-tauri/tauri.conf.json (kept in sync with
-package.json and Cargo.toml), which is also what the app reports at runtime.
+The version comes from package.json (kept in sync with Cargo.toml), which is
+also what the app reports at runtime.
 
 .PARAMETER Repo
 owner/name of the repository. Defaults to brottman/rdesk.
@@ -75,7 +75,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Must match APP_KEY in src-tauri/src/updates.rs: the client only reads assets
+# Must match APP_KEY in crates/rdesk-core/src/updates.rs: the client only reads assets
 # named "<app>-<version>.exe".
 $app = 'rdesk'
 
@@ -146,36 +146,31 @@ function Find-Makensis {
     throw 'makensis was not found (looked in %LOCALAPPDATA%\tauri\NSIS and on PATH).'
 }
 
-$configPath = Join-Path $repoRoot 'src-tauri/tauri.conf.json'
-if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
-    throw "Not an rDesk checkout: $configPath is missing."
+$packagePath = Join-Path $repoRoot 'package.json'
+if (-not (Test-Path -LiteralPath $packagePath -PathType Leaf)) {
+    throw "Not an rDesk checkout: $packagePath is missing."
 }
-$buildScript = Join-Path $repoRoot 'scripts/build-egui-windows.ps1'
+$buildScript = Join-Path $repoRoot 'scripts/build-windows.ps1'
 if (-not (Test-Path -LiteralPath $buildScript -PathType Leaf)) {
-    throw "Missing Windows egui builder: $buildScript"
+    throw "Missing Windows builder: $buildScript"
 }
 
-$config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+$config = Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
 $version = ([string]$config.version).Trim()
 if ($version.StartsWith('v') -or $version.StartsWith('V')) {
     $version = $version.Substring(1)
 }
 if (-not $version) {
-    throw 'src-tauri/tauri.conf.json has no version.'
+    throw 'package.json has no version.'
 }
 if (-not $Tag) {
     $Tag = "v$version"
 }
-# The egui NSIS installer keeps the Tauri bundle path and output naming, so the
-# installer is matched on productName ("rDesk") plus the version below.
-$productName = [string]$config.productName
-if (-not $productName) {
-    throw 'src-tauri/tauri.conf.json has no productName.'
-}
+$productName = 'rDesk'
 
 $releaseName = "$app-$version.exe"
 $sidecarName = "$releaseName.sha256"
-$bundleDir = Join-Path $repoRoot 'src-tauri/target/release/bundle/nsis'
+$bundleDir = Join-Path $repoRoot 'target/release/bundle/nsis'
 
 $script:token = Get-Token
 
@@ -186,10 +181,10 @@ try {
         Write-Step 'Skipping the build (-NoBuild)'
     }
     else {
-        Write-Step "Building $app $version (egui)"
+        Write-Step "Building $app $version"
         & powershell -NoProfile -ExecutionPolicy Bypass -File $buildScript
         if ($LASTEXITCODE -ne 0) {
-            throw "scripts/build-egui-windows.ps1 failed with exit code $LASTEXITCODE."
+            throw "scripts/build-windows.ps1 failed with exit code $LASTEXITCODE."
         }
     }
 
@@ -197,9 +192,8 @@ try {
         throw "No bundle folder at $bundleDir. Build first, or drop -NoBuild."
     }
 
-    # The egui NSIS output keeps the Tauri name
-    # <productName>_<version>_<arch>-setup.exe. Matching both keeps a stale
-    # bundle, or another app's bundle, from being published under this version.
+    # The installer is named <productName>_<version>_<arch>-setup.exe. Matching
+    # both keeps a stale bundle from being published under this version.
     $pattern = "${productName}_${version}_*-setup.exe"
     $setup = Get-ChildItem -LiteralPath $bundleDir -Filter '*setup.exe' |
         Where-Object { $_.Name -like $pattern } |

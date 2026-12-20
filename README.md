@@ -1,6 +1,6 @@
 # rDesk
 
-**A RustDesk-inspired remote desktop, rebuilt with Tauri 2, Rust, and React.**
+**A RustDesk-inspired remote desktop built with Rust and egui.**
 
 ![rDesk home screen](docs/screenshots/home.png)
 
@@ -20,15 +20,13 @@ This is a **working MVP**, not a drop-in RustDesk replacement. Internet sessions
 work through the optional self-hosted relay (`relay/`), but there is no hosted
 service, NAT traversal/hole punching, or audio/chat.
 
-A native **egui/eframe 0.37** rewrite of the desktop app lives alongside the
-original Tauri app in `src-tauri/crates/rdesk-egui` (the Tauri code under
-`src-tauri/src` and `src/` is kept intact). Run it with `npm run egui` during
-development or `nix build .#rdesk-egui` on NixOS; it reuses `rdesk-core` for
-hosting, viewing, LAN discovery, relay transport, and the same wire protocol.
+The desktop app is written in pure Rust with **eframe/egui 0.37** in
+`crates/rdesk`; it talks directly to `rdesk-core` for hosting, viewing, LAN
+discovery, relay transport, and the wire protocol. Run it with
+`cargo run -p rdesk` during development or `nix build .#rdesk` on NixOS.
 
-The Tauri viewer runs on Windows, Linux, and Android, with a viewer-only macOS
-build. The host is supported on Windows and on Linux (KDE Plasma, GNOME, wlroots,
-and X11). Windows and Linux also have host service modes that can cover the
+The viewer and host run on Windows and Linux (KDE Plasma, GNOME, wlroots, and
+X11). Windows and Linux also have host service modes that can cover the
 lock/sign-in screen and follow the active desktop session.
 
 ## What works
@@ -60,9 +58,9 @@ lock/sign-in screen and follow the active desktop session.
 - **Live screen streaming** at up to 30 fps. Windows hosts capture with DXGI
   Desktop Duplication (Windows service) or Windows Graphics Capture (portable
   host) and send only changed regions as cropped JPEG updates, which the viewer
-  paints onto a persistent canvas. When the host has a hardware H.264 encoder, it
+  paints into an egui texture. When the host has a hardware H.264 encoder, it
   offers a Media Foundation or FFmpeg H.264 stream instead and the viewer decodes
-  it with WebCodecs. The Linux host captures through KWin ScreenShot2, GNOME
+  it with bundled OpenH264. The Linux host captures through KWin ScreenShot2, GNOME
   Shell, wlroots `grim`, or X11 `XGetImage` and streams full-frame JPEG or
   hardware H.264 (NVENC, VAAPI, Quick Sync, or V4L2 M2M) when an encoder is
   available. On Windows the pointer is drawn locally from the host's cursor shape
@@ -134,9 +132,8 @@ lock/sign-in screen and follow the active desktop session.
 - **Hardware H.264**: machines with an NVENC/AMF/Quick Sync Media Foundation
   encoder (Windows) or FFmpeg hardware encoder (Linux) stream H.264 at the preset
   width (1600 px for Speed/Balanced, 1920 for Quality) and the viewer decodes it
-  with bundled OpenH264 (the legacy Tauri shell uses WebView2). This includes the
-  Windows **All displays** GDI composite. Hosts without a hardware encoder stay on
-  the JPEG crop path.
+  with bundled OpenH264. This includes the Windows **All displays** GDI
+  composite. Hosts without a hardware encoder stay on the JPEG crop path.
 - **Adaptive / Speed / Balanced / Quality presets**: Adaptive starts from your
   default preset and steps between them as frames are dropped, decode is slow, or
   the host cannot keep up; the fixed presets update the live stream immediately.
@@ -181,11 +178,6 @@ lock/sign-in screen and follow the active desktop session.
 - **Full-window viewer** with a compact status bar, viewer **Controls** menu,
   fullscreen support, and no permanent toolbar chrome; close a session from its
   tab.
-- **Android viewer APK**: the same UI runs on Android phones and tablets. Tap to
-  click, drag to move the pointer, hold still to right-click, pinch to zoom the
-  remote view, two-finger scroll (or pan while zoomed), use sticky Ctrl/Shift/Alt/Win
-  modifiers, and open a compact on-screen keyboard for special keys and text
-  input. Desktop-only sections (hosting, updates) are hidden there.
 
 ## What is intentionally missing
 
@@ -196,8 +188,7 @@ lock/sign-in screen and follow the active desktop session.
 | VP9 / AV1 video encoding | Not implemented; hardware H.264 is available on Windows and Linux, with JPEG as the fallback |
 | Audio, chat, camera view, port forwarding | Not implemented |
 | UAC secure desktop / SendSAS validation | The installed Windows service covers secure-desktop sign-in and sends Ctrl+Alt+Del with `SendSAS` when policy allows; end-to-end UAC/SAS validation is still pending |
-| Mobile / macOS host | Not implemented; Windows and Linux (KDE, GNOME, wlroots, X11) are the supported hosts. Android and macOS are viewer-only |
-| Android hosting | Not implemented; capture needs MediaProjection and input needs an AccessibilityService, so the APK can connect to a host but not serve as one |
+| Other platforms | Not supported; Windows and Linux (KDE, GNOME, wlroots, X11) are the supported platforms |
 | Linux dirty-region crops / display resizing | Not implemented; the Linux host sends full frames and the viewer scales locally. Wayland pre-login capture depends on the compositor exposing capture to the active greeter session |
 | RustDesk protocol compatibility | Not attempted; rDesk uses its own protocol |
 
@@ -206,11 +197,8 @@ lock/sign-in screen and follow the active desktop session.
 **Windows host**
 
 - **Windows 10 1903+ or Windows 11** (Windows 11 tested).
-- The release build is the native egui executable and does not require WebView2.
-  The legacy Tauri shell (still used for the Android APK) needs WebView2 Runtime
-  (included with current Windows 11; installable from Microsoft).
 - For development: a Rust MSVC toolchain with the Visual Studio C++ build tools;
-  Node.js 20+ is only needed for the legacy Tauri shell and Android APK.
+  Node.js is only needed for the release/publishing wrapper scripts.
 
 **Linux host**
 
@@ -224,24 +212,21 @@ lock/sign-in screen and follow the active desktop session.
 - Read/write access to `/dev/uinput` for the user running rDesk (or the active
   session user for the system service). The NixOS module installs a `uaccess`
   udev rule; the Steam input rule on many systems already grants it.
-- WebKitGTK 4.1 and GTK 3 at runtime (provided by the Nix package).
 - For the pre-login host service: `systemd-logind`, `loginctl`, and a
   root-writable `/var/lib/rdesk/config.json` or `RDESK_CONFIG` path.
 
 **Viewer**
 
-The viewer runs on Windows, Linux, and Android; macOS builds are viewer-only. It
-can connect on the same LAN, or anywhere with internet access when a relay is
-configured.
+The viewer runs on Windows and Linux. It can connect on the same LAN, or
+anywhere with internet access when a relay is configured.
 
 ## Quick start
 
 ```powershell
-npm install
-npm run tauri dev
+cargo run -p rdesk
 ```
 
-Tauri opens the desktop app. On the host:
+rDesk opens the desktop app. On the host:
 
 1. Click **Start** under *This device* (or leave **Start host on launch** enabled
    after the first run).
@@ -266,7 +251,7 @@ On the other PC:
 
 ### Linux (NixOS)
 
-The flake builds the Tauri app and installs a desktop entry, icon, and an optional
+The flake builds the pure-Rust rDesk app and installs a desktop entry, icon, and an optional
 NixOS module that grants `/dev/uinput` access:
 
 ```bash
@@ -396,73 +381,56 @@ If ID discovery is blocked by the network, direct `IP:port` works without UDP. T
 relay port is only opened on the machine running the relay; put it behind a TLS
 proxy when it is reachable from the internet.
 
-### Native egui app
+### Desktop app
 
-The pure-Rust eframe/egui shell is a workspace crate and the Windows desktop
-release build:
+rDesk is a pure-Rust eframe/egui desktop application in the root Cargo workspace:
 
 ```bash
-npm run egui                     # cargo run --manifest-path src-tauri/Cargo.toml -p rdesk-egui
-nix build .#rdesk-egui           # Linux package
-./scripts/build-egui-appimage.sh # standalone AppImage at ~/rDesk-egui.AppImage
+npm run dev                       # cargo run -p rdesk
+nix build .#rdesk                 # Linux package
+./scripts/build-appimage.sh       # standalone AppImage at ~/rDesk.AppImage
 ```
 
-The egui AppImage script builds through `nix build .#rdesk-egui`, supports
-`--skip-build` and `--out`, and mirrors the AppImage scripts in the other egui
-projects. `npm run build:egui-appimage` invokes the same script.
+`scripts/build-appimage.sh` builds through `nix build .#rdesk`, supports
+`--skip-build` and `--out`, and copies the result to `~/rDesk.AppImage` (or over
+SSH when `APPIMAGE_TARGET_HOST` is set). `npm run build:appimage` invokes it.
 
-On Windows, `scripts/build-egui-windows.ps1` builds the per-machine NSIS
-installer using the same `C:\Program Files\rDesk` location, `rdesk.exe`
-identity, shortcuts, registry entries, service registration and `/S /UPDATE /R`
-update contract as the Tauri package it replaces. It installs the egui binary
-as `rdesk.exe` and stages `rdesk-service.exe` and `rdesk-agent.exe` alongside
-it. `npm run publish -- -NoPublish` uses this builder through
-`scripts/build-egui-windows.ps1`; publishing uploads the same
-`rdesk-<version>.exe` asset and sidecar. On first start the egui app imports an
-existing Tauri `config.json` and `address_book.json` so an in-place upgrade
-keeps the host identity, relay, settings and bookmarks.
-
-It provides the host card, LAN/relay viewer, password and approval flow, remote
-screen rendering with mouse/keyboard input, view-only mode, address book, and
-settings. The Tauri app remains in the tree for the Android viewer build and can
-use the same relay unchanged.
+On Windows, `scripts/build-windows.ps1` builds the per-machine NSIS installer
+with the `C:\Program Files\rDesk` location, `rdesk.exe` identity, shortcuts,
+registry entries, service registration and `/S /UPDATE /R` update contract. It
+stages `rdesk-service.exe` and `rdesk-agent.exe` alongside `rdesk.exe`.
+`npm run publish -- -NoPublish` uses this builder; publishing uploads the
+`rdesk-<version>.exe` asset and sidecar. On first start rDesk reads the existing
+`config.json` and `address_book.json` in the app config directory so upgrades
+keep the host identity, relay, settings and bookmarks.
 
 ### Building
 
 On Windows:
 
 ```powershell
-npm run egui
-# or build the drop-in per-machine installer (target/release/bundle/nsis)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-egui-windows.ps1
+npm run dev
+# or build the per-machine installer (target/release/bundle/nsis)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1
 ```
 
-The egui release installer is produced at
-`src-tauri/target/release/bundle/nsis/rDesk_<version>_x64-setup.exe`. The
-legacy Tauri shell can still be built with `npm run tauri build -- --bundles
-nsis` when working on the Android viewer.
+The installer is produced at
+`target/release/bundle/nsis/rDesk_<version>_x64-setup.exe`.
 
-On Linux, the Tauri CLI uses `src-tauri/tauri.linux.conf.json` and skips the
-Windows service sidecars:
+On Linux:
 
 ```bash
-npm install
-npm run build
-npm run tauri build -- --no-bundle
-# or build the complete Nix package, which also installs the desktop file and icon
 nix build .#rdesk
 # or build a standalone AppImage at ~/rDesk.AppImage
 npm run build:appimage
-# or build the egui rewrite as ~/rDesk-egui.AppImage
-npm run build:egui-appimage
 # same script, with options for prebuilt output or a custom output path
-./scripts/build-egui-appimage.sh --skip-build --out /path/to/rDesk-egui.AppImage
+./scripts/build-appimage.sh --skip-build --out /path/to/rDesk.AppImage
 ```
 
-The Linux binary needs GTK 3 and WebKitGTK 4.1. With Nix, `nix develop` provides the
-build environment; without Nix, install the equivalents for your distribution (for
-example `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`, `librsvg2-dev`,
-and `pkg-config`).
+The Linux app needs the usual eframe/Wayland/X11 libraries (ALSA, xkbcommon,
+libGL, X11/Xcursor/Xrandr/Xi, fontconfig, freetype, D-Bus) plus a Rust toolchain.
+With Nix, `nix develop` provides the build environment and `nix build .#rdesk`
+packages the app with its desktop entry, icons, and optional host daemon.
 
 This repository does not ship prebuilt binaries. Windows release installers are
 Authenticode-signed with the rDesk self-signed certificate
@@ -476,11 +444,11 @@ are unsigned.
 ```text
 Host                                              Viewer
 ┌────────────────────────────┐                    ┌────────────────────────────┐
-│ DXGI / WGC / GDI capture   │   AES-256-GCM      │ local WebSocket bridge     │
-│  → full + dirty JPEG crops │◄──────────────────►│  → persistent canvas       │
-│  (Linux: ScreenShot2/grim) │   password proof   │  ← pointer/keyboard events │
-│  → encrypted TCP records   │                    │                            │
-│  ← input events            │                    │ React + Tauri UI           │
+│ DXGI / WGC / GDI capture   │   AES-256-GCM      │ egui texture / painter     │
+│  → full + dirty JPEG crops │◄──────────────────►│  ← pointer/keyboard events │
+│  (Linux: ScreenShot2/grim) │   password proof   │                            │
+│  → encrypted TCP records   │                    │ native egui UI             │
+│  ← input events            │                    │                            │
 │  → Win32 SendInput / uinput│                    │                            │
 └────────────────────────────┘                    └────────────────────────────┘
              ▲
@@ -497,16 +465,15 @@ Host                                              Viewer
   same authenticated handshake but mark the connection as tools-only: the host
   sends no capture frames and starts no desktop session, only file and shell
   messages over the encrypted channel.
-- The viewer authenticates, receives frames, and exposes them to the Tauri webview
-  over a one-shot `127.0.0.1` WebSocket protected by a random token. This avoids
-  high-frequency base64 IPC and keeps frame delivery binary.
+- The viewer authenticates and receives frames and input acknowledgements
+  directly in the native Rust runtime; the egui UI paints each frame into a
+  texture and maps pointer/keyboard events to the remote desktop.
 - If a 9-digit ID is not found on the LAN and a relay is configured, the viewer
   asks the relay for that ID. The host keeps an outbound control connection to
   the relay; the relay pairs a fresh data tunnel to the viewer and splices bytes.
   The encrypted record stream inside the tunnel is unchanged.
-- The viewer's React page draws frames to a `<canvas>` and maps pointer
-  coordinates to the remote display. Keyboard events are captured only while the
-  remote stage is focused.
+- The viewer maps pointer coordinates to the remote display and captures keyboard
+  events while the remote stage is focused.
 - Screen capture uses DXGI Desktop Duplication on the installed Windows service,
   Windows Graphics Capture in the portable Windows host, and GDI for
   Winlogon/UAC. Dirty rectangles become up to 12 coalesced crops per frame;
@@ -557,8 +524,6 @@ See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
   sent. Contact proves reachability and protocol compatibility, not host identity.
 - Every record is encrypted and authenticated with **AES-256-GCM**, with a random
   nonce and the record kind as associated data.
-- The local viewer WebSocket is bound to loopback and requires a per-session random
-  token.
 - The optional host password is stored in plaintext for the current user under the
   app config directory (`%APPDATA%\com.rdesk.desktop\config.json` on Windows,
   `~/.config/com.rdesk.desktop/config.json` on Linux) so the host can display it.
@@ -570,11 +535,8 @@ See [Architecture](docs/ARCHITECTURE.md) for protocol bytes and thread details.
   user. On Linux the records are encrypted with AES-256-GCM using a random key in
   `secrets.key` next to them (mode 0600). They can be removed from
   **Settings → Saved machines**.
-- On first launch after the rDesk rename, existing settings and DPAPI-encrypted saved
-  passwords are copied from `%APPDATA%\com.rottmandesk.desktop` (or the older
-  `%APPDATA%\com.tauridesk.desktop`) to `%APPDATA%\com.rdesk.desktop`. The wire
-  protocol is unchanged, so rDesk and earlier Rottman Desk builds can still connect
-  to each other.
+- The wire protocol is versioned, so rDesk builds can still connect to compatible
+  earlier rDesk hosts and viewers.
 - Approval mode gives each session an ephemeral key. Anyone who can reach the port
   can *request* access, but the host must explicitly accept. Compare the 6-digit
   code on both screens if you want to detect a man-in-the-middle.
@@ -589,21 +551,19 @@ More detail: [Security notes](docs/SECURITY.md).
 ## Project layout
 
 ```text
-src/                       React + TypeScript UI
-  components/              Sidebar, tabs, context menus, dialogs, switches, toasts
-  pages/                   Home, Address Book, Settings, Viewer
-  lib/                     Tauri API wrappers, types, recent sessions, clipboard,
-                           wake-on-LAN, display preferences, places
-src-tauri/
-  src/commands.rs          Tauri commands and runtime lifecycle
-  src/config.rs            Local config, ID/password generation
-  src/state.rs             App state, host/viewer handles, event emitters
-  src/updates.rs           GitHub update check, download, and installer launch
-  src/startup.rs           Single-instance startup and stale process cleanup
-  src/tray.rs              Desktop tray menu and status
-  src/linux_service.rs     Linux systemd host daemon and per-session helper
-  src/service_client.rs    Windows service UI pipe (stub on other platforms)
-  crates/rdesk-core/src/
+Cargo.toml                 Root Cargo workspace
+crates/
+  rdesk/                   Native egui/eframe desktop app and UI
+    src/app.rs             UI, viewer/controls, host card, dialogs, settings
+    src/config.rs          Local config, address book, migration
+    src/host.rs            In-process host lifecycle and status bridge
+    src/service.rs         Windows service UI pipe (stub on other platforms)
+    src/linux_service.rs   Linux systemd host daemon and per-session helper
+    src/viewer.rs          Direct TCP/relay viewer runtime and frame decoding
+    src/updates.rs         GitHub update check, download, and installer launch
+    src/startup.rs         Single-instance startup and stale process cleanup
+    src/tray.rs            Desktop tray menu and status
+  rdesk-core/src/
     crypto.rs              X25519/HKDF approval, PBKDF2 fallback, AES-GCM records
     protocol.rs            Versioned control messages and capture settings
     discovery.rs           UDP LAN announcements and scanning
@@ -616,19 +576,20 @@ src-tauri/
     capture_linux.rs       KWin/GNOME/grim/X11 capture and Linux monitors
     video.rs               Media Foundation H.264 encoder (Windows)
     video_linux.rs         FFmpeg hardware H.264 encoder pipe (Linux)
-    host.rs                Listener, sessions, capture pipeline, input/tools handling
+    host.rs                Sessions, capture pipeline, input/tools handling
     input.rs               Win32 SendInput and platform input workers
     input_linux.rs         uinput virtual mouse/keyboard
     ipc.rs                 Service/agent control protocol
     updates.rs             Release metadata and version comparison
-  crates/rdesk-service/    Windows host service
-  crates/rdesk-agent/      Windows console-session agent
-  crates/rdesk-egui/       Native egui/eframe rewrite (pure Rust UI)
-  crates/probe/            Windows service/agent diagnostic probe
+  rdesk-service/           Windows host service
+  rdesk-agent/             Windows console-session agent and host banner
+  probe/                   Windows service/agent diagnostic probe
+icons/                     App icons used by the packages and tray
 nix/                       Nix package, desktop entry, and Linux host unit
 flake.nix                  Nix package, dev shell, and NixOS module
 docs/                      Architecture, security, service, Linux, and testing notes
 relay/                     Optional self-hosted internet relay (separate crate)
+scripts/                   AppImage, Windows installer, signing, and release tools
 ```
 
 ## Tests
@@ -636,27 +597,18 @@ relay/                     Optional self-hosted internet relay (separate crate)
 On Windows:
 
 ```powershell
-cd src-tauri
-cargo test --workspace
-cargo clippy --workspace --all-targets
-cargo test -p rdesk-egui
+cargo test -p rdesk -p rdesk-core
+cargo clippy -p rdesk -p rdesk-core --all-targets
 cargo test --lib capture_smoke_frame -- --ignored --nocapture
-cd ..\relay
-cargo test
-cd ..
-npm run build
+cargo test --manifest-path relay/Cargo.toml
 ```
 
 On Linux:
 
 ```bash
-npx tsc --noEmit
-npm run build
-cd src-tauri
-cargo test --workspace
-cargo clippy --workspace --all-targets
+cargo test -p rdesk -p rdesk-core
+cargo clippy -p rdesk -p rdesk-core --all-targets
 cargo run -p rdesk-core --example linux_capture_session
-cd ..
 nix build .#rdesk
 ```
 
@@ -666,24 +618,6 @@ uinput path can be checked by starting the host and looking for `rDesk virtual
 mouse` and `rDesk virtual keyboard` in `/proc/bus/input/devices`. The headless
 service can be tested from a desktop terminal with
 `./result/bin/rdesk --linux-daemon --config /tmp/rdesk-host.json`.
-
-### Android APK
-
-The Android build is a viewer. It needs the Android SDK with an NDK, a JDK 17, and
-a rustup toolchain with the Android targets (`rustup target add
-aarch64-linux-android armv7-linux-androideabi i686-linux-android
-x86_64-linux-android`):
-
-```bash
-npm run build:apk                        # universal signed release APK
-npm run build:apk -- --target aarch64    # one ABI, much faster
-npm run build:apk -- --install           # and `adb install -r` it
-```
-
-The deliverable is always `~/rDesk-release.apk`. The script generates the Android
-project on first use (`src-tauri/gen/android`, gitignored), builds, zipaligns, and
-signs with `~/.android-keys/rdesk-release.jks`, which it creates once. **Back that
-keystore up**: it is the only key that can update an APK already installed.
 
 See [Testing](docs/TESTING.md) for the two-machine and relay checklists.
 
@@ -704,12 +638,9 @@ npm run publish
 
 On Windows that is `scripts/release.ps1 -NoBump`, which builds and publishes the
 current version through `scripts/publish-update.ps1`. `npm run publish` takes no
-version argument — bump `src-tauri/tauri.conf.json` (the About card shows it at
-runtime), `package.json`, `package-lock.json`, the workspace version in
-`src-tauri/Cargo.toml`, and the workspace crate entries in `src-tauri/Cargo.lock`
-yourself. Refresh `npmDepsHash` in `nix/package.nix` when `package-lock.json`
-changes. Add `-- -NoPublish` or `-- -DryRun` as needed; `-NoBuild` and `-Bridge`
-stay Windows-only.
+version argument — bump `package.json`, the workspace version in `Cargo.toml`,
+and the workspace crate entries in `Cargo.lock` yourself. Add `-- -NoPublish` or
+`-- -DryRun` as needed; `-NoBuild` and `-Bridge` stay Windows-only.
 
 Publishing needs a GitHub token with `contents: write` on the repository, in
 `GITHUB_TOKEN` (or `GH_TOKEN`). The repository has to stay **public**: the check is
@@ -727,14 +658,14 @@ brings the installer back, and uploads the release from the local machine. The
 separate directory keeps the starship git checkout clean. It needs key auth for
 `brian@starship`; `RELEASE_BUILD_HOST`, `_USER`, `_HOME` and `_DIR` override the
 build box, and `RELEASE_PUBLISH_REPO` the release repository. The build box keeps
-its own `src-tauri/target` and Rust toolchain, so repeat builds are incremental;
-the egui build is self-contained Rust + NSIS and needs no `npm ci`.
+its own `target` and Rust toolchain, so repeat builds are incremental; the build
+is self-contained Rust + NSIS and needs no `npm ci`.
 
 The publisher itself is `scripts/publish-update.ps1`, which:
 
-1. runs `scripts/build-egui-windows.ps1` (the pure-Rust egui NSIS bundle, using
-   the drop-in `scripts/egui-installer.nsi`),
-2. renames `src-tauri\target\release\bundle\nsis\rDesk_<version>_x64-setup.exe` to
+1. runs `scripts/build-windows.ps1` (the pure-Rust NSIS bundle, using
+   `scripts/installer.nsi`),
+2. renames `target\release\bundle\nsis\rDesk_<version>_x64-setup.exe` to
    `rdesk-<version>.exe`,
 3. writes `rdesk-<version>.exe.sha256` next to it, so downloads are
    checksum-checked,
@@ -745,7 +676,7 @@ The publisher itself is `scripts/publish-update.ps1`, which:
 Useful switches: `-NoBuild` to publish a setup.exe that is already built, `-DryRun`
 to build and hash without uploading, `-Repo` and `-Tag` to publish somewhere else,
 and `-Draft` or `-Prerelease` (clients skip both). The script refuses to upload
-when the bundle's file name does not carry the version in `tauri.conf.json`,
+when the bundle's file name does not carry the version in `package.json`,
 because publishing an old build under a new number would make every copy offer the
 same update forever.
 
@@ -785,9 +716,8 @@ Windows-only.
   (1600 px at 8/12 Mbps for Speed/Balanced, 1920 px at 18 Mbps for Quality). The
   quality menu is disabled while H.264 is active; Adaptive does not retune the
   video stream. Machines without a hardware encoder stay on JPEG crops.
-- **H.264 decode:** the egui release bundles OpenH264 and needs no WebView2; the
-  legacy Tauri shell uses WebView2 and falls back to JPEG if `VideoDecoder` is
-  unavailable or rejects the stream.
+- **H.264 decode:** the viewer bundles OpenH264; if a host cannot encode H.264
+  the session stays on the JPEG crop path.
 - **UAC secure desktop, the lock screen, and some protected content cannot be
   captured by the portable host.** The installed service agent (desktop-following
   DXGI/GDI) can capture them.

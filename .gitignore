@@ -1,15 +1,10 @@
+target
 node_modules
-dist
-dist-ssr
-src-tauri/target
-src-tauri/gen
-src-tauri/binaries
+result
+result-*
 relay/target
 *.local
 .DS_Store
 Thumbs.db
 *.log
-
-# Nix build outputs
-result
-result-*
+artifacts

@@ -19,8 +19,6 @@ on devices you own or are explicitly authorized to access.
   boundary.
 - The **host is the authority** for remote input. It can turn input off at any time and
   release held keys/buttons.
-- The viewer is a local webview. Its frame/input bridge listens only on `127.0.0.1` and
-  requires a per-session random token.
 - An optional **self-hosted relay** is a *transport*, not a trust anchor. It authenticates
   clients with a shared secret and sees IDs, addresses, timing, and ciphertext sizes, but
   cannot read or modify session content undetected (AES-GCM). It can deny service or
@@ -36,7 +34,6 @@ on devices you own or are explicitly authorized to access.
 | Password fallback | PBKDF2-HMAC-SHA256, 120,000 iterations, 16-byte random salt, 32-byte key |
 | Password proof | HMAC-SHA256(key, context \|\| host challenge); constant-time verification |
 | Records | AES-256-GCM, random 12-byte nonce per record, record kind as associated data |
-| Local bridge | `ws://127.0.0.1:<ephemeral>` with a 48-hex-character random token, one connection |
 | Relay transport | TLS (`wss`) to the relay; `Authorization: Bearer <RELAY_SECRET>`; single-use 24-byte session tokens; encrypted records are unchanged end to end |
 | Saved viewer passwords | Windows DPAPI current-user encryption; base64 ciphertext in `saved_devices.json` |
 | Saved Windows sign-ins | Windows DPAPI current-user encryption of the account and password together; base64 ciphertext in `login_credentials.json` |
