@@ -758,10 +758,13 @@ Windows-only.
   (1600 px at 8/12 Mbps for Speed/Balanced, 1920 px at 18 Mbps for Quality). The
   quality menu is disabled while H.264 is active; Adaptive does not retune the
   video stream. Machines without a hardware encoder stay on JPEG crops.
-- **H.264 decode:** the viewer bundles OpenH264; if a host cannot encode H.264
-  the session stays on the JPEG crop path. If an advertised hardware H.264
-  stream does not produce a usable first frame, the viewer requests a keyframe
-  and then switches the session back to JPEG automatically.
+- **H.264 decode:** the viewer bundles OpenH264 and decodes video access units
+  on a dedicated bounded worker, keeping network reads and UI input responsive;
+  if the decoder queue overflows it drops stale deltas and requests a fresh
+  keyframe. If a host cannot encode H.264 the session stays on the JPEG crop
+  path. If an advertised hardware H.264 stream does not produce a usable first
+  frame, the viewer requests a keyframe and then switches the session back to
+  JPEG automatically.
 - **UAC secure desktop, the lock screen, and some protected content cannot be
   captured by the portable host.** The installed service agent (desktop-following
   DXGI/GDI) can capture them.

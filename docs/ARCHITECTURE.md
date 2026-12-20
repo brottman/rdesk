@@ -323,11 +323,13 @@ behavior.
    buffers, blits dirty crops at scaled coordinates, and uploads textures. Full frames
    replace the texture and invalidate stale in-flight decodes; in full-frame mode only
    the latest pending frame is kept, so a slow UI drops work instead of growing latency.
-5. When the host sends `VideoMode { enabled: true }`, the viewer decodes Annex B H.264
-   access units with bundled OpenH264 in order, converting YUV to RGBA for the egui
-   texture. A decode error or keyframe gap discards deltas until the next keyframe and
-   requests a fresh keyframe instead of painting corruption. Hosts without a hardware
-   encoder keep the JPEG crop path, and a decoder error can renegotiate to JPEG.
+5. When the host sends `VideoMode { enabled: true }`, a dedicated per-session H.264
+   worker decodes Annex B access units with bundled OpenH264 in order, converting YUV
+   to RGBA for the egui texture while the network reader keeps handling pings, stats,
+   and input. The bounded video queue drops stale deltas on overflow, requests a fresh
+   keyframe, and resynchronizes the decoder on the next keyframe. A decode error or
+   keyframe gap discards deltas instead of painting corruption; hosts without a
+   hardware encoder keep the JPEG crop path and a decoder error can renegotiate to JPEG.
 6. On exit, the session task cancels the connection, releases held input, and removes only
    that tab from the viewer list. Other tabs keep their connections.
 

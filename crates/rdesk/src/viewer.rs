@@ -3,6 +3,7 @@
 //! It opens the normal rDesk encrypted connection (TCP or relay) and streams
 //! JPEG frames and input commands directly over channels to the rDesk UI.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -124,6 +125,98 @@ pub enum ViewerEvent {
     Info(String),
     Error(String),
     Closed(String),
+}
+
+enum VideoJob {
+    Mode {
+        enabled: bool,
+        codec: String,
+        width: u32,
+        height: u32,
+        generation: u16,
+    },
+    Frame(Vec<u8>),
+    /// Discard reference state and wait for the next keyframe.
+    Resync,
+}
+
+struct VideoQueueState {
+    jobs: VecDeque<VideoJob>,
+    closed: bool,
+}
+
+/// Bounded H.264 job mailbox. Control messages (mode changes/resync) always
+/// fit; video frames are capped so a slow decoder applies backpressure by
+/// dropping queued deltas and waiting for a fresh keyframe.
+struct VideoQueue {
+    state: Mutex<VideoQueueState>,
+    wake: Condvar,
+}
+
+impl VideoQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(VideoQueueState {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn push_control(&self, job: VideoJob) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.closed {
+            return;
+        }
+        state.jobs.push_back(job);
+        self.wake.notify_one();
+    }
+
+    fn push_frame(&self, job: VideoJob, limit: usize) -> Result<(), VideoJob> {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.closed {
+            return Err(job);
+        }
+        let frames = state
+            .jobs
+            .iter()
+            .filter(|queued| matches!(queued, VideoJob::Frame(_)))
+            .count();
+        if frames >= limit {
+            return Err(job);
+        }
+        state.jobs.push_back(job);
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    fn clear_frames(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state
+            .jobs
+            .retain(|queued| !matches!(queued, VideoJob::Frame(_)));
+    }
+
+    fn pop(&self) -> Option<VideoJob> {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        loop {
+            if let Some(job) = state.jobs.pop_front() {
+                return Some(job);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self.wake.wait(state).unwrap_or_else(|err| err.into_inner());
+        }
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.closed = true;
+        state.jobs.clear();
+        self.wake.notify_all();
+    }
 }
 
 pub enum ViewerCommand {
@@ -443,11 +536,89 @@ async fn run_viewer(
         write_client_message(&mut writer, &channel, &start).await?;
     }
 
+    let (internal_tx, mut internal_rx) = mpsc::unbounded_channel::<ViewerCommand>();
+    let (video_queue, video_worker) = if tools_only {
+        (None, None)
+    } else {
+        let queue = Arc::new(VideoQueue::new());
+        let worker_events = events.clone();
+        let worker_queue = queue.clone();
+        let worker = std::thread::Builder::new()
+            .name("rdesk-video-decode".to_string())
+            .spawn(move || {
+                let mut decoder: Option<H264Decoder> = None;
+                while let Some(job) = worker_queue.pop() {
+                    match job {
+                        VideoJob::Mode {
+                            enabled,
+                            codec,
+                            width,
+                            height,
+                            generation,
+                        } => {
+                            if enabled {
+                                match new_h264_decoder(generation) {
+                                    Ok(next) => decoder = Some(next),
+                                    Err(err) => {
+                                        decoder = None;
+                                        let _ = worker_events
+                                            .send(ViewerEvent::VideoFailed(err));
+                                    }
+                                }
+                            } else {
+                                decoder = None;
+                            }
+                            let _ = worker_events.send(ViewerEvent::VideoMode {
+                                enabled,
+                                codec,
+                                width,
+                                height,
+                                generation,
+                            });
+                        }
+                        VideoJob::Frame(data) => {
+                            let Some(state) = decoder.as_mut() else {
+                                continue;
+                            };
+                            match decode_h264_record(state, &data) {
+                                Ok(Some((width, height, rgba))) => {
+                                    let _ = worker_events.send(ViewerEvent::VideoFrame {
+                                        width,
+                                        height,
+                                        rgba,
+                                    });
+                                }
+                                Ok(None) => {}
+                                Err(err) => {
+                                    decoder = None;
+                                    let _ = worker_events
+                                        .send(ViewerEvent::VideoFailed(err));
+                                }
+                            }
+                        }
+                        VideoJob::Resync => {
+                            if let Some(state) = decoder.as_mut() {
+                                state.awaiting_keyframe = true;
+                            }
+                        }
+                    }
+                }
+            })
+            .ok();
+        if worker.is_some() {
+            (Some(queue), worker)
+        } else {
+            (None, None)
+        }
+    };
+
     let reader_crypto = channel.clone();
     let reader_events = events.clone();
     let reader_cancel = cancel.clone();
+    let reader_queue = video_queue.clone();
+    let reader_internal = internal_tx;
     let read_task = tokio::spawn(async move {
-        let mut video_decoder: Option<H264Decoder> = None;
+        let mut video_resync = false;
         loop {
             tokio::select! {
                 _ = reader_cancel.cancelled() => break,
@@ -457,19 +628,31 @@ async fn run_viewer(
                             if kind == KIND_FRAME {
                                 let _ = reader_events.send(ViewerEvent::Frame(data));
                             } else if kind == KIND_VIDEO {
-                                if let Some(state) = video_decoder.as_mut() {
-                                    match decode_h264_record(state, &data) {
-                                        Ok(Some((width, height, rgba))) => {
-                                            let _ = reader_events.send(ViewerEvent::VideoFrame {
-                                                width,
-                                                height,
-                                                rgba,
-                                            });
-                                        }
-                                        Ok(None) => {}
-                                        Err(err) => {
-                                            video_decoder = None;
-                                            let _ = reader_events.send(ViewerEvent::VideoFailed(err));
+                                if let Some(queue) = reader_queue.as_ref() {
+                                    let is_keyframe = data.len() >= 5
+                                        && data[4] & VIDEO_FLAG_KEYFRAME != 0;
+                                    if video_resync && !is_keyframe {
+                                        continue;
+                                    }
+                                    if is_keyframe {
+                                        video_resync = false;
+                                    }
+                                    if let Err(VideoJob::Frame(data)) =
+                                        queue.push_frame(VideoJob::Frame(data), 8)
+                                    {
+                                        queue.clear_frames();
+                                        queue.push_control(VideoJob::Resync);
+                                        if is_keyframe {
+                                            video_resync = false;
+                                            let _ = queue
+                                                .push_frame(VideoJob::Frame(data), 8);
+                                        } else {
+                                            video_resync = true;
+                                            let _ = reader_internal.send(
+                                                ViewerCommand::Message(
+                                                    ClientMsg::RequestKeyframe,
+                                                ),
+                                            );
                                         }
                                     }
                                 }
@@ -525,25 +708,24 @@ async fn run_viewer(
                                         height,
                                         generation,
                                     } => {
-                                        if enabled {
-                                            match new_h264_decoder(generation) {
-                                                Ok(decoder) => video_decoder = Some(decoder),
-                                                Err(err) => {
-                                                    video_decoder = None;
-                                                    let _ = reader_events
-                                                        .send(ViewerEvent::VideoFailed(err));
-                                                }
-                                            }
+                                        if let Some(queue) = reader_queue.as_ref() {
+                                            video_resync = false;
+                                            queue.push_control(VideoJob::Mode {
+                                                enabled,
+                                                codec,
+                                                width,
+                                                height,
+                                                generation,
+                                            });
                                         } else {
-                                            video_decoder = None;
+                                            let _ = reader_events.send(ViewerEvent::VideoMode {
+                                                enabled,
+                                                codec,
+                                                width,
+                                                height,
+                                                generation,
+                                            });
                                         }
-                                        let _ = reader_events.send(ViewerEvent::VideoMode {
-                                            enabled,
-                                            codec,
-                                            width,
-                                            height,
-                                            generation,
-                                        });
                                     }
                                     ServerMsg::Displays { displays, selected } => {
                                         let _ = reader_events.send(ViewerEvent::Displays(displays, selected));
@@ -670,6 +852,12 @@ async fn run_viewer(
                         break;
                     }
                 }
+                command = internal_rx.recv() => {
+                    let Some(ViewerCommand::Message(msg)) = command else { break };
+                    if write_client_message(&mut writer, &writer_crypto, &msg).await.is_err() {
+                        break;
+                    }
+                }
                 _ = ping.tick() => {
                     let ping = ClientMsg::Ping { stamp: util::now_ms() };
                     if write_client_message(&mut writer, &writer_crypto, &ping).await.is_err() {
@@ -684,6 +872,12 @@ async fn run_viewer(
         _ = cancel.cancelled() => {}
         _ = read_task => {}
         _ = write_task => {}
+    }
+    if let Some(queue) = video_queue {
+        queue.close();
+    }
+    if let Some(worker) = video_worker {
+        let _ = worker.join();
     }
     gate.close();
     Ok(())
