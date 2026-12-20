@@ -229,28 +229,27 @@ export default function App() {
     void api.setWindowTitle(title).catch(() => undefined);
   }, [viewOnly]);
 
-  // Show the floating host notification while a full-control remote session
-  // is active. Width/height require an actual capture stream, so sessionless
-  // CLI/files connections do not trigger it.
+  // Show the floating host notification for any authenticated remote
+  // session: full control, view-only, or sessionless CLI/files tools.
   const connectionIndicatorVisible =
     !!local &&
     !isMobilePlatform(local.platform) &&
-    !!status?.connected &&
-    !!status?.allowInput &&
-    (status?.width ?? 0) > 0 &&
-    (status?.height ?? 0) > 0;
+    !!status?.connected;
   const connectionIndicatorPeer = status?.peer ?? null;
+  const connectionIndicatorAllowInput = status?.allowInput ?? false;
   useEffect(() => {
     if (!local || isMobilePlatform(local.platform)) return;
     void api
       .setConnectionIndicator(
         connectionIndicatorVisible,
         connectionIndicatorPeer,
+        connectionIndicatorAllowInput,
       )
       .catch(() => undefined);
   }, [
     connectionIndicatorVisible,
     connectionIndicatorPeer,
+    connectionIndicatorAllowInput,
     local?.platform,
   ]);
 

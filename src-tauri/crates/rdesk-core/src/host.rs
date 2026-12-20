@@ -2168,7 +2168,8 @@ pub async fn session(
 
 
 /// Runs an authenticated tools-only connection: remote files and a shell, with
-/// no capture stream, input injection, or desktop-session status reporting.
+/// no capture stream or input injection. It still reports the connection so
+/// the target UI can show the floating host banner; stats remain at zero.
 async fn run_tool_session(
     events: Arc<dyn HostEvents>,
     allow_input: Arc<AtomicBool>,
@@ -2180,6 +2181,11 @@ async fn run_tool_session(
     cancel: CancellationToken,
 ) -> Result<(), String> {
     let peer_label = peer.clone();
+    events.status(HostStatusUpdate::Connected {
+        peer: peer.clone(),
+        monitor: "Remote tools".to_string(),
+        allow_input: allow_input.load(Ordering::Relaxed),
+    });
     let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<ServerMsg>();
     let writer_cancel = cancel.child_token();
     let writer_task = tokio::spawn(async move {

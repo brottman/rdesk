@@ -95,10 +95,12 @@ lock/sign-in screen and follow the active desktop session.
   turns amber to make the mode unmistakable. The host always accepts
   primary-viewer control; secondary viewers on a multi-viewer host remain
   view-only.
-- **Host connection window**: while a full-control remote session is active, the
-  host desktop shows a small always-on-top rDesk window identifying the connected
-  peer. It ignores mouse clicks so it never blocks local work or remote input, and
-  hides when the session ends.
+- **Host connection window**: while any authenticated remote session is active —
+  full control, view-only, or sessionless CLI/files tools — the host desktop shows
+  a small always-on-top rDesk window identifying the connected peer and whether it
+  has full control or is view-only. It ignores mouse clicks so it never blocks
+  local work or remote input, hides when the session ends, and stays visible even
+  when the host rDesk window is minimized, hidden in the tray, or occluded.
 - **Remote host updates**: when remote update mode is active, Home shows the
   **Relay** tab with one-click **Update** controls over relay hosts running an
   older version than the latest GitHub-published release. Clicking **Update**

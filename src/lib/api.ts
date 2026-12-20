@@ -31,8 +31,12 @@ export const api = {
   setWindowTitle: (title: string) => invoke<void>("set_window_title", { title }),
   setTrayStatus: (update: TrayStatusUpdate) =>
     invoke<void>("set_tray_status", { update }),
-  setConnectionIndicator: (visible: boolean, peer: string | null) =>
-    invoke<void>("set_connection_indicator", { visible, peer }),
+  setConnectionIndicator: (
+    visible: boolean,
+    peer: string | null,
+    allowInput: boolean,
+  ) =>
+    invoke<void>("set_connection_indicator", { visible, peer, allowInput }),
   getConnectionIndicator: () =>
     invoke<ConnectionIndicatorState>("get_connection_indicator"),
   restartService: () => invoke<void>("restart_service"),

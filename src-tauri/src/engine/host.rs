@@ -37,6 +37,8 @@ struct ActiveSession {
     id: u64,
     cancel: CancellationToken,
     interactive: bool,
+    peer: String,
+    monitor: String,
 }
 
 pub async fn run(
@@ -159,6 +161,8 @@ fn spawn_session(
             id,
             cancel: session_cancel.clone(),
             interactive,
+            peer: peer.clone(),
+            monitor: monitor_label(&cfg.monitor),
         });
     }
 
@@ -193,14 +197,34 @@ fn spawn_session(
                 session_events.error(err);
             }
         }
-        let remaining = {
+        let (remaining, view_only_fallback) = {
             let mut sessions = active_ref.lock().expect("active session lock poisoned");
+            let was_interactive = sessions
+                .iter()
+                .find(|session| session.id == id)
+                .is_some_and(|session| session.interactive);
             sessions.retain(|session| session.id != id);
-            sessions.len()
+            let fallback = if was_interactive
+                && !sessions.is_empty()
+                && !sessions.iter().any(|session| session.interactive)
+            {
+                sessions
+                    .first()
+                    .map(|session| (session.peer.clone(), session.monitor.clone()))
+            } else {
+                None
+            };
+            (sessions.len(), fallback)
         };
         if remaining == 0 {
             session_events.status(HostStatusUpdate::Disconnected {
                 allow_input: session_allow_input.load(Ordering::Relaxed),
+            });
+        } else if let Some((peer, monitor)) = view_only_fallback {
+            session_events.status(HostStatusUpdate::Connected {
+                peer,
+                monitor,
+                allow_input: false,
             });
         }
     });

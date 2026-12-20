@@ -138,6 +138,7 @@ pub struct ConnectInfo {
 pub struct ConnectionIndicatorState {
     pub visible: bool,
     pub peer: Option<String>,
+    pub allow_input: bool,
 }
 
 #[tauri::command]
@@ -145,14 +146,15 @@ pub fn set_connection_indicator(
     app: AppHandle,
     visible: bool,
     peer: Option<String>,
+    allow_input: bool,
 ) -> Result<(), String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        return crate::indicator::set(&app, visible, peer);
+        return crate::indicator::set(&app, visible, peer, allow_input);
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = (app, visible, peer);
+        let _ = (app, visible, peer, allow_input);
     }
     Ok(())
 }

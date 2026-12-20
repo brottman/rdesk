@@ -1678,6 +1678,7 @@ pub struct RdeskApp {
     host_port: Option<u16>,
     host_running: bool,
     host_connected: bool,
+    connection_indicator_was_visible: bool,
     host_allow_input: bool,
     host_peer: Option<String>,
     host_monitor: String,
@@ -1831,6 +1832,7 @@ impl RdeskApp {
             host_port: None,
             host_running: false,
             host_connected: false,
+            connection_indicator_was_visible: false,
             host_allow_input: true,
             host_peer: None,
             host_monitor: "Display 1".to_string(),
@@ -5733,11 +5735,20 @@ impl RdeskApp {
         }
     }
 
+    fn sync_connection_indicator_window(&mut self, ctx: &egui::Context) {
+        let visible = self.host_connected;
+        if visible != self.connection_indicator_was_visible {
+            self.connection_indicator_was_visible = visible;
+            // The root window may be minimized, hidden in the tray, or
+            // occluded. Force one full UI pass so egui creates/removes the
+            // deferred floating indicator viewport even while the root is not
+            // being painted.
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+    }
+
     fn connection_indicator(&self, ctx: &egui::Context) {
-        let visible = self.host_connected
-            && self.host_allow_input
-            && self.host_stats.width > 0
-            && self.host_stats.height > 0;
+        let visible = self.host_connected;
         if !visible {
             return;
         }
@@ -5767,9 +5778,10 @@ impl RdeskApp {
                     builder.with_position(egui::pos2(size.x - 360.0 - 18.0, size.y - 78.0 - 18.0));
             }
         }
+        let allow_input = self.host_allow_input;
         let indicator_id = egui::ViewportId::from_hash_of("rdesk-connection-indicator");
         ctx.show_viewport_deferred(indicator_id, builder, move |ui, _class| {
-            draw_connection_indicator(ui, peer.as_deref());
+            draw_connection_indicator(ui, peer.as_deref(), allow_input);
         });
     }
 
@@ -9784,6 +9796,7 @@ impl eframe::App for RdeskApp {
         crate::apply_opaque_title_bar();
         self.process_external_events(ctx);
         self.process_host_events();
+        self.sync_connection_indicator_window(ctx);
         if self.close_for_update {
             self.close_for_update = false;
             self.quitting = true;
@@ -10321,7 +10334,7 @@ fn draw_viewer_spinner(
     painter.add(egui::Shape::line(points, Stroke::new(width, color)));
 }
 
-fn draw_connection_indicator(ui: &mut Ui, peer: Option<&str>) {
+fn draw_connection_indicator(ui: &mut Ui, peer: Option<&str>, allow_input: bool) {
     ui.ctx().request_repaint_after(Duration::from_millis(80));
     let rect = ui.max_rect();
     let painter = ui.painter().clone();
@@ -10356,9 +10369,11 @@ fn draw_connection_indicator(ui: &mut Ui, peer: Option<&str>) {
         egui::FontId::proportional(13.0),
         Color32::from_rgb(241, 243, 248),
     );
-    let subtitle = match peer {
-        Some(name) => format!("{name} · Full control"),
-        None => "A remote viewer is connected with full control".to_string(),
+    let subtitle = match (peer, allow_input) {
+        (Some(name), true) => format!("{name} · Full control"),
+        (Some(name), false) => format!("{name} · View only"),
+        (None, true) => "A remote viewer is connected with full control".to_string(),
+        (None, false) => "A remote viewer is connected in view-only mode".to_string(),
     };
     let subtitle_color = Color32::from_rgb(169, 180, 196);
     let title_x = logo_rect.right() + 11.0;

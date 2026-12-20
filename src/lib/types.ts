@@ -38,6 +38,7 @@ export interface AppConfig {
 export interface ConnectionIndicatorState {
   visible: boolean;
   peer: string | null;
+  allowInput: boolean;
 }
 
 /** Snapshot sent to the desktop tray whenever host status/config changes. */

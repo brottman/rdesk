@@ -9,6 +9,7 @@ export function ConnectionIndicator() {
   const [state, setState] = useState<ConnectionIndicatorState>({
     visible: true,
     peer: null,
+    allowInput: true,
   });
 
   useEffect(() => {
@@ -43,8 +44,10 @@ export function ConnectionIndicator() {
         <strong>Remote control active</strong>
         <span>
           {state.peer
-            ? `${state.peer} · Full control`
-            : "A remote viewer is connected with full control"}
+            ? `${state.peer} · ${state.allowInput ? "Full control" : "View only"}`
+            : state.allowInput
+              ? "A remote viewer is connected with full control"
+              : "A remote viewer is connected in view-only mode"}
         </span>
       </div>
       <span className="connection-indicator-brand">rDesk</span>

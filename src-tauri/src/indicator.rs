@@ -17,8 +17,11 @@ const WIDTH: f64 = 360.0;
 const HEIGHT: f64 = 78.0;
 const MARGIN: f64 = 18.0;
 
-static STATE: Mutex<ConnectionIndicatorState> =
-    Mutex::new(ConnectionIndicatorState { visible: false, peer: None });
+static STATE: Mutex<ConnectionIndicatorState> = Mutex::new(ConnectionIndicatorState {
+    visible: false,
+    peer: None,
+    allow_input: true,
+});
 
 pub fn state() -> ConnectionIndicatorState {
     STATE
@@ -27,13 +30,19 @@ pub fn state() -> ConnectionIndicatorState {
         .unwrap_or_default()
 }
 
-pub fn set(app: &AppHandle, visible: bool, peer: Option<String>) -> Result<(), String> {
+pub fn set(
+    app: &AppHandle,
+    visible: bool,
+    peer: Option<String>,
+    allow_input: bool,
+) -> Result<(), String> {
     let state = {
         let mut guard = STATE
             .lock()
             .map_err(|_| "connection indicator lock poisoned".to_string())?;
         guard.visible = visible;
         guard.peer = peer;
+        guard.allow_input = allow_input;
         guard.clone()
     };
 
