@@ -455,7 +455,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1
 ```
 
 The installer is produced at
-`target/release/bundle/nsis/rDesk_<version>_x64-setup.exe`.
+`target/release/bundle/nsis/rDesk_<version>_x64-setup.exe`. Release binaries
+use `opt-level = 3`, thin LTO, one codegen unit, and stripped symbols.
 
 On Linux:
 
