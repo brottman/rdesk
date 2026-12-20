@@ -7,6 +7,7 @@
 //! (and is useful for running isolated test instances side by side).
 
 use std::sync::mpsc::{self, Receiver};
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;

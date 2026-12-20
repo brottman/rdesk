@@ -338,14 +338,45 @@ pub fn config_path() -> PathBuf {
     base.join("com.rdesk.desktop").join("egui-config.json")
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct TauriAddressBook {
+    entries: Vec<AddressEntry>,
+    seeded: bool,
+}
+
+/// Import the Tauri shell's config/address book on the first egui launch so
+/// replacing the desktop build keeps the host identity, relay, view settings
+/// and bookmarks. The source files are left in place; egui saves its own copy.
+fn import_tauri_config(path: &std::path::Path) -> Option<EguiConfig> {
+    let tauri_path = path.with_file_name("config.json");
+    let raw = fs::read_to_string(&tauri_path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let mut config: EguiConfig = serde_json::from_value(value).ok()?;
+    // The Tauri config serialized its default hide-on-close preference without
+    // an explicit opt-in marker; keep the egui default of quitting on close.
+    config.minimize_to_tray_explicit = false;
+    if let Ok(book_raw) = fs::read_to_string(path.with_file_name("address_book.json")) {
+        if let Ok(book) = serde_json::from_str::<TauriAddressBook>(&book_raw) {
+            config.address_book = book.entries;
+            config.address_book_seeded = book.seeded || !config.address_book.is_empty();
+        }
+    }
+    Some(config)
+}
+
 pub fn load() -> EguiConfig {
     let path = config_path();
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(_) => {
-            let config = EguiConfig::default().validate();
-            let _ = save(&config);
-            return config;
+            if let Some(config) = import_tauri_config(&path) {
+                serde_json::to_string(&config).unwrap_or_default()
+            } else {
+                let config = EguiConfig::default().validate();
+                let _ = save(&config);
+                return config;
+            }
         }
     };
     match serde_json::from_str::<EguiConfig>(&raw) {
@@ -714,6 +745,70 @@ mod tests {
             config.master_password_set,
             rdesk_core::baked_master_password().is_some()
         );
+    }
+
+    #[test]
+    fn tauri_config_and_address_book_are_imported_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "rdesk-egui-import-{}",
+            util::random_hex(6)
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let egui_path = dir.join("egui-config.json");
+        fs::write(
+            dir.join("config.json"),
+            r#"{
+                "id":"123456789",
+                "password":"old-pass",
+                "masterPassword":"old-master-pass",
+                "hostPort":48000,
+                "discoveryPort":48001,
+                "monitorIndex":1,
+                "allowMultipleViewers":false,
+                "autoStart":true,
+                "minimizeToTray":true,
+                "masterPasswordSet":true,
+                "viewerPreset":"quality",
+                "relayUrl":"wss://relay.example",
+                "relaySecret":"0123456789abcdef0123456789abcdef"
+            }"#,
+        )
+        .expect("tauri config");
+        fs::write(
+            dir.join("address_book.json"),
+            r#"{
+                "entries":[{
+                    "id":"abcd1234",
+                    "label":"Old target",
+                    "target":"127.0.0.1:47177",
+                    "hostId":"123456789",
+                    "notes":"keep",
+                    "createdAt":1,
+                    "updatedAt":2,
+                    "lastConnected":3
+                }],
+                "seeded":true
+            }"#,
+        )
+        .expect("tauri address book");
+        let imported = with_config_path(&egui_path, load);
+        assert_eq!(imported.id, "123456789");
+        assert_eq!(imported.password, "old-pass");
+        assert_eq!(imported.host_port, 48000);
+        assert_eq!(imported.viewer_preset, "quality");
+        assert!(imported.auto_start);
+        assert!(!imported.minimize_to_tray);
+        assert_eq!(imported.address_book.len(), 1);
+        assert_eq!(imported.address_book[0].label, "Old target");
+        assert_eq!(imported.address_book[0].notes, "keep");
+        assert!(imported.address_book_seeded);
+        assert!(egui_path.exists());
+
+        // Once the egui copy exists, later Tauri edits do not overwrite it.
+        fs::write(dir.join("config.json"), r#"{"id":"987654321"}"#).expect("new tauri config");
+        let loaded = with_config_path(&egui_path, load);
+        assert_eq!(loaded.id, "123456789");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

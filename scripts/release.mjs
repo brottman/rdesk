@@ -74,8 +74,8 @@ const buildHost = process.env.RELEASE_BUILD_HOST || "starship";
 const buildUser = process.env.RELEASE_BUILD_USER || "brian";
 const buildHome = (process.env.RELEASE_BUILD_HOME || "C:/Users/Rottmans").replace(/\\/g, "/");
 // Keep builds out of the git checkout on the build box. This directory is
-// persistent so Cargo's target cache and node_modules stay warm between
-// releases, but syncing it never makes the checkout look modified.
+// persistent so Cargo's target cache stays warm between releases, but syncing
+// it never makes the checkout look modified.
 const buildDir = (
     process.env.RELEASE_BUILD_DIR || `${buildHome}/projects/${app}-build`
 ).replace(/\\/g, "/");
@@ -539,6 +539,7 @@ try {
 
     // The build runs as `brian` against the Rottmans checkout, so point the
     // Rust tools at that profile and reuse its crates instead of downloading.
+    // The egui build is self-contained Rust + NSIS; no npm install is needed.
     const remoteBuild = (script) =>
         powershell(
             buildTarget,
@@ -552,16 +553,6 @@ try {
             ].join("\n"),
         );
 
-    // Reinstall dependencies only when the lockfile actually changed.
-    const localLock = createHash("sha256")
-        .update(fs.readFileSync(path.join(repoRoot, "package-lock.json")))
-        .digest("hex");
-    const remoteLock = powershell(
-        buildTarget,
-        `(Get-FileHash -LiteralPath '${buildDir}/package-lock.json' -Algorithm SHA256).Hash.ToLowerInvariant()`,
-    );
-    const lockChanged = remoteLock.status !== 0 || remoteLock.stdout.trim().toLowerCase() !== localLock;
-
     const extract = remoteBuild(
         [
             `tar -xzf '${buildDir}/.release-src.tgz' -C '${buildDir}'`,
@@ -570,14 +561,6 @@ try {
         ].join("\n"),
     );
     if (extract.status !== 0) abort(`Could not unpack the checkout:\n${cleanOutput(extract)}`);
-
-    if (lockChanged) {
-        step("Dependencies changed; running npm ci on the build host");
-        const install = remoteBuild(
-            `Set-Location -LiteralPath '${buildDir}'` + "\n" + "& npm ci\n" + "exit 0",
-        );
-        if (install.status !== 0) abort(`npm ci failed:\n${cleanOutput(install)}`);
-    }
 
     // The build box only builds: uploading happens from this machine, which is
     // the side that is guaranteed to have a key for the update host. The build

@@ -93,10 +93,10 @@ pub(crate) fn apply_opaque_title_bar() {
     const TEXT: u32 = 0x00f8_f3f1;
     const BORDER: u32 = 0x0038_2f2d;
     let attributes = [
-        (DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE),
-        (DWMWA_CAPTION_COLOR, CAPTION),
-        (DWMWA_TEXT_COLOR, TEXT),
-        (DWMWA_BORDER_COLOR, BORDER),
+        (DWMWA_SYSTEMBACKDROP_TYPE as u32, DWMSBT_NONE),
+        (DWMWA_CAPTION_COLOR as u32, CAPTION),
+        (DWMWA_TEXT_COLOR as u32, TEXT),
+        (DWMWA_BORDER_COLOR as u32, BORDER),
     ];
     for (attribute, value) in attributes {
         unsafe {

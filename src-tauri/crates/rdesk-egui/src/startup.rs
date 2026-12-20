@@ -21,10 +21,14 @@ fn stop_previous_windows() {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let filter = format!("PID ne {}", std::process::id());
-    let _ = std::process::Command::new("taskkill.exe")
-        .args(["/F", "/IM", "rdesk-egui.exe", "/FI", &filter])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
+    // Installed builds use rdesk.exe to match the Tauri package identity;
+    // portable and AppImage-style copies still use rdesk-egui.exe.
+    for image in ["rdesk.exe", "rdesk-egui.exe"] {
+        let _ = std::process::Command::new("taskkill.exe")
+            .args(["/F", "/IM", image, "/FI", &filter])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
 }
 
 #[cfg(target_os = "linux")]

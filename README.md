@@ -134,9 +134,9 @@ lock/sign-in screen and follow the active desktop session.
 - **Hardware H.264**: machines with an NVENC/AMF/Quick Sync Media Foundation
   encoder (Windows) or FFmpeg hardware encoder (Linux) stream H.264 at the preset
   width (1600 px for Speed/Balanced, 1920 for Quality) and the viewer decodes it
-  in WebView2. This includes the Windows **All displays** GDI composite. Hosts
-  without a hardware encoder and viewers without WebCodecs stay on the JPEG crop
-  path.
+  with bundled OpenH264 (the legacy Tauri shell uses WebView2). This includes the
+  Windows **All displays** GDI composite. Hosts without a hardware encoder stay on
+  the JPEG crop path.
 - **Adaptive / Speed / Balanced / Quality presets**: Adaptive starts from your
   default preset and steps between them as frames are dropped, decode is slow, or
   the host cannot keep up; the fixed presets update the live stream immediately.
@@ -206,9 +206,11 @@ lock/sign-in screen and follow the active desktop session.
 **Windows host**
 
 - **Windows 10 1903+ or Windows 11** (Windows 11 tested).
-- WebView2 Runtime (included with current Windows 11; installable from Microsoft).
-- For development: Node.js 20+ and a Rust MSVC toolchain with the Visual Studio C++
-  build tools.
+- The release build is the native egui executable and does not require WebView2.
+  The legacy Tauri shell (still used for the Android APK) needs WebView2 Runtime
+  (included with current Windows 11; installable from Microsoft).
+- For development: a Rust MSVC toolchain with the Visual Studio C++ build tools;
+  Node.js 20+ is only needed for the legacy Tauri shell and Android APK.
 
 **Linux host**
 
@@ -334,7 +336,7 @@ To hand out a build that already knows your relay, compile the URL and secret in
 ```bash
 RDESK_RELAY_URL='wss://relay.example.com' \
 RDESK_RELAY_SECRET='<the relay server's RELAY_SECRET>' \
-npm run tauri build
+npm run publish -- -NoPublish
 ```
 
 (On PowerShell, set `$env:RDESK_RELAY_URL` and `$env:RDESK_RELAY_SECRET` first.)
@@ -396,7 +398,8 @@ proxy when it is reachable from the internet.
 
 ### Native egui app
 
-The pure-Rust eframe/egui shell is a separate workspace crate:
+The pure-Rust eframe/egui shell is a workspace crate and the Windows desktop
+release build:
 
 ```bash
 npm run egui                     # cargo run --manifest-path src-tauri/Cargo.toml -p rdesk-egui
@@ -408,23 +411,36 @@ The egui AppImage script builds through `nix build .#rdesk-egui`, supports
 `--skip-build` and `--out`, and mirrors the AppImage scripts in the other egui
 projects. `npm run build:egui-appimage` invokes the same script.
 
+On Windows, `scripts/build-egui-windows.ps1` builds the per-machine NSIS
+installer using the same `C:\Program Files\rDesk` location, `rdesk.exe`
+identity, shortcuts, registry entries, service registration and `/S /UPDATE /R`
+update contract as the Tauri package it replaces. It installs the egui binary
+as `rdesk.exe` and stages `rdesk-service.exe` and `rdesk-agent.exe` alongside
+it. `npm run publish -- -NoPublish` uses this builder through
+`scripts/build-egui-windows.ps1`; publishing uploads the same
+`rdesk-<version>.exe` asset and sidecar. On first start the egui app imports an
+existing Tauri `config.json` and `address_book.json` so an in-place upgrade
+keeps the host identity, relay, settings and bookmarks.
+
 It provides the host card, LAN/relay viewer, password and approval flow, remote
 screen rendering with mouse/keyboard input, view-only mode, address book, and
-settings. The existing Tauri app and Windows service/agent code remain in place
-and can use the same relay unchanged.
+settings. The Tauri app remains in the tree for the Android viewer build and can
+use the same relay unchanged.
 
 ### Building
 
 On Windows:
 
 ```powershell
-npm run build
-npm run tauri build -- --no-bundle
+npm run egui
+# or build the drop-in per-machine installer (target/release/bundle/nsis)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-egui-windows.ps1
 ```
 
-The release executable is produced under your Cargo target directory
-(`src-tauri/target/release/rdesk.exe` by default). A full NSIS installer can be
-produced with `npm run tauri build -- --bundles nsis`.
+The egui release installer is produced at
+`src-tauri/target/release/bundle/nsis/rDesk_<version>_x64-setup.exe`. The
+legacy Tauri shell can still be built with `npm run tauri build -- --bundles
+nsis` when working on the Android viewer.
 
 On Linux, the Tauri CLI uses `src-tauri/tauri.linux.conf.json` and skips the
 Windows service sidecars:
@@ -712,11 +728,12 @@ separate directory keeps the starship git checkout clean. It needs key auth for
 `brian@starship`; `RELEASE_BUILD_HOST`, `_USER`, `_HOME` and `_DIR` override the
 build box, and `RELEASE_PUBLISH_REPO` the release repository. The build box keeps
 its own `src-tauri/target` and Rust toolchain, so repeat builds are incremental;
-`npm ci` runs when `package-lock.json` changed.
+the egui build is self-contained Rust + NSIS and needs no `npm ci`.
 
 The publisher itself is `scripts/publish-update.ps1`, which:
 
-1. runs `npm run tauri build` (NSIS bundle),
+1. runs `scripts/build-egui-windows.ps1` (the pure-Rust egui NSIS bundle, using
+   the drop-in `scripts/egui-installer.nsi`),
 2. renames `src-tauri\target\release\bundle\nsis\rDesk_<version>_x64-setup.exe` to
    `rdesk-<version>.exe`,
 3. writes `rdesk-<version>.exe.sha256` next to it, so downloads are
@@ -768,9 +785,9 @@ Windows-only.
   (1600 px at 8/12 Mbps for Speed/Balanced, 1920 px at 18 Mbps for Quality). The
   quality menu is disabled while H.264 is active; Adaptive does not retune the
   video stream. Machines without a hardware encoder stay on JPEG crops.
-- **H.264 decode runs in WebView2.** A current WebView2 runtime is required; the
-  viewer automatically falls back to JPEG if `VideoDecoder` is unavailable or
-  rejects the stream.
+- **H.264 decode:** the egui release bundles OpenH264 and needs no WebView2; the
+  legacy Tauri shell uses WebView2 and falls back to JPEG if `VideoDecoder` is
+  unavailable or rejects the stream.
 - **UAC secure desktop, the lock screen, and some protected content cannot be
   captured by the portable host.** The installed service agent (desktop-following
   DXGI/GDI) can capture them.

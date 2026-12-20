@@ -51,11 +51,12 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   (`fps/kbps/width/height`) over the UI pipe; verified with a pipe client
   (14 fps, 1600x900, peer) and by launching the new app against the running
   service (`ui connected`).
-- M4b (installer) done: NSIS is `perMachine`; `beforeBuildCommand` stages
-  `rdesk-service.exe`/`rdesk-agent.exe` as Tauri sidecars, and
-  `installer-hooks.nsh` registers the service, clears old firewall rules, and
-  on uninstall kills the agent, stops/deletes the service, and removes the
-  rules. The service recreates the TCP/UDP rules for its configured ports at
+- M4b (installer) done: NSIS is `perMachine`; the release installer
+  (`scripts/build-egui-windows.ps1` + `scripts/egui-installer.nsi`) installs the
+  pure-Rust egui UI as `rdesk.exe` with `rdesk-service.exe`/`rdesk-agent.exe`
+  alongside it, using the same install path, registry identity, shortcuts,
+  service hooks, firewall cleanup and `/S /UPDATE /R` updater contract as the
+  Tauri package it replaces. The old Tauri hooks remain for the legacy build. The service recreates the TCP/UDP rules for its configured ports at
   every start, so custom ports (for example using 8790 as the host port) are
   allowed too.
   A first per-machine install removes a legacy per-user install (HKCU location

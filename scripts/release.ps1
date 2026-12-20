@@ -7,7 +7,7 @@ With -NoBump, builds and publishes the version already in the tree. This is
 what `npm run publish` uses, because the agent bumps the version with each code
 change instead of the release script bumping it again.
 
-Without -NoBump, bumps every version field a Tauri v2 checkout keeps in sync:
+Without -NoBump, bumps every version field in the checkout keeps in sync:
 
   src-tauri/tauri.conf.json
   package.json
@@ -15,8 +15,10 @@ Without -NoBump, bumps every version field a Tauri v2 checkout keeps in sync:
   src-tauri/Cargo.toml
   src-tauri/Cargo.lock
 
-It then runs scripts/publish-update.ps1, which builds the NSIS installer and
-publishes it as a GitHub release. All recent rDesktop/rPDF/rTerminal/rText style
+It builds the pure-Rust egui Windows installer through
+scripts/build-egui-windows.ps1. With -NoPublish it stops after the build;
+otherwise it runs scripts/publish-update.ps1 to publish the installer as a
+GitHub release. All recent rDesktop/rPDF/rTerminal/rText style
 checkouts use that publisher, so this script works in any of them.
 
 .PARAMETER Bump
@@ -202,7 +204,7 @@ $cargoPath = Join-Path $RepoRoot 'src-tauri/Cargo.toml'
 $cargoLockPath = Join-Path $RepoRoot 'src-tauri/Cargo.lock'
 
 if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
-    throw "Not a Tauri checkout: $configPath is missing."
+    throw "Not an rDesk checkout: $configPath is missing."
 }
 
 $cargoText = if (Test-Path -LiteralPath $cargoPath -PathType Leaf) {
@@ -323,7 +325,7 @@ if ($DryRun) {
         return
     }
     if ($NoPublish) {
-        Write-Detail 'would run: npm run tauri build'
+        Write-Detail 'would run: scripts/build-egui-windows.ps1'
     }
     else {
         $publishScript = Join-Path $RepoRoot 'scripts/publish-update.ps1'
@@ -368,10 +370,14 @@ if (-not $NoBump) {
 Push-Location -LiteralPath $RepoRoot
 try {
     if ($NoPublish) {
-        Write-Step "Building $appName $newVersion"
-        & npm run tauri build
+        $buildScript = Join-Path $RepoRoot 'scripts/build-egui-windows.ps1'
+        if (-not (Test-Path -LiteralPath $buildScript -PathType Leaf)) {
+            throw "No Windows egui builder at $buildScript."
+        }
+        Write-Step "Building $appName $newVersion (egui)"
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $buildScript
         if ($LASTEXITCODE -ne 0) {
-            throw "npm run tauri build failed with exit code $LASTEXITCODE."
+            throw "scripts/build-egui-windows.ps1 failed with exit code $LASTEXITCODE."
         }
         Write-Host ''
         Write-Host "Built $appName $newVersion (not published)" -ForegroundColor Green
