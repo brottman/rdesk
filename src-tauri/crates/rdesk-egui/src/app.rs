@@ -6071,49 +6071,6 @@ impl RdeskApp {
                             }
                         });
                 });
-                ui.add_space(14.0);
-                ui.separator();
-                ui.add_space(6.0);
-                let running = self.host_running;
-                let address = self.direct_address();
-                let mut open_settings = false;
-                ui.horizontal(|ui| {
-                    status_dot(
-                        ui,
-                        if running {
-                            theme_green()
-                        } else {
-                            theme_muted()
-                        },
-                    );
-                    ui.label(
-                        RichText::new(if running {
-                            format!("Host ready on {address}")
-                        } else {
-                            "Host is not listening. Start remote control when you are ready."
-                                .to_string()
-                        })
-                        .size(10.5)
-                        .color(theme_muted()),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if tauri_button(
-                            ui,
-                            "Connection settings",
-                            ModalButtonKind::Text,
-                            true,
-                            ButtonSize::Regular,
-                            ButtonIcon::ArrowRight,
-                            0.0,
-                        ) {
-                            open_settings = true;
-                        }
-                    });
-                });
-                if open_settings {
-                    self.active_tab = None;
-                    self.page = Page::Settings;
-                }
             });
     }
 
