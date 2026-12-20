@@ -5944,134 +5944,140 @@ impl RdeskApp {
     }
 
     fn home_page(&mut self, ui: &mut Ui) {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.host_connected {
-                    let mut end_session = false;
-                    let peer = self
-                        .host_peer
-                        .clone()
-                        .unwrap_or_else(|| "A viewer".to_string());
-                    let mut detail = format!("{peer} is connected");
-                    if self.host_stats.width > 0 && self.host_stats.height > 0 {
-                        detail.push_str(&format!(
-                            " · {}×{} · {} fps",
-                            self.host_stats.width,
-                            self.host_stats.height,
-                            self.host_stats.fps.round()
-                        ));
-                    }
-                    egui::Frame::new()
-                        .fill(theme_panel_raised())
-                        .stroke(Stroke::new(1.0, theme_amber()))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(14, 10))
+        if self.host_connected {
+            let mut end_session = false;
+            let peer = self
+                .host_peer
+                .clone()
+                .unwrap_or_else(|| "A viewer".to_string());
+            let mut detail = format!("{peer} is connected");
+            if self.host_stats.width > 0 && self.host_stats.height > 0 {
+                detail.push_str(&format!(
+                    " · {}×{} · {} fps",
+                    self.host_stats.width,
+                    self.host_stats.height,
+                    self.host_stats.fps.round()
+                ));
+            }
+            egui::Frame::new()
+                .fill(theme_panel_raised())
+                .stroke(Stroke::new(1.0, theme_amber()))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        status_dot(ui, theme_amber());
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Remote session in progress")
+                                    .size(11.5)
+                                    .strong()
+                                    .family(semibold_family())
+                                    .color(theme_text()),
+                            );
+                            ui.label(
+                                RichText::new(detail.clone())
+                                    .size(10.5)
+                                    .color(theme_muted()),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if tauri_button(
+                                ui,
+                                "End session",
+                                ModalButtonKind::Danger,
+                                !self.service_mode,
+                                ButtonSize::Small,
+                                ButtonIcon::None,
+                                0.0,
+                            ) {
+                                end_session = true;
+                            }
+                        });
+                    });
+                });
+            if end_session {
+                self.stop_host();
+            }
+            ui.add_space(12.0);
+        }
+        let available = ui.available_width();
+        let row_height = ui.available_height().max(280.0);
+        let gutter = if available >= 820.0 { 28.0 } else { 16.0 };
+        let left_total = if available >= 820.0 {
+            384.0
+        } else {
+            (available * 0.42).clamp(210.0, 330.0)
+        };
+        let left_content = (left_total - gutter).max(160.0);
+        let right_width = (available - left_total - gutter).max(160.0);
+        let row = ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_content, row_height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(left_content);
+                    ui.set_min_height(row_height);
+                    egui::ScrollArea::vertical()
+                        .id_salt("home-device-column")
+                        .auto_shrink([false, false])
+                        .max_height(row_height)
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                status_dot(ui, theme_amber());
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new("Remote session in progress")
-                                            .size(11.5)
-                                            .strong()
-                                            .family(semibold_family())
-                                            .color(theme_text()),
-                                    );
-                                    ui.label(
-                                        RichText::new(detail.clone())
-                                            .size(10.5)
-                                            .color(theme_muted()),
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if tauri_button(
-                                        ui,
-                                        "End session",
-                                        ModalButtonKind::Danger,
-                                        !self.service_mode,
-                                        ButtonSize::Small,
-                                        ButtonIcon::None,
-                                        0.0,
-                                    ) {
-                                        end_session = true;
-                                    }
-                                });
+                            ui.set_width(ui.available_width());
+                            self.device_card(ui);
+                            ui.add_space(14.0);
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!("Host log ({})", self.logs.len()))
+                                    .size(12.5)
+                                    .color(theme_text_soft()),
+                            )
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .max_height(180.0)
+                                    .stick_to_bottom(true)
+                                    .show(ui, |ui| {
+                                        if self.logs.is_empty() {
+                                            ui.label(
+                                                RichText::new("No events yet.")
+                                                    .size(11.0)
+                                                    .color(theme_muted()),
+                                            );
+                                        }
+                                        for line in &self.logs {
+                                            ui.label(
+                                                RichText::new(line)
+                                                    .size(10.5)
+                                                    .monospace()
+                                                    .color(theme_text_soft()),
+                                            );
+                                        }
+                                    });
                             });
                         });
-                    if end_session {
-                        self.stop_host();
-                    }
-                    ui.add_space(12.0);
-                }
-                let available = ui.available_width();
-                let gutter = if available >= 820.0 { 28.0 } else { 16.0 };
-                let left_total = if available >= 820.0 {
-                    384.0
-                } else {
-                    (available * 0.42).clamp(210.0, 330.0)
-                };
-                let left_content = (left_total - gutter).max(160.0);
-                let right_width = (available - left_total - gutter).max(160.0);
-                let row = ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(left_content, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(left_content);
-                            self.device_card(ui);
-                        },
-                    );
-                    ui.add_space(gutter);
-                    ui.add_space(gutter);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(right_width, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(right_width);
-                            self.connect_card(ui);
-                        },
-                    );
-                });
-                let row_rect = row.response.rect;
-                let divider_x = row_rect.left() + left_total;
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(divider_x, row_rect.top()),
-                        egui::pos2(divider_x, row_rect.bottom()),
-                    ],
-                    Stroke::new(1.0, theme_border()),
-                );
-                ui.add_space(14.0);
-                egui::CollapsingHeader::new(
-                    RichText::new(format!("Host log ({})", self.logs.len()))
-                        .size(12.5)
-                        .color(theme_text_soft()),
-                )
-                .default_open(false)
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(180.0)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            if self.logs.is_empty() {
-                                ui.label(
-                                    RichText::new("No events yet.")
-                                        .size(11.0)
-                                        .color(theme_muted()),
-                                );
-                            }
-                            for line in &self.logs {
-                                ui.label(
-                                    RichText::new(line)
-                                        .size(10.5)
-                                        .monospace()
-                                        .color(theme_text_soft()),
-                                );
-                            }
-                        });
-                });
-            });
+                },
+            );
+            ui.add_space(gutter);
+            ui.add_space(gutter);
+            ui.allocate_ui_with_layout(
+                egui::vec2(right_width, row_height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(right_width);
+                    ui.set_min_height(row_height);
+                    self.connect_card(ui);
+                },
+            );
+        });
+        let row_rect = row.response.rect;
+        let divider_x = row_rect.left() + left_total;
+        ui.painter().line_segment(
+            [
+                egui::pos2(divider_x, row_rect.top()),
+                egui::pos2(divider_x, row_rect.bottom()),
+            ],
+            Stroke::new(1.0, theme_border()),
+        );
     }
 
     fn device_card(&mut self, ui: &mut Ui) {
@@ -6605,11 +6611,19 @@ impl RdeskApp {
                 }
             }
             ui.add_space(4.0);
-            match self.home_tab {
-                HomeTab::Saved => self.saved_hosts_list(ui),
-                HomeTab::Recent => self.recent_hosts_list(ui),
-                HomeTab::Relay => self.relay_hosts_list(ui),
-            }
+            let list_height = ui.available_height().max(120.0);
+            egui::ScrollArea::vertical()
+                .id_salt("home-host-list")
+                .auto_shrink([false, false])
+                .max_height(list_height)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    match self.home_tab {
+                        HomeTab::Saved => self.saved_hosts_list(ui),
+                        HomeTab::Recent => self.recent_hosts_list(ui),
+                        HomeTab::Relay => self.relay_hosts_list(ui),
+                    }
+                });
         });
     }
 
