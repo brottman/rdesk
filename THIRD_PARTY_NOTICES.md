@@ -9,7 +9,7 @@ each dependency is shipped by its package.
 | Project | License | Use |
 | --- | --- | --- |
 | [egui / eframe](https://github.com/emilk/egui) | MIT / Apache-2.0 | Native desktop UI and windowing |
-| [tray-icon](https://github.com/tauri-apps/tray-icon) | MIT / Apache-2.0 | Desktop tray integration |
+| [tray-icon](https://crates.io/crates/tray-icon) | MIT / Apache-2.0 | Desktop tray integration |
 | [OpenH264](https://github.com/cisco/openh264) | BSD-2-Clause | H.264 video decoding and encoding |
 | [rfd](https://github.com/PolyMeilex/rfd) | MIT | Native file dialogs |
 | [Lucide](https://lucide.dev/) | ISC | UI icon geometry |

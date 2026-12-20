@@ -135,15 +135,27 @@ function Invoke-GitHub {
 }
 
 function Find-Makensis {
-    $bundled = Join-Path $env:LOCALAPPDATA 'tauri/NSIS/makensis.exe'
-    if (Test-Path -LiteralPath $bundled -PathType Leaf) {
-        return $bundled
+    $candidates = @()
+    if ($env:LOCALAPPDATA) {
+        $candidates += Join-Path $env:LOCALAPPDATA 'Programs/NSIS/makensis.exe'
+        $candidates += @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName 'NSIS/makensis.exe' })
+    }
+    foreach ($root in @($env:ProgramFiles, [Environment]::GetEnvironmentVariable('ProgramFiles(x86)'))) {
+        if ($root) {
+            $candidates += Join-Path $root 'NSIS/makensis.exe'
+        }
+    }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
     }
     $command = Get-Command makensis -ErrorAction SilentlyContinue
     if ($command) {
         return $command.Source
     }
-    throw 'makensis was not found (looked in %LOCALAPPDATA%\tauri\NSIS and on PATH).'
+    throw 'makensis was not found (looked in standard NSIS locations, LocalAppData tool folders, and PATH).'
 }
 
 $packagePath = Join-Path $repoRoot 'package.json'

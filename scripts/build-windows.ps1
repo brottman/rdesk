@@ -12,10 +12,11 @@ By default the installer is written to the standard release bundle path so
 scripts/release.mjs, scripts/release.ps1 and scripts/publish-update.ps1 can
 publish it as rdesk-<version>.exe. Pass -OutFile to write somewhere else.
 
-Requires Windows with the Rust toolchain and makensis (the bundled NSIS tool
-at %LOCALAPPDATA%\tauri\NSIS is used when present). The installer uses the
-relaunch helper in scripts/nsis/relaunch-user.ps1 to start the app as the
-signed-in user after silent updates or from the finish page.
+Requires Windows with the Rust toolchain and makensis (found on PATH, in a
+standard NSIS installation, or in a bundled NSIS tool folder under
+%LOCALAPPDATA%). The installer uses the relaunch helper in
+scripts/nsis/relaunch-user.ps1 to start the app as the signed-in user after
+silent updates or from the finish page.
 #>
 [CmdletBinding()]
 param(
@@ -43,6 +44,30 @@ if ($outDir) {
 # NSIS requires a 4-part VIProductVersion; release versions are x.y.z.
 $versionWithBuild = if ($version -match '^\d+\.\d+\.\d+$') { "$version.0" } else { "$version" }
 
+function Find-Makensis {
+    $candidates = @()
+    if ($env:LOCALAPPDATA) {
+        $candidates += Join-Path $env:LOCALAPPDATA 'Programs\NSIS\makensis.exe'
+        $candidates += @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName 'NSIS\makensis.exe' })
+    }
+    foreach ($root in @($env:ProgramFiles, [Environment]::GetEnvironmentVariable('ProgramFiles(x86)'))) {
+        if ($root) {
+            $candidates += Join-Path $root 'NSIS\makensis.exe'
+        }
+    }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+    $command = Get-Command makensis -ErrorAction SilentlyContinue
+    if ($command) {
+        return $command.Source
+    }
+    throw 'makensis was not found (looked in standard NSIS locations, LocalAppData tool folders, and PATH).'
+}
+
 Push-Location $rootDir
 try {
     & cargo build --release -p rdesk -p rdesk-service -p rdesk-agent
@@ -60,14 +85,7 @@ try {
         }
     }
 
-    $makensis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'
-    if (-not (Test-Path -LiteralPath $makensis -PathType Leaf)) {
-        $command = Get-Command makensis -ErrorAction SilentlyContinue
-        if (-not $command) {
-            throw 'makensis was not found (looked in %LOCALAPPDATA%\tauri\NSIS and on PATH).'
-        }
-        $makensis = $command.Source
-    }
+    $makensis = Find-Makensis
 
     $relaunchScript = Join-Path $PSScriptRoot 'nsis\relaunch-user.ps1'
     if (-not (Test-Path -LiteralPath $relaunchScript -PathType Leaf)) {

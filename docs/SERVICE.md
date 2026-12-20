@@ -427,25 +427,28 @@ proxies:
 
 Implemented:
 
-- `rdesk-service.exe` and `rdesk-agent.exe` are staged next to `rdesk.exe` by the NSIS installer,
-  installed next to `rDesk.exe`. `scripts/prepare-service-binaries.ps1` builds
-  and stages them before the bundle; the service resolves the agent next to
-  its own executable.
+- `scripts/build-windows.ps1` compiles `rdesk.exe`, `rdesk-service.exe`, and
+  `rdesk-agent.exe` and passes them to `scripts/installer.nsi`, which installs
+  all three side by side in `%ProgramFiles%\rDesk`. The service resolves the
+  agent next to its own executable.
 - NSIS is `perMachine` (Program Files, HKLM) and requires elevation.
-- `installer-hooks.nsh`:
-  - `NSIS_HOOK_PREINSTALL`: kills a stale agent, uninstalls the previous
-    service before files are replaced, and removes a legacy per-user install
-    (`HKCU\Software\rDesk\rDesk` location, falling back to
-    `$PROFILE\AppData\Local\rDesk`). Its AppData config is kept so the service
-    imports the existing host identity, password, and relay settings.
-  - `NSIS_HOOK_POSTINSTALL`: clears old `rDesk Host` rules, then starts
-    `rDeskHost`. The service creates the TCP/UDP rules for its **configured**
-    host and discovery ports on all profiles (Domain, Private, and Public), so
-    a custom port is not left blocked. The host is password/approval
-    protected, but this means the port is reachable on whichever network the
-    machine uses.
-  - `NSIS_HOOK_PREUNINSTALL`: kills the agent, stops/deletes the service, and
-    removes the firewall rules.
+- `scripts/installer.nsi` handles the upgrade and uninstall lifecycle:
+  - `SecInstall` stops stale executables, runs the previous
+    `rdesk-service.exe --uninstall` before replacing files, removes a legacy
+    per-user install (`HKCU\Software\rDesk\Desk` location, falling back to
+    `$PROFILE\AppData\Local\rDesk`), writes the per-machine installation and
+    uninstaller registry entries, and removes stale shortcuts. Its AppData
+    config is kept so the service imports the existing host identity, password,
+    and relay settings.
+  - The install section clears old `rDesk Host` rules, then runs
+    `rdesk-service.exe --install` to register and start `rDeskHost`. The service
+    creates the TCP/UDP rules for its **configured** host and discovery ports on
+    all profiles (Domain, Private, and Public), so a custom port is not left
+    blocked. The host is password/approval protected, but this means the port is
+    reachable on whichever network the machine uses.
+  - The `Uninstall` section stops the app and agent, runs
+    `rdesk-service.exe --uninstall`, removes the firewall rules, binaries,
+    shortcuts, and registry keys.
 - Uninstall keeps `C:\ProgramData\rDesk` (host config and saved secrets) by
   design; the per-user AppData viewer config is untouched.
 - `install_update` launches the downloaded setup with `ShellExecuteW`/`runas`
@@ -504,16 +507,15 @@ audit logging are the mitigations.
 
 ### M0 - decouple the engine from the UI toolkit (no user-visible change)
 
-- Move `engine/`, host-side `config`, `util`, and the host parts of `state` into a
-  `rdesk-core` library crate (workspace member), or keep paths but remove
-  `AppHandle` from signatures. Prefer the workspace crate.
-- Introduce:
-  - `trait HostEvents { fn log(&self, msg: String); fn status(&self, status: HostStatus); fn approval(&self, req: ApprovalRequest) -> ...; }`
-  - `trait ApprovalBroker` with `request(...) -> oneshot::Receiver<bool>` and a
-    `respond(...)` path.
-  - Explicit config/secret paths instead of `AppHandle::path()`.
-- Make `host::session` and `host::run` reusable without a GUI runtime. The desktop app
-  implements `HostEvents`/`ApprovalBroker` with the existing events and state.
+- Move the protocol, crypto, capture, display, input, host session, discovery,
+  and event boundary into the `rdesk-core` workspace crate so the desktop app,
+  service, and agent share one implementation.
+- Keep host-session code behind `HostEvents` and approval/deployment event
+  boundaries instead of direct UI state.
+- Pass config and secret paths explicitly instead of relying on toolkit-managed
+  app paths.
+- Make `host::session` and `host::run` reusable without a GUI runtime. The desktop
+  app implements `HostEvents` with UI events and shared state.
 - Keep `cargo test` and the current UI behavior green.
 
 ### M1 - service skeleton and installation
