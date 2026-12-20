@@ -5,7 +5,6 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -297,7 +296,6 @@ pub struct ViewerHandle {
     cancel: CancellationToken,
     commands: mpsc::UnboundedSender<ViewerCommand>,
     gate: Arc<FlowGate>,
-    thread: Option<JoinHandle<()>>, // detached on stop; the runtime exits on cancel
 }
 
 impl ViewerHandle {
@@ -318,7 +316,6 @@ impl ViewerHandle {
 
     pub fn stop(&mut self) {
         self.cancel.cancel();
-        let _ = self.thread.take();
     }
 }
 
@@ -326,6 +323,25 @@ impl Drop for ViewerHandle {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
+}
+
+fn viewer_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RUNTIME: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+        std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            let workers = std::thread::available_parallelism()
+                .map(|count| count.get().clamp(2, 4))
+                .unwrap_or(2);
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(workers)
+                .thread_name("rdesk-viewer")
+                .enable_all()
+                .build()
+                .map_err(|err| format!("could not start the viewer runtime: {err}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 pub fn start(
@@ -341,25 +357,10 @@ pub fn start(
     let cancel = CancellationToken::new();
     let gate = Arc::new(FlowGate::new(4));
     let thread_cancel = cancel.clone();
-    let thread_gate = gate.clone();
     let spawn_gate = gate.clone();
-    let thread = std::thread::Builder::new()
-        .name("rdesk-viewer".to_string())
-        .spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime,
-                Err(err) => {
-                    thread_gate.close();
-                    let _ = event_tx.send(ViewerEvent::Error(format!(
-                        "could not start the viewer runtime: {err}"
-                    )));
-                    return;
-                }
-            };
-            runtime.block_on(async move {
+    match viewer_runtime() {
+        Ok(runtime) => {
+            runtime.spawn(async move {
                 let result = run_viewer(
                     &target,
                     &password,
@@ -385,16 +386,20 @@ pub fn start(
                         }
                     }
                 }
+                spawn_gate.close();
             });
-            thread_gate.close();
-        })
-        .ok();
+        }
+        Err(err) => {
+            spawn_gate.close();
+            let _ = event_tx.send(ViewerEvent::Error(err));
+            let _ = event_tx.send(ViewerEvent::Closed("Connection ended".to_string()));
+        }
+    }
     (
         ViewerHandle {
             cancel,
             commands: command_tx,
             gate,
-            thread,
         },
         event_rx,
     )

@@ -42,7 +42,7 @@ rDesk is a pure-Rust desktop application with two roles:
 | `crates/rdesk/src/frames.rs` | Background JPEG decode worker and frame-header/crop parsing |
 | `crates/rdesk/src/config.rs` | Config file, address book, validation, migration |
 | `crates/rdesk/src/host.rs` | In-process host listener, session spawning, discovery/relay orchestration |
-| `crates/rdesk/src/viewer.rs` | Viewer TCP/relay connection, frame decoding, input capture |
+| `crates/rdesk/src/viewer.rs` | Viewer TCP/relay connection, shared viewer runtime, H.264 worker, input capture |
 | `crates/rdesk/src/linux_service.rs` | Linux systemd daemon, logind session discovery, per-viewer session helper |
 | `crates/rdesk/src/service.rs` | Windows service UI pipe (stub on other platforms) |
 | `crates/rdesk/src/secrets.rs` | DPAPI-encrypted saved viewer passwords and Windows sign-ins |
@@ -330,8 +330,10 @@ behavior.
    keyframe, and resynchronizes the decoder on the next keyframe. A decode error or
    keyframe gap discards deltas instead of painting corruption; hosts without a
    hardware encoder keep the JPEG crop path and a decoder error can renegotiate to JPEG.
-6. On exit, the session task cancels the connection, releases held input, and removes only
-   that tab from the viewer list. Other tabs keep their connections.
+6. All viewer sessions share one small Tokio runtime instead of creating a multi-thread
+   runtime per session; only the per-session JPEG and H.264 decode workers are dedicated
+   threads. On exit, the session task cancels the connection, releases held input, and
+   removes only that tab from the viewer list. Other tabs keep their connections.
 
 ### File transfer
 
