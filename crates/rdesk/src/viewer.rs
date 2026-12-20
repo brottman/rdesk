@@ -77,6 +77,8 @@ pub enum ViewerEvent {
     },
     VideoFailed(String),
     StreamMode(bool),
+    CursorMode(bool),
+    Cursor(String),
     Clipboard(String),
     Stats {
         fps: f32,
@@ -431,7 +433,7 @@ async fn run_viewer(
             quality,
             max_width,
             name: util::sanitize_label(&util::hostname(), 64),
-            cursor: false,
+            cursor: true,
             partial: true,
             video: true,
             file_v2: true,
@@ -509,6 +511,12 @@ async fn run_viewer(
                                     }
                                     ServerMsg::StreamMode { partial } => {
                                         let _ = reader_events.send(ViewerEvent::StreamMode(partial));
+                                    }
+                                    ServerMsg::CursorMode { enabled } => {
+                                        let _ = reader_events.send(ViewerEvent::CursorMode(enabled));
+                                    }
+                                    ServerMsg::Cursor { shape } => {
+                                        let _ = reader_events.send(ViewerEvent::Cursor(shape));
                                     }
                                     ServerMsg::VideoMode {
                                         enabled,
@@ -617,8 +625,6 @@ async fn run_viewer(
                                     ServerMsg::UpdateResult { .. }
                                     | ServerMsg::RestartResult { .. }
                                     | ServerMsg::WindowsUpdateResult { .. }
-                                    | ServerMsg::CursorMode { .. }
-                                    | ServerMsg::Cursor { .. }
                                     | ServerMsg::AccessDecision { .. }
                                     | ServerMsg::Unknown => {}
                                 }

@@ -850,6 +850,8 @@ struct ViewerSession {
     pending_rgba: Option<(u32, u32, Vec<u8>)>,
     canvas_rgba: Vec<u8>,
     partial_mode: bool,
+    cursor_overlay: bool,
+    cursor_shape: String,
     video_codec: String,
     video_generation: u16,
     video_generation_frames: u64,
@@ -946,7 +948,7 @@ impl ViewerSession {
                 quality: preset.quality(),
                 max_width: preset.max_width(),
                 name: String::new(),
-                cursor: false,
+                cursor: true,
                 partial: true,
                 video: self.video_requested,
                 file_v2: true,
@@ -3787,6 +3789,8 @@ impl RdeskApp {
                     pending_rgba: None,
                     canvas_rgba: Vec::new(),
                     partial_mode: false,
+                    cursor_overlay: false,
+                    cursor_shape: "default".to_string(),
                     video_codec: String::new(),
                     video_generation: 0,
                     video_generation_frames: 0,
@@ -3916,6 +3920,8 @@ impl RdeskApp {
             | ViewerEvent::VideoMode { .. }
             | ViewerEvent::VideoFailed(_)
             | ViewerEvent::StreamMode(_)
+            | ViewerEvent::CursorMode(_)
+            | ViewerEvent::Cursor(_)
             | ViewerEvent::Clipboard(_)
             | ViewerEvent::ShellStarted(_)
             | ViewerEvent::ShellOutput(_)
@@ -4031,6 +4037,8 @@ impl RdeskApp {
                     session.pending_frames.clear();
                     session.pending_rgba = None;
                     session.partial_mode = false;
+                    session.cursor_overlay = false;
+                    session.cursor_shape = "default".to_string();
                     session.display_restored = false;
                     session.hello = Some(hello);
                 }
@@ -4182,6 +4190,14 @@ impl RdeskApp {
             }
             ViewerEvent::StreamMode(partial) => {
                 self.sessions[index].partial_mode = partial;
+                true
+            }
+            ViewerEvent::CursorMode(enabled) => {
+                self.sessions[index].cursor_overlay = enabled;
+                true
+            }
+            ViewerEvent::Cursor(shape) => {
+                self.sessions[index].cursor_shape = shape;
                 true
             }
             ViewerEvent::Clipboard(text) => {
@@ -11627,6 +11643,21 @@ fn draw_viewer_session(
                 let frame_ready = session.texture.is_some();
                 let live =
                     session.connected && !session.reconnecting && session.error.is_none();
+                let pointer_over_remote = ui
+                    .input(|input| input.pointer.hover_pos())
+                    .is_some_and(|pos| fit_rect.contains(pos));
+                if live && frame_ready && pointer_over_remote {
+                    let icon = if session.cursor_overlay && session.input_enabled {
+                        cursor_icon_for_shape(&session.cursor_shape)
+                    } else {
+                        // The host cannot provide a separate pointer shape (or
+                        // embeds it in the frames); keep the normal local
+                        // cursor so Linux/X11 and portable hosts still have a
+                        // visible pointer.
+                        egui::CursorIcon::Default
+                    };
+                    ui.ctx().set_cursor_icon(icon);
+                }
                 if is_view_only {
                     painter.rect_stroke(
                         stage_rect,
@@ -15336,6 +15367,34 @@ fn display_label(display: &rdesk_core::protocol::DisplayInfo) -> String {
     }
 }
 
+fn cursor_icon_for_shape(shape: &str) -> egui::CursorIcon {
+    match shape.trim().to_ascii_lowercase().as_str() {
+        "none" => egui::CursorIcon::None,
+        "text" => egui::CursorIcon::Text,
+        "pointer" | "hand" => egui::CursorIcon::PointingHand,
+        "wait" => egui::CursorIcon::Wait,
+        "progress" => egui::CursorIcon::Progress,
+        "crosshair" | "cross" => egui::CursorIcon::Crosshair,
+        "ns-resize" | "row-resize" => egui::CursorIcon::ResizeVertical,
+        "ew-resize" | "col-resize" => egui::CursorIcon::ResizeHorizontal,
+        "nwse-resize" => egui::CursorIcon::ResizeNwSe,
+        "nesw-resize" => egui::CursorIcon::ResizeNeSw,
+        "move" | "size-all" => egui::CursorIcon::Move,
+        "not-allowed" | "no-drop" => egui::CursorIcon::NotAllowed,
+        "help" => egui::CursorIcon::Help,
+        "grab" => egui::CursorIcon::Grab,
+        "grabbing" => egui::CursorIcon::Grabbing,
+        "copy" => egui::CursorIcon::Copy,
+        "alias" => egui::CursorIcon::Alias,
+        "cell" => egui::CursorIcon::Cell,
+        "context-menu" => egui::CursorIcon::ContextMenu,
+        "vertical-text" => egui::CursorIcon::VerticalText,
+        "zoom-in" => egui::CursorIcon::ZoomIn,
+        "zoom-out" => egui::CursorIcon::ZoomOut,
+        _ => egui::CursorIcon::Default,
+    }
+}
+
 fn fit_rect(area: egui::Rect, remote_width: f32, remote_height: f32) -> egui::Rect {
     let rw = remote_width.max(1.0);
     let rh = remote_height.max(1.0);
@@ -15353,6 +15412,24 @@ fn normalize_pointer(pos: egui::Pos2, rect: egui::Rect) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_cursor_shapes_map_to_egui_icons() {
+        assert_eq!(
+            cursor_icon_for_shape("pointer"),
+            egui::CursorIcon::PointingHand
+        );
+        assert_eq!(cursor_icon_for_shape("text"), egui::CursorIcon::Text);
+        assert_eq!(
+            cursor_icon_for_shape("ns-resize"),
+            egui::CursorIcon::ResizeVertical
+        );
+        assert_eq!(
+            cursor_icon_for_shape("nwse-resize"),
+            egui::CursorIcon::ResizeNwSe
+        );
+        assert_eq!(cursor_icon_for_shape("none"), egui::CursorIcon::None);
+    }
 
     fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         egui::Event::Key {

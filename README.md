@@ -63,8 +63,10 @@ lock/sign-in screen and follow the active desktop session.
   it with bundled OpenH264. The Linux host captures through KWin ScreenShot2, GNOME
   Shell, wlroots `grim`, or X11 `XGetImage` and streams full-frame JPEG or
   hardware H.264 (NVENC, VAAPI, Quick Sync, or V4L2 M2M) when an encoder is
-  available. On Windows the pointer is drawn locally from the host's cursor shape
-  so it never waits for a frame; Linux capture includes the pointer in the frame.
+  available. With the installed Windows service the pointer is drawn locally from
+  the host's cursor shape so it never waits for a frame and DXGI can leave it out
+  of the capture; the portable Windows host and Linux capture include the pointer
+  in the frame.
 - **Viewer-side display selection**: when the host has multiple displays, the
   viewer's **Controls → Display** menu lists each monitor plus **All displays**, a
   single composite stream of the host's whole virtual desktop. Switching happens

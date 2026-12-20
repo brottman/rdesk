@@ -292,11 +292,11 @@ disabled while H.264 is active and Adaptive does not retune the live video strea
 A host without a hardware encoder MFT keeps the JPEG crop path and all preset behavior.
 
 The installed service agent captures the normal desktop with DXGI Desktop Duplication
-(GPU) and switches to GDI for Winlogon/UAC and view-only sessions, where the pointer must
-stay in the frame. It publishes the pointer shape and, when the viewer supports it, leaves
-the pointer out of the bitmap so the viewer can draw it with the local mouse at display
-refresh rate. The portable host uses Windows Graphics Capture and keeps the pointer in the
-frame.
+(GPU) and switches to GDI for Winlogon/UAC or when remote input is disabled, where the
+pointer must stay in the frame. It publishes the pointer shape and, when the viewer
+requests local-cursor mode, leaves the pointer out of the bitmap so the viewer can draw
+it with the local mouse at display refresh rate. The portable host uses Windows Graphics
+Capture and keeps the pointer in the frame; the Linux host includes it in the frame.
 
 DXGI and Windows Graphics Capture are change-driven. An idle desktop can report low
 FPS/bitrate; motion produces new frames at up to the configured rate. This is expected
