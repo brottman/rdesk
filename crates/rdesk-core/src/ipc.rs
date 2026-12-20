@@ -20,6 +20,10 @@ pub struct ServiceStatus {
     pub port: u16,
     pub agent_connected: bool,
     pub session_active: bool,
+    /// True only while a controlling (non-view-only) viewer is active and the
+    /// host's "Remote control active" banner should be visible.
+    #[serde(default)]
+    pub indicator_active: bool,
     pub peer: Option<String>,
     pub monitor: usize,
     pub allow_input: bool,
@@ -128,6 +132,10 @@ pub enum AgentControl {
         allow_input: bool,
         #[serde(default)]
         view_only: bool,
+    },
+    /// The primary session toggled its host presence banner.
+    Indicator {
+        visible: bool,
     },
     ApprovalRequest {
         request_id: String,

@@ -163,6 +163,9 @@ enum ControlCommand {
         allow_input: bool,
         view_only: bool,
     },
+    Indicator {
+        visible: bool,
+    },
     RequestUpdate,
     RequestRestart,
     SendSas,
@@ -224,6 +227,17 @@ fn spawn_control(
                                 view_only,
                             };
                             if write_agent_control(&mut write, &message).await.is_err() {
+                                break;
+                            }
+                        }
+                        ControlCommand::Indicator { visible } => {
+                            if write_agent_control(
+                                &mut write,
+                                &AgentControl::Indicator { visible },
+                            )
+                            .await
+                            .is_err()
+                            {
                                 break;
                             }
                         }
@@ -301,6 +315,19 @@ async fn write_agent_control<W: tokio::io::AsyncWrite + Unpin>(
         .map_err(|err| format!("could not write the control message: {err}"))
 }
 
+impl AgentEvents {
+    fn report_indicator(&self, visible: bool) {
+        // Secondary viewers are always view-only; only the primary session
+        // controls the service's host presence state.
+        if self.view_only {
+            return;
+        }
+        if let Some(control) = &self.control {
+            let _ = control.send(ControlCommand::Indicator { visible });
+        }
+    }
+}
+
 impl HostEvents for AgentEvents {
     fn log(&self, message: String) {
         log(&self.log_path, message);
@@ -335,18 +362,18 @@ impl HostEvents for AgentEvents {
 
     fn indicator(&self, update: HostIndicatorUpdate) {
         match update {
-            HostIndicatorUpdate::Active { peer, allow_input } => {
-                log(
-                    &self.log_path,
-                    format!("host banner active: peer={peer} input={allow_input}"),
-                );
-                self.indicator.show(Some(peer), allow_input);
+            HostIndicatorUpdate::Active { peer } => {
+                log(&self.log_path, format!("host banner active: peer={peer}"));
+                self.indicator.show(Some(peer));
+                self.report_indicator(true);
             }
             HostIndicatorUpdate::Peer { label } => {
                 self.indicator.set_peer(label);
             }
-            HostIndicatorUpdate::AllowInput { allow_input } => {
-                self.indicator.set_allow_input(allow_input);
+            HostIndicatorUpdate::Hidden => {
+                log(&self.log_path, "host banner hidden");
+                self.indicator.hide();
+                self.report_indicator(false);
             }
         }
     }

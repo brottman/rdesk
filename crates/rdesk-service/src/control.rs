@@ -103,6 +103,9 @@ async fn handle_connection(
                             });
                         }
                     }
+                    Ok(AgentControl::Indicator { visible }) => {
+                        hub.update(|status| status.indicator_active = visible);
+                    }
                     Ok(AgentControl::ApprovalRequest {
                         request_id,
                         peer,

@@ -269,6 +269,7 @@ async fn run(data_dir: PathBuf, cancel: CancellationToken, launch_agents: bool) 
         port: config.host_port,
         agent_connected: false,
         session_active: false,
+        indicator_active: false,
         peer: None,
         monitor: config.monitor_index,
         allow_input: config.allow_input,

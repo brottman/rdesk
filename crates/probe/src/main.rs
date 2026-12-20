@@ -208,6 +208,7 @@ async fn run_viewer(
         video: false,
         file_v2: false,
         file_v3: false,
+        view_only: false,
     };
     let json = match serde_json::to_vec(&start) {
         Ok(json) => json,

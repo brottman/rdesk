@@ -11,7 +11,7 @@ use eframe::egui::{
 use tokio::sync::mpsc;
 
 use rdesk_core::capture::{self, Monitor};
-use rdesk_core::events::HostStatusUpdate;
+use rdesk_core::events::{HostIndicatorUpdate, HostStatusUpdate};
 use rdesk_core::ipc::{ServiceStatus, UiConfig};
 use rdesk_core::protocol::{ClientMsg, FileEntry, Mods, MouseButton};
 use rdesk_core::relay::RelayDevice;
@@ -948,6 +948,7 @@ impl ViewerSession {
                 video: self.video_requested,
                 file_v2: true,
                 file_v3: self.host_file_v3,
+                view_only: self.view_only,
             });
         }
     }
@@ -1679,7 +1680,7 @@ pub struct RdeskApp {
     host_running: bool,
     host_connected: bool,
     connection_indicator_was_visible: bool,
-    host_allow_input: bool,
+    host_indicator_active: bool,
     host_peer: Option<String>,
     host_monitor: String,
     host_stats: ViewerStats,
@@ -1833,7 +1834,7 @@ impl RdeskApp {
             host_running: false,
             host_connected: false,
             connection_indicator_was_visible: false,
-            host_allow_input: true,
+            host_indicator_active: false,
             host_peer: None,
             host_monitor: "Display 1".to_string(),
             host_stats: ViewerStats::default(),
@@ -1944,6 +1945,7 @@ impl RdeskApp {
             || self.update_installing
             || self.published_version_checking
             || self.host_connected
+            || self.host_indicator_active
     }
 
     fn comparison_version(&self) -> String {
@@ -2030,7 +2032,7 @@ impl RdeskApp {
         }
         self.host_running = false;
         self.host_connected = false;
-        self.host_allow_input = true;
+        self.host_indicator_active = false;
         self.host_peer = None;
         self.host_relay = false;
         self.host_stats = ViewerStats::default();
@@ -2046,7 +2048,7 @@ impl RdeskApp {
         self.host_port = Some(status.port);
         self.host_connected = status.session_active;
         self.host_peer = status.peer.clone();
-        self.host_allow_input = status.allow_input;
+        self.host_indicator_active = status.indicator_active;
         self.host_relay = status.relay;
         self.host_monitor = format!("Display {}", status.monitor + 1);
         self.host_stats = ViewerStats {
@@ -2313,6 +2315,7 @@ impl RdeskApp {
                     self.service_status = None;
                     self.host_running = false;
                     self.host_connected = false;
+                    self.host_indicator_active = false;
                     self.host_peer = None;
                     self.host_relay = false;
                     self.host_stats = ViewerStats::default();
@@ -3029,6 +3032,7 @@ impl RdeskApp {
 
     fn host_error_clear(&mut self) {
         self.host_connected = false;
+        self.host_indicator_active = false;
         self.host_peer = None;
     }
 
@@ -3042,7 +3046,7 @@ impl RdeskApp {
         }
         self.host_running = false;
         self.host_connected = false;
-        self.host_allow_input = true;
+        self.host_indicator_active = false;
         self.host_peer = None;
         self.host_relay = false;
         if self.config.auto_start {
@@ -3289,7 +3293,9 @@ impl RdeskApp {
         let target = self.pending_sessions[index].target.clone();
         let config = self.config.clone();
         let tools_only = self.pending_sessions[index].tool.is_some();
-        let (handle, rx) = viewer::start(target, password, config, None, tools_only);
+        let view_only = self.pending_sessions[index].view_only;
+        let (handle, rx) =
+            viewer::start(target, password, config, None, tools_only, view_only);
         self.pending_sessions[index].handle = Some(handle);
         self.pending_sessions[index].rx = Some(rx);
         self.active_tab = Some(TabId::Pending(id));
@@ -3382,14 +3388,9 @@ impl RdeskApp {
                 }
                 HostEvent::Relay(online) => self.host_relay = online,
                 HostEvent::Status(update) => match update {
-                    HostStatusUpdate::Connected {
-                        peer,
-                        monitor,
-                        allow_input,
-                    } => {
+                    HostStatusUpdate::Connected { peer, monitor, .. } => {
                         self.host_running = true;
                         self.host_connected = true;
-                        self.host_allow_input = allow_input;
                         self.host_peer = Some(peer);
                         self.host_monitor = monitor;
                     }
@@ -3398,9 +3399,8 @@ impl RdeskApp {
                         kbps,
                         width,
                         height,
-                        allow_input,
+                        ..
                     } => {
-                        self.host_allow_input = allow_input;
                         self.host_stats = ViewerStats {
                             fps,
                             kbps,
@@ -3410,19 +3410,31 @@ impl RdeskApp {
                         };
                     }
                     HostStatusUpdate::Peer { label } => self.host_peer = Some(label),
-                    HostStatusUpdate::Disconnected { allow_input } => {
+                    HostStatusUpdate::Disconnected { .. } => {
                         self.host_connected = false;
-                        self.host_allow_input = allow_input;
+                        self.host_indicator_active = false;
                         self.host_peer = None;
                         self.host_stats = ViewerStats::default();
                     }
                     HostStatusUpdate::Stopped => {
                         self.host_running = false;
                         self.host_connected = false;
-                        self.host_allow_input = true;
+                        self.host_indicator_active = false;
                         self.host_peer = None;
                         self.host_relay = false;
                     }
+                },
+                HostEvent::Indicator(update) => match update {
+                    HostIndicatorUpdate::Active { peer } => {
+                        self.host_indicator_active = true;
+                        if !peer.trim().is_empty() {
+                            self.host_peer = Some(peer);
+                        }
+                    }
+                    HostIndicatorUpdate::Hidden => {
+                        self.host_indicator_active = false;
+                    }
+                    HostIndicatorUpdate::Peer { .. } => {}
                 },
                 HostEvent::Approval {
                     request_id,
@@ -3853,6 +3865,13 @@ impl RdeskApp {
                         session.open_files_panel();
                     } else if auto_terminal {
                         session.open_terminal_panel();
+                    }
+                    if session.connected {
+                        if let Some(handle) = session.handle.as_ref() {
+                            handle.send(ClientMsg::SetViewOnly {
+                                enabled: session.view_only,
+                            });
+                        }
                     }
                 }
                 self.active_tab = Some(TabId::Session(session_id));
@@ -4488,7 +4507,9 @@ impl RdeskApp {
             let resume = if token.is_empty() { None } else { Some(token) };
             let config = self.config.clone();
             let tools_only = self.sessions[index].tool.is_some();
-            let (handle, rx) = viewer::start(target, password, config, resume, tools_only);
+            let view_only = self.sessions[index].view_only;
+            let (handle, rx) =
+                viewer::start(target, password, config, resume, tools_only, view_only);
             let session = &mut self.sessions[index];
             session.handle = Some(handle);
             session.rx = Some(rx);
@@ -5609,6 +5630,11 @@ impl RdeskApp {
             if enabled {
                 release_session_input(session);
             }
+            if session.connected {
+                if let Some(handle) = session.handle.as_ref() {
+                    handle.send(ClientMsg::SetViewOnly { enabled });
+                }
+            }
         }
         for pending in &mut self.pending_sessions {
             pending.view_only = enabled;
@@ -5625,6 +5651,13 @@ impl RdeskApp {
                     session.view_only = !session.view_only;
                     if session.view_only {
                         release_session_input(session);
+                    }
+                    if session.connected {
+                        if let Some(handle) = session.handle.as_ref() {
+                            handle.send(ClientMsg::SetViewOnly {
+                                enabled: session.view_only,
+                            });
+                        }
                     }
                 }
             }
@@ -5736,7 +5769,7 @@ impl RdeskApp {
     }
 
     fn sync_connection_indicator_window(&mut self, ctx: &egui::Context) {
-        let visible = self.host_connected;
+        let visible = self.host_indicator_active;
         if visible != self.connection_indicator_was_visible {
             self.connection_indicator_was_visible = visible;
             // The root window may be minimized, hidden in the tray, or
@@ -5748,7 +5781,7 @@ impl RdeskApp {
     }
 
     fn connection_indicator(&self, ctx: &egui::Context) {
-        let visible = self.host_connected;
+        let visible = self.host_indicator_active;
         if !visible {
             return;
         }
@@ -5778,10 +5811,9 @@ impl RdeskApp {
                     builder.with_position(egui::pos2(size.x - 360.0 - 18.0, size.y - 78.0 - 18.0));
             }
         }
-        let allow_input = self.host_allow_input;
         let indicator_id = egui::ViewportId::from_hash_of("rdesk-connection-indicator");
         ctx.show_viewport_deferred(indicator_id, builder, move |ui, _class| {
-            draw_connection_indicator(ui, peer.as_deref(), allow_input);
+            draw_connection_indicator(ui, peer.as_deref());
         });
     }
 
@@ -10334,7 +10366,7 @@ fn draw_viewer_spinner(
     painter.add(egui::Shape::line(points, Stroke::new(width, color)));
 }
 
-fn draw_connection_indicator(ui: &mut Ui, peer: Option<&str>, allow_input: bool) {
+fn draw_connection_indicator(ui: &mut Ui, peer: Option<&str>) {
     ui.ctx().request_repaint_after(Duration::from_millis(80));
     let rect = ui.max_rect();
     let painter = ui.painter().clone();
@@ -10369,11 +10401,9 @@ fn draw_connection_indicator(ui: &mut Ui, peer: Option<&str>, allow_input: bool)
         egui::FontId::proportional(13.0),
         Color32::from_rgb(241, 243, 248),
     );
-    let subtitle = match (peer, allow_input) {
-        (Some(name), true) => format!("{name} · Full control"),
-        (Some(name), false) => format!("{name} · View only"),
-        (None, true) => "A remote viewer is connected with full control".to_string(),
-        (None, false) => "A remote viewer is connected in view-only mode".to_string(),
+    let subtitle = match peer {
+        Some(name) => format!("{name} · Full control"),
+        None => "A remote viewer is connected with full control".to_string(),
     };
     let subtitle_color = Color32::from_rgb(169, 180, 196);
     let title_x = logo_rect.right() + 11.0;

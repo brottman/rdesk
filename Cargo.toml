@@ -7,10 +7,11 @@ members = [
   "crates/probe",
 ]
 default-members = ["crates/rdesk"]
+exclude = ["relay"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.77"
+version = "0.4.78"
 
 [profile.dev]
 opt-level = 1

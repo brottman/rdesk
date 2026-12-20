@@ -79,11 +79,12 @@ testing is recommended for latency/input evaluation.
      remote desktop; view-only shows the full-width amber **VIEW ONLY MODE — input is not
      being sent to the remote host** banner, an amber outline around the remote view, and
      amber UI chrome,
-   - while any host session is active (full control, view-only, or CLI/files tools), the
-     host shows its floating **Remote control active** connection window with the peer label
-     and mode; clicks pass through it, it stays visible when the host window is minimized or
-     hidden in the tray, it hides when the session ends, and on a Windows service host it
-     appears from the console-session agent even when the rDesk UI is not running,
+   - while a host session has control (full control or CLI/files tools), the host shows its
+     floating **Remote control active** connection window with the peer label; clicks pass
+     through it, it stays visible when the host window is minimized or hidden in the tray, it
+     hides when control ends, and on a Windows service host it appears from the console-session
+     agent even when the rDesk UI is not running. View-only connections and switching a session
+     to view-only hide the banner completely, including when the primary viewer is view-only,
    - moving the mouse or typing while view-only sends nothing to the host,
    - with a relay host on an older version, enabling remote update mode reveals/focuses
      the **Relay** tab on Home and shows an **Update** button only there over the host's

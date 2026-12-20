@@ -81,6 +81,9 @@ pub async fn supervise(
             status.agent_connected = true;
             if primary {
                 status.peer = Some(peer.clone());
+                // The primary agent reports Active once the viewer asks for a
+                // screen stream; never inherit a previous session's banner.
+                status.indicator_active = false;
             }
         });
 
@@ -126,12 +129,18 @@ pub async fn supervise(
                 task_hub.update(|status| {
                     status.agent_connected = false;
                     status.session_active = false;
+                    status.indicator_active = false;
                     status.peer = None;
                     status.fps = 0.0;
                     status.kbps = 0.0;
                 });
             } else if primary {
-                task_hub.update(|status| status.peer = None);
+                // Remaining viewers are view-only secondaries, so no banner
+                // should stay visible after the primary session ends.
+                task_hub.update(|status| {
+                    status.peer = None;
+                    status.indicator_active = false;
+                });
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         });

@@ -1047,9 +1047,9 @@ pub async fn session(
     } else {
         cfg.allow_input.clone()
     };
-    let view_only = cfg.view_only;
+    let forced_view_only = cfg.view_only;
     let emit_status = |update: HostStatusUpdate| {
-        if !view_only {
+        if !forced_view_only {
             events.status(update);
         }
     };
@@ -1331,6 +1331,7 @@ pub async fn session(
             video,
             file_v2,
             file_v3,
+            view_only,
         }))) => (
             CaptureSettings::clamped(fps, quality, max_width),
             name,
@@ -1339,6 +1340,7 @@ pub async fn session(
             video,
             file_v2,
             file_v3,
+            view_only,
         ),
         Ok(Some(ViewerInput::Message(_))) => {
             return Err("Viewer sent an unexpected first message".to_string())
@@ -1366,10 +1368,23 @@ pub async fn session(
         events.log("pointer stays in frames (capture backend has no overlay)".to_string());
     }
     let viewer_name = util::sanitize_label(&start.1, 64);
-    let peer_label = if viewer_name == "Unknown" || viewer_name.is_empty() {
+    let mut peer_label = if viewer_name == "Unknown" || viewer_name.is_empty() {
         peer.clone()
     } else {
         format!("{viewer_name} · {peer}")
+    };
+    let mut viewer_view_only = start.7;
+    let emit_indicator = |peer_label: &str, viewer_view_only: bool, allowed: bool| {
+        if forced_view_only {
+            return;
+        }
+        if viewer_view_only || !allowed {
+            events.indicator(HostIndicatorUpdate::Hidden);
+        } else {
+            events.indicator(HostIndicatorUpdate::Active {
+                peer: peer_label.to_string(),
+            });
+        }
     };
     let mut session_monitors = match capture::list_monitors_fresh() {
         Ok(monitors) if !monitors.is_empty() => monitors,
@@ -1402,10 +1417,11 @@ pub async fn session(
         monitor: monitor_text.clone(),
         allow_input: allow_input.load(Ordering::Relaxed),
     });
-    events.indicator(HostIndicatorUpdate::Active {
-        peer: peer_label.clone(),
-        allow_input: allow_input.load(Ordering::Relaxed),
-    });
+    emit_indicator(
+        &peer_label,
+        viewer_view_only,
+        allow_input.load(Ordering::Relaxed),
+    );
 
     let live = Arc::new(capture::LiveSettings::new(settings));
     live.set_draw_cursor(!overlay_cursor || !allow_input.load(Ordering::Relaxed));
@@ -1698,9 +1714,7 @@ pub async fn session(
                     last_allowed = allowed;
                     live.set_draw_cursor(!overlay_cursor || !allowed);
                     let _ = ctrl_tx.send(ServerMsg::InputState { enabled: allowed });
-                    events.indicator(HostIndicatorUpdate::AllowInput {
-                        allow_input: allowed,
-                    });
+                    emit_indicator(&peer_label, viewer_view_only, allowed);
                 }
                 let (capture_ms, encode_ms) = live.timings();
                 let secure = input_worker
@@ -2015,7 +2029,7 @@ pub async fn session(
                             });
                         }
                     }
-                    Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name, video, .. })) => {
+                    Some(ViewerInput::Message(ClientMsg::Start { fps, quality, max_width, name, video, view_only, .. })) => {
                         live.set(CaptureSettings::clamped(fps, quality, max_width));
                         live.set_video(video);
                         live.set_draw_cursor(!overlay_cursor || !last_allowed);
@@ -2024,8 +2038,40 @@ pub async fn session(
                                 "{} · {peer}",
                                 util::sanitize_label(&name, 64)
                             );
+                            peer_label = label.clone();
                             emit_status(HostStatusUpdate::Peer { label: label.clone() });
-                            events.indicator(HostIndicatorUpdate::Peer { label });
+                            if !forced_view_only
+                                && !viewer_view_only
+                                && allow_input.load(Ordering::Relaxed)
+                            {
+                                events.indicator(HostIndicatorUpdate::Peer { label });
+                            }
+                        }
+                        if !forced_view_only && viewer_view_only != view_only {
+                            viewer_view_only = view_only;
+                            events.log(format!(
+                                "viewer switched to {} mode",
+                                if viewer_view_only { "view-only" } else { "full control" }
+                            ));
+                            emit_indicator(
+                                &peer_label,
+                                viewer_view_only,
+                                allow_input.load(Ordering::Relaxed),
+                            );
+                        }
+                    }
+                    Some(ViewerInput::Message(ClientMsg::SetViewOnly { enabled })) => {
+                        if !forced_view_only && viewer_view_only != enabled {
+                            viewer_view_only = enabled;
+                            events.log(format!(
+                                "viewer switched to {} mode",
+                                if enabled { "view-only" } else { "full control" }
+                            ));
+                            emit_indicator(
+                                &peer_label,
+                                viewer_view_only,
+                                allow_input.load(Ordering::Relaxed),
+                            );
                         }
                     }
                     Some(ViewerInput::Message(ClientMsg::RemoteUpdate)) => {
@@ -2195,7 +2241,6 @@ async fn run_tool_session(
     });
     events.indicator(HostIndicatorUpdate::Active {
         peer: peer_label.clone(),
-        allow_input: allow_input.load(Ordering::Relaxed),
     });
     let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<ServerMsg>();
     let writer_cancel = cancel.child_token();

@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW,
-    HWND_TOPMOST, LWA_ALPHA, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    HWND_TOPMOST, LWA_ALPHA, MSG, SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -36,11 +36,11 @@ const HEIGHT: i32 = 78;
 const MARGIN: i32 = 18;
 const WM_INDICATOR_SHOW: u32 = WM_APP + 1;
 const WM_INDICATOR_REFRESH: u32 = WM_APP + 2;
+const WM_INDICATOR_HIDE: u32 = WM_APP + 3;
 
 #[derive(Clone, Default)]
 struct BannerState {
     peer: Option<String>,
-    allow_input: bool,
 }
 
 static SHARED: OnceLock<Arc<Mutex<BannerState>>> = OnceLock::new();
@@ -96,10 +96,9 @@ impl Indicator {
         }
     }
 
-    pub fn show(&self, peer: Option<String>, allow_input: bool) {
+    pub fn show(&self, peer: Option<String>) {
         if let Ok(mut state) = self.shared.lock() {
             state.peer = peer;
-            state.allow_input = allow_input;
         }
         self.post(WM_INDICATOR_SHOW);
     }
@@ -111,11 +110,8 @@ impl Indicator {
         self.post(WM_INDICATOR_REFRESH);
     }
 
-    pub fn set_allow_input(&self, allow_input: bool) {
-        if let Ok(mut state) = self.shared.lock() {
-            state.allow_input = allow_input;
-        }
-        self.post(WM_INDICATOR_REFRESH);
+    pub fn hide(&self) {
+        self.post(WM_INDICATOR_HIDE);
     }
 
     fn post(&self, message: u32) {
@@ -250,6 +246,10 @@ unsafe extern "system" fn banner_wnd_proc(
             InvalidateRect(hwnd, null(), 1);
             0
         }
+        WM_INDICATOR_HIDE => {
+            ShowWindow(hwnd, SW_HIDE);
+            0
+        }
         WM_CLOSE => {
             DestroyWindow(hwnd);
             0
@@ -361,11 +361,9 @@ unsafe fn paint_banner(hwnd: HWND) {
         .lock()
         .map(|state| state.clone())
         .unwrap_or_default();
-    let subtitle = match (state.peer.as_deref(), state.allow_input) {
-        (Some(peer), true) => format!("{peer} · Full control"),
-        (Some(peer), false) => format!("{peer} · View only"),
-        (None, true) => "A remote viewer is connected with full control".to_string(),
-        (None, false) => "A remote viewer is connected in view-only mode".to_string(),
+    let subtitle = match state.peer.as_deref() {
+        Some(peer) => format!("{peer} · Full control"),
+        None => "A remote viewer is connected with full control".to_string(),
     };
 
     let face = wide("Segoe UI");

@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use rdesk_core::capture::Monitor;
-use rdesk_core::events::{ApprovalRequest, HostEvents, HostStatusUpdate};
+use rdesk_core::events::{ApprovalRequest, HostEvents, HostIndicatorUpdate, HostStatusUpdate};
 use rdesk_core::host::SessionConfig;
 use rdesk_core::io::BoxedIo;
 use rdesk_core::relay::{self, RelayConfig, RelayHostEvents};
@@ -27,6 +27,7 @@ pub enum HostEvent {
     Log(String),
     Error(String),
     Status(HostStatusUpdate),
+    Indicator(HostIndicatorUpdate),
     Relay(bool),
     Approval {
         request_id: String,
@@ -182,6 +183,10 @@ impl HostEvents for ChannelHostEvents {
 
     fn status(&self, update: HostStatusUpdate) {
         let _ = self.tx.send(HostEvent::Status(update));
+    }
+
+    fn indicator(&self, update: HostIndicatorUpdate) {
+        let _ = self.tx.send(HostEvent::Indicator(update));
     }
 
     fn open_approval(&self, request: ApprovalRequest) -> Result<oneshot::Receiver<bool>, String> {
@@ -491,7 +496,7 @@ fn spawn_session(
                 session_events.error(err);
             }
         }
-        let (remaining, view_only_fallback) = {
+        let (remaining, view_only_fallback, was_interactive) = {
             let mut sessions = active_ref.lock().expect("active session lock poisoned");
             let was_interactive = sessions
                 .iter()
@@ -508,8 +513,11 @@ fn spawn_session(
             } else {
                 None
             };
-            (sessions.len(), fallback)
+            (sessions.len(), fallback, was_interactive)
         };
+        if was_interactive {
+            session_events.indicator(HostIndicatorUpdate::Hidden);
+        }
         if remaining == 0 {
             session_events.status(HostStatusUpdate::Disconnected {
                 allow_input: session_allow_input.load(Ordering::Relaxed),

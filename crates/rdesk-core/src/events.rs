@@ -15,20 +15,18 @@ pub struct ApprovalRequest {
 }
 
 /// Presence-overlay updates for host shells that draw their own notice outside
-/// the main window (the Windows session agent). The desktop apps use
-/// [`HostStatusUpdate`] directly and can ignore these.
+/// the main window (the Windows session agent and the desktop app). The banner
+/// is only shown while a viewer has normal, controlling access; view-only
+/// sessions stay silent.
 #[derive(Debug, Clone)]
 pub enum HostIndicatorUpdate {
     Active {
         peer: String,
-        allow_input: bool,
     },
     Peer {
         label: String,
     },
-    AllowInput {
-        allow_input: bool,
-    },
+    Hidden,
 }
 
 #[derive(Debug, Clone)]

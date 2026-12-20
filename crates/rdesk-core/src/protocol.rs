@@ -72,6 +72,10 @@ pub enum ClientMsg {
         /// messages. Negotiated separately so older v2 peers keep working.
         #[serde(default)]
         file_v3: bool,
+        /// The viewer is connected in view-only mode. The host hides its
+        /// local "Remote control active" banner while this is set.
+        #[serde(default)]
+        view_only: bool,
     },
     Pointer {
         x: f32,
@@ -231,6 +235,11 @@ pub enum ClientMsg {
     /// The all-displays sentinel selects the composite virtual desktop.
     SelectDisplay {
         index: usize,
+    },
+    /// The viewer switched between normal and view-only mode mid-session.
+    /// Older hosts ignore this unknown command.
+    SetViewOnly {
+        enabled: bool,
     },
     /// The authenticated viewer asks this host to install the newest rDesk
     /// release immediately. Hosts without a self-update path ignore it or
@@ -832,13 +841,31 @@ mod tests {
                 .unwrap();
         match start {
             ClientMsg::Start {
-                file_v2, file_v3, ..
+                file_v2,
+                file_v3,
+                view_only,
+                ..
             } => {
                 assert!(!file_v2);
                 assert!(!file_v3);
+                assert!(!view_only);
             }
             _ => panic!("expected start"),
         }
+        let view_only_start: ClientMsg = serde_json::from_str(
+            r#"{"t":"start","fps":30,"quality":60,"maxWidth":1600,"viewOnly":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            view_only_start,
+            ClientMsg::Start { view_only: true, .. }
+        ));
+        let view_only_toggle: ClientMsg =
+            serde_json::from_str(r#"{"t":"set_view_only","enabled":true}"#).unwrap();
+        assert!(matches!(
+            view_only_toggle,
+            ClientMsg::SetViewOnly { enabled: true }
+        ));
     }
 
     #[test]

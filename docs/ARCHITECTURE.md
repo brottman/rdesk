@@ -259,7 +259,8 @@ message and falls back to JPEG if H.264 decoding is unavailable.
 9. The writer encrypts JSON and frames and writes them to the TCP socket. A control
    channel is prioritized over frames, and partial-negotiated frames carry the crop header.
 10. Once per second the host emits `Stats` (frames sent, kbps, output dimensions, input
-    state) and updates its UI status and host banner.
+    state) and updates its UI status. The host banner is shown only while the viewer has
+    control and is hidden for view-only sessions.
 11. Incoming JSON events update the live settings or drive `InputState` (mouse/keyboard).
     Input injection is gated by the host's `allow_input` atomic. A `Clipboard` message
     replaces the remote clipboard with the viewer's text; a 700 ms host timer sends the

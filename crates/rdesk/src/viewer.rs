@@ -239,6 +239,7 @@ pub fn start(
     config: Config,
     resume_token: Option<String>,
     tools_only: bool,
+    view_only: bool,
 ) -> (ViewerHandle, mpsc::UnboundedReceiver<ViewerEvent>) {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let (command_tx, command_rx) = mpsc::unbounded_channel();
@@ -270,6 +271,7 @@ pub fn start(
                     &config,
                     resume_token.as_deref(),
                     tools_only,
+                    view_only,
                     command_rx,
                     event_tx.clone(),
                     thread_cancel.clone(),
@@ -360,6 +362,7 @@ async fn run_viewer(
     config: &Config,
     resume_token: Option<&str>,
     tools_only: bool,
+    view_only: bool,
     mut commands: mpsc::UnboundedReceiver<ViewerCommand>,
     events: mpsc::UnboundedSender<ViewerEvent>,
     cancel: CancellationToken,
@@ -433,6 +436,7 @@ async fn run_viewer(
             video: true,
             file_v2: true,
             file_v3: hello.file_transfer_v3,
+            view_only,
         };
         write_client_message(&mut writer, &channel, &start).await?;
     }

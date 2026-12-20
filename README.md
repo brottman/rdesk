@@ -93,14 +93,16 @@ lock/sign-in screen and follow the active desktop session.
   turns amber to make the mode unmistakable. The host always accepts
   primary-viewer control; secondary viewers on a multi-viewer host remain
   view-only.
-- **Host connection window**: while any authenticated remote session is active —
-  full control, view-only, or sessionless CLI/files tools — the host desktop shows
-  a small always-on-top rDesk window identifying the connected peer and whether it
-  has full control or is view-only. It ignores mouse clicks so it never blocks
-  local work or remote input, hides when the session ends, and stays visible even
-  when the host rDesk window is minimized, hidden in the tray, or occluded. On
-  Windows the installed service's session agent draws this banner itself, so it
-  appears even when the rDesk UI is not running.
+- **Host connection window**: while a controlling remote session is active — a
+  full-control screen session or sessionless CLI/files tools — the host desktop
+  shows a small always-on-top **Remote control active** window identifying the
+  connected peer. View-only sessions are silent on the host: no banner appears
+  when the primary viewer connects in view-only mode, switches to view-only, or
+  when only secondary view-only viewers remain. The window ignores mouse clicks so
+  it never blocks local work or remote input, hides when control ends, and stays
+  visible even when the host rDesk window is minimized, hidden in the tray, or
+  occluded. On Windows the installed service's session agent draws this banner
+  itself, so it appears even when the rDesk UI is not running.
 - **Remote host updates**: when remote update mode is active, Home shows the
   **Relay** tab with one-click **Update** controls over relay hosts running an
   older version than the latest GitHub-published release. Clicking **Update**
@@ -748,7 +750,8 @@ Windows-only.
   the installed service's console-session agent draws the native always-on-top
   click-through banner itself, so it appears even without the rDesk UI. On Linux
   the banner is owned by the rDesk UI process; a headless `rdesk --linux-daemon`
-  host has no floating window even though the session is active.
+  host has no floating window even though the session is active. It is hidden for
+  view-only sessions on both hosts.
 - **The Linux host service is path- and permission-bound.** `rdesk --linux-daemon`
   needs systemd-logind for pre-login session discovery and spawns helpers as the
   active session user. Service-mode approval prompts are denied; use the host

@@ -92,9 +92,11 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   secure desktop, so there the panel only types into the current desktop.
 - Host presence banner: the console-session agent draws its own native
   always-on-top, click-through **Remote control active** banner over the active
-  desktop while a screen or tools session is active, including view-only
-  sessions. It does not depend on the rDesk UI process and disappears when the
-  agent's session ends.
+  desktop while a screen or tools session has control. View-only sessions stay
+  silent: the banner is hidden/not shown when the primary viewer is in view-only
+  mode, when only secondary view-only viewers remain, and the primary agent
+  reports that visibility to the service UI. It does not depend on the rDesk UI
+  process and disappears when the agent's session ends.
 - Host settings are editable while the service is running. The app sends the
   full config; the service validates and persists it, and returns
   `restart_required` for port/relay/ID changes. Settings prompts before
