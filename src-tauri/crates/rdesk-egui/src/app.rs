@@ -1714,7 +1714,11 @@ pub struct RdeskApp {
     toasts: Vec<Toast>,
     next_toast_id: u64,
     applied_fullscreen: bool,
-    maximize_after_frames: u8,
+    window_title: String,
+    latest_published_version: String,
+    published_version_checking: bool,
+    published_rx: Option<mpsc::UnboundedReceiver<Result<String, String>>>,
+    close_for_update: bool,
 }
 
 impl RdeskApp {
@@ -1766,6 +1770,7 @@ impl RdeskApp {
         if let Some(host) = service_config.as_ref() {
             apply_service_config(&mut config, host);
         }
+        let latest_published_version = config.latest_published_version.clone();
         let mut app = Self {
             config,
             instance: None,
@@ -1860,7 +1865,11 @@ impl RdeskApp {
             toasts: Vec::new(),
             next_toast_id: 1,
             applied_fullscreen: false,
-            maximize_after_frames: 2,
+            window_title: "rDesk".to_string(),
+            latest_published_version,
+            published_version_checking: false,
+            published_rx: None,
+            close_for_update: false,
         };
         if let Some(instance) = instance {
             instance.attach_context(&cc.egui_ctx);
@@ -1887,6 +1896,7 @@ impl RdeskApp {
         if !app.config.master_password_set {
             app.open_master_dialog_setup();
         }
+        app.refresh_published_version();
         app.update_tray();
         app
     }
@@ -1929,7 +1939,62 @@ impl RdeskApp {
             || self.relay_loading
             || self.update_checking
             || self.update_installing
+            || self.published_version_checking
             || self.host_connected
+    }
+
+    fn comparison_version(&self) -> String {
+        let published = self.latest_published_version.trim();
+        if published.is_empty() {
+            rdesk_core::APP_VERSION.to_string()
+        } else {
+            published.to_string()
+        }
+    }
+
+    fn remember_published_version(&mut self, version: &str) {
+        let version = version.trim().trim_start_matches(['v', 'V']).to_string();
+        if version.is_empty() || version == self.latest_published_version {
+            return;
+        }
+        self.latest_published_version = version.clone();
+        if self.config.latest_published_version != version {
+            self.config.latest_published_version = version;
+            self.save_config();
+        }
+    }
+
+    fn refresh_published_version(&mut self) {
+        if self.published_version_checking {
+            return;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.published_rx = Some(rx);
+        self.published_version_checking = true;
+        std::thread::spawn(move || {
+            let result = updates::latest_published_version();
+            let _ = tx.send(result);
+        });
+    }
+
+    fn process_published_version_event(&mut self) {
+        let mut result = None;
+        if let Some(rx) = self.published_rx.as_mut() {
+            match rx.try_recv() {
+                Ok(value) => result = Some(value),
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    result = Some(Err("The release check stopped unexpectedly".to_string()));
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(result) = result {
+            self.published_rx = None;
+            self.published_version_checking = false;
+            if let Ok(version) = result {
+                self.remember_published_version(&version);
+            }
+        }
     }
 
     fn update_tray(&mut self) {
@@ -2143,6 +2208,7 @@ impl RdeskApp {
 
         self.process_service_events(ctx);
         self.process_update_events(ctx);
+        self.process_published_version_event();
 
         let tray_actions: Vec<TrayAction> = self
             .tray
@@ -2403,6 +2469,7 @@ impl RdeskApp {
                     self.update_checking = false;
                     match result {
                         Ok(check) => {
+                            self.remember_published_version(&check.latest_version);
                             if !check.available {
                                 self.update_check = None;
                                 self.toast_success("rDesk is up to date");
@@ -2526,19 +2593,14 @@ impl RdeskApp {
             return;
         };
         let id = self.config.id.clone();
+        let host_port = self.host_port.unwrap_or(self.config.host_port);
         let (tx, rx) = mpsc::unbounded_channel();
         self.relay_check_rx = Some(rx);
         self.relay_checking = true;
         self.relay_check_error = None;
         self.relay_check_ok = None;
         std::thread::spawn(move || {
-            let result = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime.block_on(rdesk_core::relay::check(&config, &id)),
-                Err(err) => Err(format!("Could not start the relay check: {err}")),
-            };
+            let result = relay_check_and_register(config, id, host_port);
             let _ = tx.send(result);
         });
     }
@@ -2573,6 +2635,7 @@ impl RdeskApp {
             return;
         };
         let id = self.config.id.clone();
+        let host_port = self.config.host_port;
         let (tx, rx) = mpsc::unbounded_channel();
         self.relay_dialog_error = None;
         self.relay_check_rx = Some(rx);
@@ -2580,13 +2643,7 @@ impl RdeskApp {
         self.relay_check_error = None;
         self.relay_check_ok = None;
         std::thread::spawn(move || {
-            let result = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime.block_on(rdesk_core::relay::check(&config, &id)),
-                Err(err) => Err(format!("Could not start the relay check: {err}")),
-            };
+            let result = relay_check_and_register(config, id, host_port);
             let _ = tx.send(result);
         });
     }
@@ -3382,6 +3439,10 @@ impl RdeskApp {
                 HostEvent::ApprovalClosed(request_id) => {
                     self.approvals
                         .retain(|approval| approval.request_id != request_id);
+                }
+                HostEvent::UpdateInstalling(message) => {
+                    self.logs.push(format!("remote update: {message}"));
+                    self.close_for_update = true;
                 }
             }
         }
@@ -4891,12 +4952,13 @@ impl RdeskApp {
     }
 
     fn update_all_relay_hosts(&mut self) {
+        let comparison = self.comparison_version();
         let devices: Vec<RelayDevice> = self
             .relay_devices
             .iter()
             .filter(|device| {
                 device.id != self.config.id
-                    && device_needs_update(device)
+                    && device_needs_update(device, &comparison)
                     && !self.updating_hosts.contains(&device.id)
             })
             .cloned()
@@ -4959,6 +5021,7 @@ impl RdeskApp {
                         false,
                     );
                     if self.remote_update_enabled {
+                        self.refresh_published_version();
                         self.refresh_relay_devices();
                     }
                 }
@@ -5638,6 +5701,18 @@ impl RdeskApp {
                     true
                 });
             });
+        }
+    }
+
+    fn sync_window_title(&mut self, ctx: &egui::Context) {
+        let desired = if self.view_only_mode {
+            "rDesk — View Only"
+        } else {
+            "rDesk"
+        };
+        if self.window_title != desired {
+            self.window_title = desired.to_string();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired.to_string()));
         }
     }
 
@@ -6880,6 +6955,7 @@ impl RdeskApp {
     }
 
     fn relay_hosts_list(&mut self, ui: &mut Ui) {
+        let comparison = self.comparison_version();
         let devices: Vec<RelayDevice> = self
             .relay_devices
             .iter()
@@ -6888,7 +6964,7 @@ impl RdeskApp {
             .collect();
         let updateable = devices
             .iter()
-            .filter(|device| device_needs_update(device))
+            .filter(|device| device_needs_update(device, &comparison))
             .count();
         let mut refresh = false;
         let mut update_all = false;
@@ -6988,7 +7064,7 @@ impl RdeskApp {
                 };
                 let detail = format!("{} · via relay{version}", format_id(&device.id));
                 let updating = self.updating_hosts.contains(&device.id);
-                let needs_update = device_needs_update(device);
+                let needs_update = device_needs_update(device, &comparison);
                 let update_label = if updating {
                     Some("Updating…".to_string())
                 } else if needs_update {
@@ -9522,7 +9598,9 @@ impl RdeskApp {
         match self.active_tab {
             Some(TabId::Session(id)) => {
                 if let Some(index) = self.sessions.iter().position(|session| session.id == id) {
-                    let action = draw_viewer_session(ui, ctx, &mut self.sessions[index]);
+                    let comparison = self.comparison_version();
+                    let action =
+                        draw_viewer_session(ui, ctx, &mut self.sessions[index], &comparison);
                     match action {
                         ViewerAction::Close => self.close_session(id),
                         ViewerAction::None => {}
@@ -9708,16 +9786,15 @@ impl eframe::App for RdeskApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.maximize_after_frames > 0 {
-            self.maximize_after_frames -= 1;
-            if self.maximize_after_frames == 0 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-            } else {
-                ctx.request_repaint();
-            }
-        }
+        crate::apply_opaque_title_bar();
         self.process_external_events(ctx);
         self.process_host_events();
+        if self.close_for_update {
+            self.close_for_update = false;
+            self.quitting = true;
+            self.toast_success("Update installer started — rDesk will reopen automatically");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.process_pending_events();
         self.process_pending_wakes();
         self.process_session_events();
@@ -9729,6 +9806,7 @@ impl eframe::App for RdeskApp {
         self.persist_session_preferences();
         self.handle_hidden_hotkeys(ctx);
         self.handle_viewer_hotkeys(ctx);
+        self.sync_window_title(ctx);
         self.sync_fullscreen(ctx);
         if self.remote_update_enabled
             && self.page == Page::Home
@@ -9796,6 +9874,25 @@ impl eframe::App for RdeskApp {
         self.toasts(&ctx);
         self.connection_indicator(&ctx);
     }
+}
+
+fn relay_check_and_register(
+    config: rdesk_core::relay::RelayConfig,
+    id: String,
+    host_port: u16,
+) -> Result<rdesk_core::relay::RelayCheck, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("Could not start the relay check: {err}"))?;
+    runtime.block_on(async move {
+        let check = rdesk_core::relay::check(&config, &id).await?;
+        if check.online {
+            return Ok(check);
+        }
+        let _ = rdesk_core::relay::test_registration(&config, &id, host_port).await?;
+        Ok(check)
+    })
 }
 
 fn block_on_service<T, F>(future: F) -> Result<T, String>
@@ -11115,6 +11212,7 @@ fn draw_viewer_statusbar(
     ui: &mut Ui,
     ctx: &egui::Context,
     session: &mut ViewerSession,
+    comparison_version: &str,
 ) -> ViewerAction {
     let status_rect = ui.max_rect();
     let center_y = status_rect.center().y;
@@ -11235,7 +11333,7 @@ fn draw_viewer_statusbar(
     }
     if let Some(hello) = session.hello.as_ref() {
         if !hello.host_version.trim().is_empty() {
-            let health = version_health(&hello.host_version, rdesk_core::APP_VERSION);
+            let health = version_health(&hello.host_version, comparison_version);
             let color = match health {
                 VersionHealth::Current => base,
                 VersionHealth::Warning => Color32::from_rgb(240, 184, 90),
@@ -11326,6 +11424,7 @@ fn draw_viewer_session(
     ui: &mut Ui,
     ctx: &egui::Context,
     session: &mut ViewerSession,
+    comparison_version: &str,
 ) -> ViewerAction {
     let is_view_only = session.view_only;
     let time = ui.input(|input| input.time);
@@ -11618,7 +11717,7 @@ fn draw_viewer_session(
         .allocate_ui_with_layout(
             egui::vec2(available.x.max(1.0), status_h),
             Layout::top_down(Align::Min),
-            |ui| draw_viewer_statusbar(ui, ctx, session),
+            |ui| draw_viewer_statusbar(ui, ctx, session, comparison_version),
         )
         .inner;
     if status_action != ViewerAction::None {
@@ -15040,8 +15139,8 @@ fn is_older_version(version: &str, current: &str) -> bool {
     false
 }
 
-fn device_needs_update(device: &RelayDevice) -> bool {
-    !device.version.trim().is_empty() && is_older_version(&device.version, rdesk_core::APP_VERSION)
+fn device_needs_update(device: &RelayDevice, current: &str) -> bool {
+    !device.version.trim().is_empty() && is_older_version(&device.version, current)
 }
 
 fn monitor_label(monitor: &Monitor) -> String {
@@ -15188,5 +15287,19 @@ mod tests {
         assert!(config.auto_start);
         assert_eq!(config.viewer_preset, "quality");
         assert!(!config.minimize_to_tray);
+    }
+
+    #[test]
+    fn published_version_drives_remote_update_comparison() {
+        let device = RelayDevice {
+            id: "123456789".to_string(),
+            name: "Host".to_string(),
+            version: "0.4.50".to_string(),
+            addrs: Vec::new(),
+            busy: false,
+        };
+        assert!(device_needs_update(&device, "0.4.60"));
+        assert!(!device_needs_update(&device, "0.4.50"));
+        assert!(!device_needs_update(&device, "0.4.40"));
     }
 }

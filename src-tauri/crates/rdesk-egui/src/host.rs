@@ -36,6 +36,7 @@ pub enum HostEvent {
         decision: oneshot::Sender<bool>,
     },
     ApprovalClosed(String),
+    UpdateInstalling(String),
 }
 
 #[derive(Clone)]
@@ -203,8 +204,42 @@ impl HostEvents for ChannelHostEvents {
             .send(HostEvent::ApprovalClosed(request_id.to_string()));
     }
 
+    fn request_update(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let tx = self.tx.clone();
+            std::thread::spawn(move || match crate::updates::install_remote_update() {
+                Ok(message) => {
+                    let _ = tx.send(HostEvent::Log(format!("remote update: {message}")));
+                    let _ = tx.send(HostEvent::UpdateInstalling(message));
+                }
+                Err(err) => {
+                    let _ = tx.send(HostEvent::Log(format!("remote update failed: {err}")));
+                    let _ = tx.send(HostEvent::Error(format!("Remote update failed: {err}")));
+                }
+            });
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            Err(
+                "This host cannot self-update on this platform; update rDesk with its package manager"
+                    .to_string(),
+            )
+        }
+    }
+
     fn request_restart(&self) -> Result<(), String> {
         rdesk_core::power::request_restart()
+    }
+
+    fn request_windows_update(&self) -> Result<String, String> {
+        let message =
+            "Windows Update requires the installed rDesk Windows service on this host".to_string();
+        let _ = self.tx.send(HostEvent::Log(format!(
+            "Windows Update rejected: {message}"
+        )));
+        Err(message)
     }
 }
 

@@ -65,6 +65,10 @@ pub struct EguiConfig {
     pub master_password_set: bool,
     /// SHA-256 hex of the baked master password that was last applied.
     pub master_password_seed: String,
+    /// Latest GitHub-published release version, remembered as an offline
+    /// fallback for remote-update comparisons.
+    #[serde(default)]
+    pub latest_published_version: String,
     pub viewer_preset: String,
     pub relay_url: String,
     pub relay_secret: String,
@@ -106,6 +110,7 @@ impl Default for EguiConfig {
             minimize_to_tray: true,
             master_password_set: baked_master.is_some(),
             master_password_seed: baked_master.map(sha256_hex).unwrap_or_default(),
+            latest_published_version: String::new(),
             viewer_preset: "balanced".to_string(),
             relay_url,
             relay_secret,
@@ -142,6 +147,13 @@ impl EguiConfig {
         if self.monitor_index > 128 {
             self.monitor_index = 0;
         }
+        self.latest_published_version = self
+            .latest_published_version
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .chars()
+            .take(32)
+            .collect();
         if !matches!(
             self.viewer_preset.as_str(),
             "speed" | "balanced" | "quality"

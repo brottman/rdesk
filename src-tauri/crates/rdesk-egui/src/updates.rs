@@ -147,6 +147,25 @@ pub fn check_for_update() -> Result<UpdateCheck, String> {
     })
 }
 
+/// Latest published release version, without prompting an install.
+pub fn latest_published_version() -> Result<String, String> {
+    Ok(check_for_update()?.latest_version)
+}
+
+/// Check GitHub, download and verify the newest installer, then start it.
+/// Used by the authenticated viewer's one-click remote host update request.
+pub fn install_remote_update() -> Result<String, String> {
+    let check = check_for_update()?;
+    if !check.available {
+        return Err(format!(
+            "rDesk {} is already up to date",
+            check.current_version
+        ));
+    }
+    download_and_launch(&check)?;
+    Ok(format!("Installing rDesk {}", check.latest_version))
+}
+
 pub fn update_folder() -> Result<PathBuf, String> {
     let config = crate::config::config_path();
     let base = config

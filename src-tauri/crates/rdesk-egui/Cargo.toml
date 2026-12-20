@@ -23,6 +23,7 @@ eframe = { version = "0.37", default-features = false, features = [
     "wayland",
     "x11",
     "clipboard",
+    "persistence",
 ] }
 egui = "0.37"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
@@ -35,6 +36,7 @@ aes-gcm = "0.10"
 rand = "0.8"
 openh264 = "0.9"
 rfd = "0.15"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.10"
 ureq = "2"
 tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }
@@ -49,4 +51,5 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Services",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Dwm",
 ] }
