@@ -22,12 +22,14 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW,
-    HWND_TOPMOST, LWA_ALPHA, MSG, SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, LWA_ALPHA, MSG,
+    SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const CLASS_NAME: &str = "rDeskConnectionBanner";
@@ -37,6 +39,8 @@ const MARGIN: i32 = 18;
 const WM_INDICATOR_SHOW: u32 = WM_APP + 1;
 const WM_INDICATOR_REFRESH: u32 = WM_APP + 2;
 const WM_INDICATOR_HIDE: u32 = WM_APP + 3;
+const TOPMOST_TIMER_ID: usize = 1;
+const TOPMOST_INTERVAL_MS: u32 = 1000;
 
 #[derive(Clone, Default)]
 struct BannerState {
@@ -240,6 +244,7 @@ unsafe extern "system" fn banner_wnd_proc(
         }
         WM_INDICATOR_SHOW => {
             show_banner(hwnd);
+            let _ = SetTimer(hwnd, TOPMOST_TIMER_ID, TOPMOST_INTERVAL_MS, None);
             0
         }
         WM_INDICATOR_REFRESH => {
@@ -247,7 +252,14 @@ unsafe extern "system" fn banner_wnd_proc(
             0
         }
         WM_INDICATOR_HIDE => {
+            let _ = KillTimer(hwnd, TOPMOST_TIMER_ID);
             ShowWindow(hwnd, SW_HIDE);
+            0
+        }
+        WM_TIMER if wparam == TOPMOST_TIMER_ID => {
+            if IsWindowVisible(hwnd) != 0 {
+                enforce_banner_topmost(hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            }
             0
         }
         WM_CLOSE => {
@@ -262,6 +274,25 @@ unsafe extern "system" fn banner_wnd_proc(
     }
 }
 
+unsafe fn enforce_banner_topmost(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    extra_flags: u32,
+) {
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        x,
+        y,
+        width,
+        height,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW | extra_flags,
+    );
+}
+
 unsafe fn show_banner(hwnd: HWND) {
     let mut work = RECT {
         left: 0,
@@ -272,16 +303,12 @@ unsafe fn show_banner(hwnd: HWND) {
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, 0);
     let x = (work.right - WIDTH - MARGIN).max(work.left);
     let y = (work.bottom - HEIGHT - MARGIN).max(work.top);
-    let _ = SetWindowPos(
-        hwnd,
-        HWND_TOPMOST,
-        x,
-        y,
-        WIDTH,
-        HEIGHT,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-    );
+    // Show first, then place explicitly as topmost. Some Windows shells leave a
+    // newly shown SW_SHOWNOACTIVATE window at the bottom of the normal z-order
+    // even when WS_EX_TOPMOST was present at creation.
     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    enforce_banner_topmost(hwnd, x, y, WIDTH, HEIGHT, 0);
+    enforce_banner_topmost(hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
     let _ = InvalidateRect(hwnd, null(), 1);
 }
 

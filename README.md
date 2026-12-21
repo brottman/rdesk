@@ -104,7 +104,8 @@ lock/sign-in screen and follow the active desktop session.
   it never blocks local work or remote input, hides when control ends, and stays
   visible even when the host rDesk window is minimized, hidden in the tray, or
   occluded. On Windows the installed service's session agent draws this banner
-  itself, so it appears even when the rDesk UI is not running.
+  itself, so it appears even when the rDesk UI is not running, and keeps
+  reasserting its always-on-top window level while visible.
 - **Remote host updates**: when remote update mode is active, Home shows the
   **Relay** tab with one-click **Update** controls over relay hosts running an
   older version than the latest GitHub-published release. Clicking **Update**

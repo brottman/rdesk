@@ -92,7 +92,10 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   secure desktop, so there the panel only types into the current desktop.
 - Host presence banner: the console-session agent draws its own native
   always-on-top, click-through **Remote control active** banner over the active
-  desktop while a screen or tools session has control. View-only sessions stay
+  desktop while a screen or tools session has control. The agent reasserts its
+  `HWND_TOPMOST` z-order after showing and once per second while visible so a
+  newly shown inactive window cannot remain below normal desktop windows.
+  View-only sessions stay
   silent: the banner is hidden/not shown when the primary viewer is in view-only
   mode, when only secondary view-only viewers remain, and the primary agent
   reports that visibility to the service UI. It does not depend on the rDesk UI
