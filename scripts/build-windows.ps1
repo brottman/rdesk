@@ -15,9 +15,8 @@ publish it as rdesk-<version>.exe. Pass -OutFile to write somewhere else.
 Requires Windows with the Rust toolchain and makensis (found on PATH, in a
 standard NSIS installation, or in a bundled NSIS tool folder under
 %LOCALAPPDATA%). The installer uses the relaunch helper in
-scripts/nsis/relaunch-user.ps1 to start the app as the signed-in user after
-desktop self-updates (`/R`) or from the finish page; host updates omit `/R` and
-never open the GUI on the host.
+scripts/nsis/relaunch-user.ps1 only from the interactive finish page; silent
+updates never reopen the GUI on the host or viewer.
 #>
 [CmdletBinding()]
 param(

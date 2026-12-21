@@ -66,10 +66,9 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
 - Updates with the per-machine installer: the app still downloads over HTTP
   and verifies SHA-256, then launches the setup through `ShellExecuteW` with
   the `runas` verb (a plain `CreateProcess` fails with 740 once the manifest
-  requires elevation). Desktop self-updates use `/S /UPDATE /R` and relaunch the
-  app as the signed-in user; host updates (service/agent and remote update
-  requests) use `/S /UPDATE` and restart the service without opening the GUI on
-  the host. The UI pipe now also allows interactive users and rejects non-console
+  requires elevation). All updates use `/S /UPDATE` and never relaunch the GUI;
+  host updates restart the service, and desktop updates stay closed until the
+  user reopens rDesk. The UI pipe now also allows interactive users and rejects non-console
   sessions, and the app retries the pipe after an update restart and re-reads
   service state; verified that the relaunched app reconnects and streams
   status/stats.
@@ -460,9 +459,8 @@ Implemented:
   design; the per-user AppData viewer config is untouched.
 - `install_update` launches the downloaded setup with `ShellExecuteW`/`runas`
   so Windows shows the elevation prompt; `CreateProcess` would fail with
-  error 740. Host updates run `/S /UPDATE` and restart the service without
-  opening the GUI; desktop self-updates add `/R` to relaunch the app through
-  `RunAsUser` (not elevated).
+  error 740. Updates run `/S /UPDATE` and never reopen the GUI; the installer
+  ignores `/R` in update mode.
 - Upgrading from 0.1.9 or earlier: those builds launched the installer with
   `CreateProcess`, which Windows refuses for the per-machine setup (error 740)
   and never shows UAC. `scripts/bridge-installer.nsi` (publish with `-Bridge`)

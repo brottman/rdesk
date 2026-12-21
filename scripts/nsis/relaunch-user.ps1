@@ -3,9 +3,9 @@ param(
     [string]$Arguments = ''
 )
 
-# Installed updates may run in the SYSTEM service session, where starting the
-# GUI directly would either fail to show a desktop or launch elevated. Start it
-# once through Task Scheduler with the signed-in console user's token instead.
+# The interactive installer finish page may request the GUI. Start it once
+# through Task Scheduler with the signed-in console user's token instead.
+# Silent updates do not invoke this helper.
 $ErrorActionPreference = 'Stop'
 $user = $null
 try {

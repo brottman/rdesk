@@ -135,8 +135,8 @@ Section "Install rDesk" SecInstall
   DeleteRegKey HKLM "${MANUKEY}"
   DeleteRegKey HKCU "${MANUKEY}"
 
-  ; Keep the relaunch helper available for the finish-page Run button and the
-  ; silent /R update callback.
+  ; Keep the relaunch helper available only for the interactive finish page.
+  ; Update mode never relaunches the GUI.
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File "/oname=relaunch-user.ps1" "${RELAUNCH_SCRIPT}"
@@ -177,8 +177,9 @@ Section "Install rDesk" SecInstall
 SectionEnd
 
 Function .onInstSuccess
-  ; Silent/passive updates pass /R to relaunch the new build once the old GUI
-  ; process has been replaced. Run it as the signed-in user, not as SYSTEM.
+  ; Never reopen the GUI from an update. Older services passed /R with
+  ; /S /UPDATE; ignore it so an update can never pop rDesk open on the host
+  ; desktop. Only the interactive finish page (handled above) starts the app.
   IfSilent restart_check
   ${If} $PassiveMode = 1
     Goto restart_check
@@ -186,6 +187,9 @@ Function .onInstSuccess
   Return
 
   restart_check:
+  ${If} $UpdateMode = 1
+    Return
+  ${EndIf}
   ${GetOptions} $CMDLINE "/R" $0
   ${IfNot} ${Errors}
     StrCpy $1 ""

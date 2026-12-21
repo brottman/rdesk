@@ -1623,10 +1623,7 @@ enum UpdateUiEvent {
         auto_install: bool,
         result: Result<UpdateCheck, String>,
     },
-    DirectInstall {
-        relaunch: bool,
-        result: Result<std::path::PathBuf, String>,
-    },
+    DirectInstall(Result<std::path::PathBuf, String>),
 }
 
 enum ApprovalDecision {
@@ -2202,13 +2199,13 @@ impl RdeskApp {
         });
     }
 
-    fn spawn_direct_update(&mut self, check: UpdateCheck, relaunch: bool) {
+    fn spawn_direct_update(&mut self, check: UpdateCheck) {
         let (tx, rx) = mpsc::unbounded_channel();
         self.update_ui_rx = Some(rx);
         self.update_installing = true;
         std::thread::spawn(move || {
-            let result = updates::download_and_install(&check, relaunch);
-            let _ = tx.send(UpdateUiEvent::DirectInstall { relaunch, result });
+            let result = updates::download_and_install(&check);
+            let _ = tx.send(UpdateUiEvent::DirectInstall(result));
         });
     }
 
@@ -2245,7 +2242,7 @@ impl RdeskApp {
                     let _ = tx.send(ServiceEvent::UpdateInstallResult(result));
                 });
             } else {
-                self.spawn_direct_update(check, true);
+                self.spawn_direct_update(check);
             }
         }
     }
@@ -2498,7 +2495,7 @@ impl RdeskApp {
                             true,
                         );
                         if let Some(check) = self.update_check.clone() {
-                            self.spawn_direct_update(check, false);
+                            self.spawn_direct_update(check);
                         } else {
                             self.update_installing = false;
                         }
@@ -2552,16 +2549,14 @@ impl RdeskApp {
                         }
                     }
                 }
-                UpdateUiEvent::DirectInstall { relaunch, result } => {
+                UpdateUiEvent::DirectInstall(result) => {
                     self.update_installing = false;
                     match result {
                         Ok(_) => {
                             self.update_dialog_open = false;
-                            self.toast_success(if relaunch {
-                                "Update installer started — rDesk will reopen automatically"
-                            } else {
-                                "Update installer started — the host will update without reopening the GUI"
-                            });
+                            self.toast_success(
+                                "Update installer started — rDesk will stay closed until reopened",
+                            );
                             self.quitting = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
