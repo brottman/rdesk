@@ -769,10 +769,18 @@ Windows-only.
 - **Texture updates and idle repaint:** dirty-region crops update only the
   changed texture rectangles (`TextureHandle::set_partial`) instead of
   rebuilding and uploading the whole canvas, and opaque captured frames use a
-  direct premultiplied upload. Hidden tabs stream at 5 fps and skip GPU uploads
-  until reselected; viewer/host events wake egui immediately, and the fast UI
-  tick is reserved for spinners, reconnects, and first-frame waits instead of
-  running continuously during an idle connected desktop.
+  direct premultiplied upload. Crops decoded in the same UI tick are batched
+  into one set of merged texture updates, and replaced canvases/crop buffers
+  are recycled through a bounded per-session RGBA buffer pool. Hidden tabs
+  stream at 5 fps and skip GPU uploads until reselected; viewer/host events
+  wake egui immediately, and the fast UI tick is reserved for spinners,
+  reconnects, and first-frame waits instead of running continuously during an
+  idle connected desktop.
+- **Viewer telemetry:** the FPS tooltip shows host capture/encode time, viewer
+  JPEG and H.264 decode time, UI prepare time, decoder queue drops, resyncs,
+  and keyframe requests. A compact periodic line is printed to stderr while an
+  active stream is running so software-decode cost can be measured before
+  deciding on hardware decoding.
 - **UAC secure desktop, the lock screen, and some protected content cannot be
   captured by the portable host.** The installed service agent (desktop-following
   DXGI/GDI) can capture them.

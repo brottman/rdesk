@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -26,6 +26,7 @@ use rdesk_core::protocol::{
 use rdesk_core::relay::{self, RelayDevice};
 use rdesk_core::{discovery, util};
 
+use crate::buffers::BufferPool;
 use crate::config::Config;
 
 #[derive(Debug, Clone)]
@@ -58,6 +59,13 @@ pub struct ViewerHello {
     pub tools: bool,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct VideoQueueMetrics {
+    pub queue_drops: u64,
+    pub resyncs: u64,
+    pub keyframe_requests: u64,
+}
+
 #[derive(Debug)]
 pub enum ViewerEvent {
     ApprovalCode(String),
@@ -67,7 +75,9 @@ pub enum ViewerEvent {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
+        decode_ms: f32,
     },
+    VideoQueue(VideoQueueMetrics),
     VideoMode {
         enabled: bool,
         codec: String,
@@ -146,6 +156,7 @@ impl EventSender {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum VideoJob {
     Mode {
         enabled: bool,
@@ -210,11 +221,13 @@ impl VideoQueue {
         Ok(())
     }
 
-    fn clear_frames(&self) {
+    fn clear_frames(&self) -> usize {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        let before = state.jobs.len();
         state
             .jobs
             .retain(|queued| !matches!(queued, VideoJob::Frame(_)));
+        before - state.jobs.len()
     }
 
     fn pop(&self) -> Option<VideoJob> {
@@ -236,6 +249,51 @@ impl VideoQueue {
         state.jobs.clear();
         self.wake.notify_all();
     }
+}
+
+#[derive(Default)]
+struct VideoReaderState {
+    /// Waiting for the next keyframe after a queue overflow or reference gap.
+    resync_waiting: bool,
+    metrics: VideoQueueMetrics,
+}
+
+/// Feed one H.264 record into the bounded decoder mailbox. Returns whether a
+/// fresh keyframe was requested and whether the diagnostic counters changed.
+fn queue_video_record(
+    queue: &VideoQueue,
+    data: Vec<u8>,
+    state: &mut VideoReaderState,
+    limit: usize,
+) -> (bool, bool) {
+    let is_keyframe = data.len() >= 5 && data[4] & VIDEO_FLAG_KEYFRAME != 0;
+    if state.resync_waiting && !is_keyframe {
+        state.metrics.queue_drops = state.metrics.queue_drops.saturating_add(1);
+        return (false, true);
+    }
+    if is_keyframe {
+        state.resync_waiting = false;
+    }
+    if let Err(VideoJob::Frame(data)) = queue.push_frame(VideoJob::Frame(data), limit) {
+        let cleared = queue.clear_frames();
+        queue.push_control(VideoJob::Resync);
+        state.metrics.resyncs = state.metrics.resyncs.saturating_add(1);
+        if is_keyframe {
+            state.resync_waiting = false;
+            state.metrics.queue_drops =
+                state.metrics.queue_drops.saturating_add(cleared as u64);
+            let _ = queue.push_frame(VideoJob::Frame(data), limit);
+            return (false, true);
+        }
+        state.metrics.queue_drops = state
+            .metrics
+            .queue_drops
+            .saturating_add(cleared as u64 + 1);
+        state.resync_waiting = true;
+        state.metrics.keyframe_requests = state.metrics.keyframe_requests.saturating_add(1);
+        return (true, true);
+    }
+    (false, false)
 }
 
 pub enum ViewerCommand {
@@ -316,6 +374,7 @@ pub struct ViewerHandle {
     cancel: CancellationToken,
     commands: mpsc::UnboundedSender<ViewerCommand>,
     gate: Arc<FlowGate>,
+    buffer_pool: Arc<BufferPool>,
 }
 
 impl ViewerHandle {
@@ -332,6 +391,10 @@ impl ViewerHandle {
             commands: self.commands.clone(),
             gate: self.gate.clone(),
         }
+    }
+
+    pub fn buffer_pool(&self) -> Arc<BufferPool> {
+        self.buffer_pool.clone()
     }
 
     pub fn stop(&mut self) {
@@ -374,7 +437,9 @@ pub fn start(
     view_only: bool,
     background: bool,
     wake: Option<egui::Context>,
+    buffer_pool: Option<Arc<BufferPool>>,
 ) -> (ViewerHandle, mpsc::UnboundedReceiver<ViewerEvent>) {
+    let buffer_pool = buffer_pool.unwrap_or_else(|| Arc::new(BufferPool::new()));
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let events = EventSender {
         tx: event_tx,
@@ -388,6 +453,7 @@ pub fn start(
     match viewer_runtime() {
         Ok(runtime) => {
             let task_events = events.clone();
+            let task_pool = buffer_pool.clone();
             runtime.spawn(async move {
                 let result = run_viewer(
                     &target,
@@ -401,6 +467,7 @@ pub fn start(
                     task_events.clone(),
                     thread_cancel.clone(),
                     spawn_gate.clone(),
+                    task_pool,
                 )
                 .await;
                 if !thread_cancel.is_cancelled() {
@@ -430,6 +497,7 @@ pub fn start(
             cancel,
             commands: command_tx,
             gate,
+            buffer_pool,
         },
         event_rx,
     )
@@ -453,6 +521,7 @@ fn new_h264_decoder(generation: u16) -> Result<H264Decoder, String> {
 fn decode_h264_record(
     state: &mut H264Decoder,
     data: &[u8],
+    buffer_pool: &BufferPool,
 ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     if data.len() < VIDEO_HEADER_LEN {
         return Ok(None);
@@ -476,7 +545,7 @@ fn decode_h264_record(
     match state.decoder.decode(payload) {
         Ok(Some(yuv)) => {
             let (width, height) = yuv.dimensions();
-            let mut rgba = vec![0u8; width * height * 4];
+            let mut rgba = buffer_pool.take(width * height * 4);
             yuv.write_rgba8(&mut rgba);
             Ok(Some((width as u32, height as u32, rgba)))
         }
@@ -498,6 +567,7 @@ async fn run_viewer(
     events: EventSender,
     cancel: CancellationToken,
     gate: Arc<FlowGate>,
+    buffer_pool: Arc<BufferPool>,
 ) -> Result<(), String> {
     let mut on_approval_code = |code| {
         let _ = events.send(ViewerEvent::ApprovalCode(code));
@@ -581,6 +651,7 @@ async fn run_viewer(
         let queue = Arc::new(VideoQueue::new());
         let worker_events = events.clone();
         let worker_queue = queue.clone();
+        let worker_pool = buffer_pool.clone();
         let worker = std::thread::Builder::new()
             .name("rdesk-video-decode".to_string())
             .spawn(move || {
@@ -618,12 +689,16 @@ async fn run_viewer(
                             let Some(state) = decoder.as_mut() else {
                                 continue;
                             };
-                            match decode_h264_record(state, &data) {
+                            let started = Instant::now();
+                            let result = decode_h264_record(state, &data, &worker_pool);
+                            let decode_ms = started.elapsed().as_secs_f32() * 1000.0;
+                            match result {
                                 Ok(Some((width, height, rgba))) => {
                                     let _ = worker_events.send(ViewerEvent::VideoFrame {
                                         width,
                                         height,
                                         rgba,
+                                        decode_ms,
                                     });
                                 }
                                 Ok(None) => {}
@@ -656,7 +731,7 @@ async fn run_viewer(
     let reader_queue = video_queue.clone();
     let reader_internal = internal_tx;
     let read_task = tokio::spawn(async move {
-        let mut video_resync = false;
+        let mut video_state = VideoReaderState::default();
         loop {
             tokio::select! {
                 _ = reader_cancel.cancelled() => break,
@@ -667,31 +742,22 @@ async fn run_viewer(
                                 let _ = reader_events.send(ViewerEvent::Frame(data));
                             } else if kind == KIND_VIDEO {
                                 if let Some(queue) = reader_queue.as_ref() {
-                                    let is_keyframe = data.len() >= 5
-                                        && data[4] & VIDEO_FLAG_KEYFRAME != 0;
-                                    if video_resync && !is_keyframe {
-                                        continue;
+                                    let (request_keyframe, metrics_changed) = queue_video_record(
+                                        queue,
+                                        data,
+                                        &mut video_state,
+                                        8,
+                                    );
+                                    if request_keyframe {
+                                        let _ = reader_internal.send(
+                                            ViewerCommand::Message(
+                                                ClientMsg::RequestKeyframe,
+                                            ),
+                                        );
                                     }
-                                    if is_keyframe {
-                                        video_resync = false;
-                                    }
-                                    if let Err(VideoJob::Frame(data)) =
-                                        queue.push_frame(VideoJob::Frame(data), 8)
-                                    {
-                                        queue.clear_frames();
-                                        queue.push_control(VideoJob::Resync);
-                                        if is_keyframe {
-                                            video_resync = false;
-                                            let _ = queue
-                                                .push_frame(VideoJob::Frame(data), 8);
-                                        } else {
-                                            video_resync = true;
-                                            let _ = reader_internal.send(
-                                                ViewerCommand::Message(
-                                                    ClientMsg::RequestKeyframe,
-                                                ),
-                                            );
-                                        }
+                                    if metrics_changed {
+                                        let _ = reader_events
+                                            .send(ViewerEvent::VideoQueue(video_state.metrics));
                                     }
                                 }
                             } else if kind == KIND_JSON {
@@ -747,7 +813,7 @@ async fn run_viewer(
                                         generation,
                                     } => {
                                         if let Some(queue) = reader_queue.as_ref() {
-                                            video_resync = false;
+                                            video_state.resync_waiting = false;
                                             queue.push_control(VideoJob::Mode {
                                                 enabled,
                                                 codec,
@@ -1604,5 +1670,74 @@ pub fn modifiers(mods: egui::Modifiers) -> Mods {
         alt: mods.alt,
         shift: mods.shift,
         meta: mods.mac_cmd || mods.command,
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video_record(keyframe: bool) -> Vec<u8> {
+        let mut data = vec![0u8; VIDEO_HEADER_LEN];
+        data[0..4].copy_from_slice(&VIDEO_MAGIC.to_be_bytes());
+        data[4] = if keyframe { VIDEO_FLAG_KEYFRAME } else { 0 };
+        data
+    }
+
+    #[test]
+    fn queue_overflow_drops_stale_frames_and_requests_a_keyframe() {
+        let queue = VideoQueue::new();
+        let mut state = VideoReaderState::default();
+        assert_eq!(queue_video_record(&queue, video_record(false), &mut state, 2), (false, false));
+        assert_eq!(queue_video_record(&queue, video_record(false), &mut state, 2), (false, false));
+        assert_eq!(queue_video_record(&queue, video_record(false), &mut state, 2), (true, true));
+        assert_eq!(state.metrics.queue_drops, 3);
+        assert_eq!(state.metrics.resyncs, 1);
+        assert_eq!(state.metrics.keyframe_requests, 1);
+        assert!(state.resync_waiting);
+
+        // The queue was cleared and only a resync control remains.
+        assert!(matches!(queue.pop(), Some(VideoJob::Resync)));
+
+        // Deltas are dropped without requesting another keyframe.
+        assert_eq!(queue_video_record(&queue, video_record(false), &mut state, 2), (false, true));
+        assert_eq!(state.metrics.queue_drops, 4);
+        assert_eq!(state.metrics.keyframe_requests, 1);
+
+        // The next keyframe resumes decoding.
+        assert_eq!(queue_video_record(&queue, video_record(true), &mut state, 2), (false, false));
+        assert!(!state.resync_waiting);
+        assert!(matches!(queue.pop(), Some(VideoJob::Frame(data)) if data[4] & VIDEO_FLAG_KEYFRAME != 0));
+    }
+
+    #[test]
+    fn overflow_on_a_keyframe_keeps_the_new_keyframe() {
+        let queue = VideoQueue::new();
+        let mut state = VideoReaderState::default();
+        assert_eq!(queue_video_record(&queue, video_record(false), &mut state, 1), (false, false));
+        assert_eq!(queue_video_record(&queue, video_record(true), &mut state, 1), (false, true));
+        assert_eq!(state.metrics.queue_drops, 1);
+        assert_eq!(state.metrics.resyncs, 1);
+        assert_eq!(state.metrics.keyframe_requests, 0);
+        assert!(!state.resync_waiting);
+        assert!(matches!(queue.pop(), Some(VideoJob::Resync)));
+        assert!(matches!(queue.pop(), Some(VideoJob::Frame(data)) if data[4] & VIDEO_FLAG_KEYFRAME != 0));
+    }
+
+    #[test]
+    fn clearing_frames_preserves_control_jobs_in_order() {
+        let queue = VideoQueue::new();
+        queue.push_control(VideoJob::Mode {
+            enabled: true,
+            codec: "h264".to_string(),
+            width: 640,
+            height: 360,
+            generation: 1,
+        });
+        assert_eq!(queue.push_frame(VideoJob::Frame(video_record(false)), 4), Ok(()));
+        assert_eq!(queue.push_frame(VideoJob::Frame(video_record(false)), 4), Ok(()));
+        assert_eq!(queue.clear_frames(), 2);
+        assert!(matches!(queue.pop(), Some(VideoJob::Mode { enabled: true, .. })));
     }
 }

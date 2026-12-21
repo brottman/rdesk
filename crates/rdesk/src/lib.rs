@@ -4,6 +4,7 @@
 //! hosting, viewing, discovery, and relay transport.
 
 pub mod app;
+pub mod buffers;
 pub mod cli;
 pub mod config;
 pub mod frames;

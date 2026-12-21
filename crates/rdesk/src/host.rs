@@ -102,7 +102,12 @@ impl HostHandle {
         let thread = std::thread::Builder::new()
             .name("rdesk-host".to_string())
             .spawn(move || {
+                let workers = std::thread::available_parallelism()
+                    .map(|count| count.get().clamp(2, 4))
+                    .unwrap_or(2);
                 let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(workers)
+                    .thread_name("rdesk-host")
                     .enable_all()
                     .build()
                 {

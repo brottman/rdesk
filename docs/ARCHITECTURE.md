@@ -38,6 +38,7 @@ rDesk is a pure-Rust desktop application with two roles:
 | Path | Responsibility |
 | --- | --- |
 | `crates/rdesk/src/app.rs` | egui layout, home/settings/viewer, dialogs, tray, session tabs |
+| `crates/rdesk/src/buffers.rs` | Bounded per-session RGBA frame buffer pool |
 | `crates/rdesk/src/cli.rs` | Headless tools connection: `exec`, `cli`, and `get` commands |
 | `crates/rdesk/src/frames.rs` | Background JPEG decode worker and frame-header/crop parsing |
 | `crates/rdesk/src/config.rs` | Config file, address book, validation, migration |
@@ -324,8 +325,11 @@ behavior.
    update only their clipped dirty rectangles with `TextureHandle::set_partial` (merging
    overlapping or nearby regions), while full frames replace the texture and invalidate
    stale in-flight decodes; captured frames are opaque so RGBA uploads use premultiplied
-   pixels directly. In full-frame mode only the latest pending frame is kept, so a slow
-   UI drops work instead of growing latency.
+   pixels directly. All decoded results drained in one UI tick are batched into a single
+   full upload or merged set of partial updates. Replaced canvases and discarded crop
+   buffers return to a bounded per-session `BufferPool`, which the H.264 worker reuses for
+   decoded RGBA output. In full-frame mode only the latest pending frame is kept, so a
+   slow UI drops work instead of growing latency.
 5. When the host sends `VideoMode { enabled: true }`, a dedicated per-session H.264
    worker decodes Annex B access units with bundled OpenH264 in order, converting YUV
    to RGBA for the egui texture while the network reader keeps handling pings, stats,
@@ -333,9 +337,12 @@ behavior.
    keyframe, and resynchronizes the decoder on the next keyframe. A decode error or
    keyframe gap discards deltas instead of painting corruption; hosts without a
    hardware encoder keep the JPEG crop path and a decoder error can renegotiate to JPEG.
+   The worker reports decode time, queue drops, resyncs, and keyframe requests; the
+   active session surfaces them in the FPS tooltip and prints a periodic profile line.
 6. All viewer sessions share one small Tokio runtime instead of creating a multi-thread
-   runtime per session; only the per-session JPEG and H.264 decode workers are dedicated
-   threads. Background tabs send `Start` at 5 fps, keep compositing decoded frames into
+   runtime per session (the in-process host runtime is likewise capped at 2–4 worker
+   threads); only the per-session JPEG and H.264 decode workers are dedicated threads.
+   Background tabs send `Start` at 5 fps, keep compositing decoded frames into
    their CPU canvas, and skip texture uploads (uploading the canvas once when selected).
    Selecting a tab restores the full preset rate and requests a fresh H.264 keyframe.
    Viewer events, host events, service events, and decode workers wake egui with

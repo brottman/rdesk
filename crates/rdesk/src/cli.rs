@@ -256,6 +256,7 @@ fn open_tools(options: &Options, target: &str) -> Result<Connection, String> {
         false,
         false,
         None,
+        None,
     );
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     loop {

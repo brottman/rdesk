@@ -17,6 +17,7 @@ use rdesk_core::protocol::{ClientMsg, FileEntry, Mods, MouseButton};
 use rdesk_core::relay::RelayDevice;
 use rdesk_core::util;
 
+use crate::buffers::BufferPool;
 use crate::config::{self, AddressEntry, Config, SavedPlace};
 use crate::frames;
 use crate::host::{HostEvent, HostHandle, HostLaunch};
@@ -833,6 +834,18 @@ impl ViewerPreset {
     }
 }
 
+fn stream_fps(background: bool, preset: ViewerPreset) -> u8 {
+    if background {
+        BACKGROUND_STREAM_FPS
+    } else {
+        preset.fps()
+    }
+}
+
+fn session_is_background(active_session_id: Option<u64>, session_id: u64) -> bool {
+    active_session_id != Some(session_id)
+}
+
 struct ViewerSession {
     id: u64,
     target: String,
@@ -852,6 +865,7 @@ struct ViewerSession {
     frame_size: Option<(u32, u32)>,
     pending_frames: VecDeque<Vec<u8>>,
     pending_rgba: Option<(u32, u32, Vec<u8>)>,
+    buffer_pool: Arc<BufferPool>,
     frame_decoder: Option<frames::FrameDecoder>,
     decode_in_flight: usize,
     decode_epoch: u64,
@@ -864,6 +878,11 @@ struct ViewerSession {
     video_codec: String,
     video_generation: u16,
     video_generation_frames: u64,
+    video_decode_ms: f32,
+    ui_prepare_ms: f32,
+    video_queue: viewer::VideoQueueMetrics,
+    video_keyframe_requests: u64,
+    last_profile_log: Instant,
     video_empty_before: bool,
     video_fallback: bool,
     video_requested: bool,
@@ -950,14 +969,22 @@ impl ViewerSession {
             && !self.view_only
     }
 
+    fn clear_pending_rgba(&mut self) {
+        if let Some((_, _, old)) = self.pending_rgba.take() {
+            self.buffer_pool.release(old);
+        }
+    }
+
+    fn replace_pending_rgba(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
+        if let Some((_, _, old)) = self.pending_rgba.replace((width, height, rgba)) {
+            self.buffer_pool.release(old);
+        }
+    }
+
     fn send_preset_start(&self, preset: ViewerPreset) {
         if let Some(handle) = self.handle.as_ref() {
             handle.send(ClientMsg::Start {
-                fps: if self.background {
-                    BACKGROUND_STREAM_FPS
-                } else {
-                    preset.fps()
-                },
+                fps: stream_fps(self.background, preset),
                 quality: preset.quality(),
                 max_width: preset.max_width(),
                 name: String::new(),
@@ -3327,6 +3354,7 @@ impl RdeskApp {
             view_only,
             false,
             Some(ctx.clone()),
+            None,
         );
         self.pending_sessions[index].handle = Some(handle);
         self.pending_sessions[index].rx = Some(rx);
@@ -3789,6 +3817,11 @@ impl RdeskApp {
                 } else {
                     None
                 };
+                let buffer_pool = pending
+                    .handle
+                    .as_ref()
+                    .map(ViewerHandle::buffer_pool)
+                    .unwrap_or_else(|| Arc::new(BufferPool::new()));
                 self.sessions.push(ViewerSession {
                     id: session_id,
                     target,
@@ -3814,6 +3847,7 @@ impl RdeskApp {
                     frame_size: Some((hello.width, hello.height)),
                     pending_frames: VecDeque::new(),
                     pending_rgba: None,
+                    buffer_pool,
                     frame_decoder: None,
                     decode_in_flight: 0,
                     decode_epoch: 0,
@@ -3826,6 +3860,11 @@ impl RdeskApp {
                     video_codec: String::new(),
                     video_generation: 0,
                     video_generation_frames: 0,
+                    video_decode_ms: 0.0,
+                    ui_prepare_ms: 0.0,
+                    video_queue: viewer::VideoQueueMetrics::default(),
+                    video_keyframe_requests: 0,
+                    last_profile_log: now,
                     video_empty_before: false,
                     video_fallback: false,
                     video_requested: true,
@@ -3949,6 +3988,7 @@ impl RdeskApp {
             | ViewerEvent::Info(_)
             | ViewerEvent::Frame(_)
             | ViewerEvent::VideoFrame { .. }
+            | ViewerEvent::VideoQueue(_)
             | ViewerEvent::VideoMode { .. }
             | ViewerEvent::VideoFailed(_)
             | ViewerEvent::StreamMode(_)
@@ -4067,7 +4107,7 @@ impl RdeskApp {
                     session.first_frame_keyframe_requested = false;
                     session.first_frame_jpeg_fallback_sent = false;
                     session.pending_frames.clear();
-                    session.pending_rgba = None;
+                    session.clear_pending_rgba();
                     session.decode_epoch = session.decode_epoch.wrapping_add(1);
                     session.partial_mode = false;
                     session.cursor_overlay = false;
@@ -4144,11 +4184,21 @@ impl RdeskApp {
                 width,
                 height,
                 rgba,
+                decode_ms,
             } => {
                 let session = &mut self.sessions[index];
                 session.video_generation_frames = session.video_generation_frames.saturating_add(1);
                 session.video_empty_before = false;
-                session.pending_rgba = Some((width, height, rgba));
+                session.video_decode_ms = if session.video_decode_ms == 0.0 {
+                    decode_ms
+                } else {
+                    session.video_decode_ms * 0.8 + decode_ms * 0.2
+                };
+                session.replace_pending_rgba(width, height, rgba);
+                true
+            }
+            ViewerEvent::VideoQueue(metrics) => {
+                self.sessions[index].video_queue = metrics;
                 true
             }
             ViewerEvent::VideoMode {
@@ -4218,6 +4268,7 @@ impl RdeskApp {
                 session.video_empty_before = false;
                 session.video_fallback = true;
                 session.pending_frames.clear();
+                session.clear_pending_rgba();
                 session.decode_epoch = session.decode_epoch.wrapping_add(1);
                 let preset = session.quality_choice.unwrap_or(session.auto_preset);
                 if let Some(handle) = session.handle.as_ref() {
@@ -4507,7 +4558,7 @@ impl RdeskApp {
             session.status = "Connection lost — reconnecting…".to_string();
             session.video_codec.clear();
             session.pending_frames.clear();
-            session.pending_rgba = None;
+            session.clear_pending_rgba();
             session.decode_epoch = session.decode_epoch.wrapping_add(1);
             session.partial_mode = false;
             session.secure_desktop = false;
@@ -4584,6 +4635,7 @@ impl RdeskApp {
             let tools_only = self.sessions[index].tool.is_some();
             let view_only = self.sessions[index].view_only;
             let background = self.sessions[index].background;
+            let buffer_pool = self.sessions[index].buffer_pool.clone();
             let (handle, rx) = viewer::start(
                 target,
                 password,
@@ -4593,6 +4645,7 @@ impl RdeskApp {
                 view_only,
                 background,
                 Some(ctx.clone()),
+                Some(buffer_pool),
             );
             let session = &mut self.sessions[index];
             session.handle = Some(handle);
@@ -4608,7 +4661,7 @@ impl RdeskApp {
             session.pressed_keys.clear();
             session.video_codec.clear();
             session.pending_frames.clear();
-            session.pending_rgba = None;
+            session.clear_pending_rgba();
             session.decode_epoch = session.decode_epoch.wrapping_add(1);
             session.partial_mode = false;
             if session.sign_in_open {
@@ -5388,29 +5441,31 @@ impl RdeskApp {
     fn decode_pending_frames(&mut self, ctx: &egui::Context) {
         const MAX_DECODE_JOBS: usize = 4;
         for session in &mut self.sessions {
+            let mut upload_batch = FrameUploadBatch::default();
+            let prepare_started = Instant::now();
             if let Some((width, height, rgba)) = session.pending_rgba.take() {
-                session.canvas_rgba = rgba;
-                session.frame_size = Some((width, height));
-                if session.background {
-                    session.texture_dirty = true;
-                } else {
-                    upload_session_texture(
-                        ctx,
-                        session.id,
-                        &mut session.texture,
-                        width,
-                        height,
-                        &session.canvas_rgba,
-                    );
-                    session.texture_dirty = false;
+                let old = std::mem::replace(&mut session.canvas_rgba, rgba);
+                if !old.is_empty() {
+                    session.buffer_pool.release(old);
                 }
+                session.frame_size = Some((width, height));
+                upload_batch.mark_full();
             }
             if let Some(decoder) = session.frame_decoder.as_ref() {
                 let results = decoder.drain();
                 for result in results {
                     session.decode_in_flight = session.decode_in_flight.saturating_sub(1);
-                    apply_decoded_frame(session, ctx, result);
+                    apply_decoded_frame(session, result, &mut upload_batch);
                 }
+            }
+            if !upload_batch.is_empty() {
+                flush_frame_upload(ctx, session, &mut upload_batch);
+                let prepare_ms = prepare_started.elapsed().as_secs_f32() * 1000.0;
+                session.ui_prepare_ms = if session.ui_prepare_ms == 0.0 {
+                    prepare_ms
+                } else {
+                    session.ui_prepare_ms * 0.8 + prepare_ms * 0.2
+                };
             }
 
             while session.decode_in_flight < MAX_DECODE_JOBS
@@ -5438,7 +5493,9 @@ impl RdeskApp {
                 // Spawning the decoder thread failed; decode synchronously
                 // rather than dropping the frame.
                 let result = frames::decode_job(job);
-                apply_decoded_frame(session, ctx, result);
+                let mut upload_batch = FrameUploadBatch::default();
+                apply_decoded_frame(session, result, &mut upload_batch);
+                flush_frame_upload(ctx, session, &mut upload_batch);
             }
         }
     }
@@ -5459,7 +5516,7 @@ impl RdeskApp {
         };
         let now = Instant::now();
         for session in &mut self.sessions {
-            let background = active_id != Some(session.id);
+            let background = session_is_background(active_id, session.id);
             if session.background == background {
                 continue;
             }
@@ -5476,6 +5533,8 @@ impl RdeskApp {
                     if let Some(handle) = session.handle.as_ref() {
                         handle.send(ClientMsg::RequestKeyframe);
                     }
+                    session.video_keyframe_requests =
+                        session.video_keyframe_requests.saturating_add(1);
                 }
             }
             if !background && session.texture_dirty {
@@ -5592,6 +5651,8 @@ impl RdeskApp {
                                 .to_string(),
                         });
                     }
+                    session.video_keyframe_requests =
+                        session.video_keyframe_requests.saturating_add(1);
                 }
                 if elapsed >= Duration::from_secs(4) && !session.first_frame_jpeg_fallback_sent {
                     session.first_frame_jpeg_fallback_sent = true;
@@ -5645,6 +5706,42 @@ impl RdeskApp {
         for (message, error) in toasts {
             self.toast(message, error);
         }
+    }
+
+    fn log_viewer_profile(&mut self) {
+        let Some(index) = self.active_session_index() else {
+            return;
+        };
+        let now = Instant::now();
+        let session = &mut self.sessions[index];
+        if !session.connected || session.reconnecting || session.error.is_some() {
+            return;
+        }
+        if session.stats.fps <= 0.0
+            || now.duration_since(session.last_profile_log) < Duration::from_secs(5)
+        {
+            return;
+        }
+        session.last_profile_log = now;
+        let keyframe_requests = session
+            .video_queue
+            .keyframe_requests
+            .saturating_add(session.video_keyframe_requests);
+        let stream = if session.video_codec.is_empty() {
+            "JPEG"
+        } else {
+            "H.264"
+        };
+        eprintln!(
+            "rdesk: viewer {stream} {:.1} fps | decode jpeg {:.1} ms h264 {:.1} ms | ui prepare {:.1} ms | queue drops {} resyncs {} keyframe requests {}",
+            session.stats.fps,
+            session.auto_decode_ms,
+            session.video_decode_ms,
+            session.ui_prepare_ms,
+            session.video_queue.queue_drops,
+            session.video_queue.resyncs,
+            keyframe_requests,
+        );
     }
 
     fn persist_session_preferences(&mut self) {
@@ -9928,6 +10025,7 @@ impl eframe::App for RdeskApp {
         self.sync_session_streaming(ctx);
         self.process_adaptive_presets();
         self.process_session_timers();
+        self.log_viewer_profile();
         self.process_clipboard_sync();
         self.persist_session_preferences();
         self.handle_hidden_hotkeys(ctx);
@@ -11425,9 +11523,18 @@ fn draw_viewer_statusbar(
                 Sense::hover(),
             )
             .on_hover_text(format!(
-                "Host capture {} ms · encode {} ms",
-                stats.capture_ms.round(),
-                stats.encode_ms.round()
+                "Host capture {:.1} ms · encode {:.1} ms\nViewer JPEG decode {:.1} ms · H.264 decode {:.1} ms\nUI prepare {:.1} ms · queue drops {} · resyncs {} · keyframe requests {}",
+                stats.capture_ms,
+                stats.encode_ms,
+                session.auto_decode_ms,
+                session.video_decode_ms,
+                session.ui_prepare_ms,
+                session.video_queue.queue_drops,
+                session.video_queue.resyncs,
+                session
+                    .video_queue
+                    .keyframe_requests
+                    .saturating_add(session.video_keyframe_requests)
             ));
         let _ = response;
     }
@@ -12302,12 +12409,77 @@ fn upload_dirty_rects(
     }
 }
 
+#[derive(Default)]
+struct FrameUploadBatch {
+    full: bool,
+    dirty: Vec<DirtyRect>,
+}
+
+impl FrameUploadBatch {
+    fn mark_full(&mut self) {
+        self.full = true;
+        self.dirty.clear();
+    }
+
+    fn push_dirty(&mut self, rect: DirtyRect) {
+        if !self.full {
+            self.dirty.push(rect);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.full && self.dirty.is_empty()
+    }
+}
+
+fn flush_frame_upload(
+    ctx: &egui::Context,
+    session: &mut ViewerSession,
+    batch: &mut FrameUploadBatch,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    if session.background {
+        session.texture_dirty = true;
+        batch.full = false;
+        batch.dirty.clear();
+        return;
+    }
+    if batch.full {
+        upload_session_canvas(ctx, session);
+        batch.full = false;
+        batch.dirty.clear();
+        return;
+    }
+    let Some((canvas_w, canvas_h)) = session.frame_size else {
+        batch.dirty.clear();
+        return;
+    };
+    let rects = std::mem::take(&mut batch.dirty);
+    upload_dirty_rects(ctx, session, canvas_w, canvas_h, rects);
+}
+
+fn release_decoded_frame(pool: &BufferPool, frame: frames::DecodedFrame) {
+    match frame {
+        frames::DecodedFrame::Full { rgba, .. }
+        | frames::DecodedFrame::Crop { rgba, .. } => pool.release(rgba),
+        frames::DecodedFrame::Multi { crops, .. } => {
+            for crop in crops {
+                pool.release(crop.rgba);
+            }
+        }
+        frames::DecodedFrame::Invalid => {}
+    }
+}
+
 fn apply_decoded_frame(
     session: &mut ViewerSession,
-    ctx: &egui::Context,
     result: frames::DecodeResult,
+    upload: &mut FrameUploadBatch,
 ) {
     if result.epoch != session.decode_epoch {
+        release_decoded_frame(&session.buffer_pool, result.frame);
         return;
     }
     let mut decoded_any = false;
@@ -12317,21 +12489,12 @@ fn apply_decoded_frame(
             height,
             rgba,
         } => {
-            session.canvas_rgba = rgba;
-            session.frame_size = Some((width, height));
-            if session.background {
-                session.texture_dirty = true;
-            } else {
-                upload_session_texture(
-                    ctx,
-                    session.id,
-                    &mut session.texture,
-                    width,
-                    height,
-                    &session.canvas_rgba,
-                );
-                session.texture_dirty = false;
+            let old = std::mem::replace(&mut session.canvas_rgba, rgba);
+            if !old.is_empty() {
+                session.buffer_pool.release(old);
             }
+            session.frame_size = Some((width, height));
+            upload.mark_full();
             decoded_any = true;
         }
         frames::DecodedFrame::Crop {
@@ -12344,9 +12507,9 @@ fn apply_decoded_frame(
             rgba,
         } => {
             session.partial_mode = true;
-            if let Some((canvas_w, canvas_h)) = session.frame_size {
+            let rect = if let Some((canvas_w, canvas_h)) = session.frame_size {
                 if screen_width > 0 && screen_height > 0 {
-                    if let Some(rect) = blit_crop_rgba(
+                    blit_crop_rgba(
                         &mut session.canvas_rgba,
                         canvas_w,
                         canvas_h,
@@ -12357,11 +12520,17 @@ fn apply_decoded_frame(
                         y,
                         screen_width,
                         screen_height,
-                    ) {
-                        upload_dirty_rects(ctx, session, canvas_w, canvas_h, vec![rect]);
-                        decoded_any = true;
-                    }
+                    )
+                } else {
+                    None
                 }
+            } else {
+                None
+            };
+            session.buffer_pool.release(rgba);
+            if let Some(rect) = rect {
+                upload.push_dirty(rect);
+                decoded_any = true;
             }
         }
         frames::DecodedFrame::Multi {
@@ -12370,11 +12539,11 @@ fn apply_decoded_frame(
             crops,
         } => {
             session.partial_mode = true;
-            if let Some((canvas_w, canvas_h)) = session.frame_size {
-                if screen_width > 0 && screen_height > 0 {
-                    let mut dirty = Vec::new();
-                    for crop in crops {
-                        if let Some(rect) = blit_crop_rgba(
+            let mut dirty = Vec::new();
+            for crop in crops {
+                let rect = if let Some((canvas_w, canvas_h)) = session.frame_size {
+                    if screen_width > 0 && screen_height > 0 {
+                        blit_crop_rgba(
                             &mut session.canvas_rgba,
                             canvas_w,
                             canvas_h,
@@ -12385,15 +12554,26 @@ fn apply_decoded_frame(
                             crop.y,
                             screen_width,
                             screen_height,
-                        ) {
-                            dirty.push(rect);
-                        }
+                        )
+                    } else {
+                        None
                     }
-                    if !dirty.is_empty() {
-                        upload_dirty_rects(ctx, session, canvas_w, canvas_h, dirty);
-                        decoded_any = true;
-                    }
+                } else {
+                    None
+                };
+                session.buffer_pool.release(crop.rgba);
+                if let Some(rect) = rect {
+                    dirty.push(rect);
                 }
+            }
+            if !dirty.is_empty() {
+                if upload.full {
+                    // A full canvas replacement in this batch covers these
+                    // crop changes; no separate partial updates are needed.
+                } else {
+                    upload.dirty.extend(dirty);
+                }
+                decoded_any = true;
             }
         }
         frames::DecodedFrame::Invalid => {}
@@ -15913,6 +16093,29 @@ mod tests {
         assert_eq!(image.pixels[1].to_array(), [2, 1, 3, 255]);
         assert_eq!(image.pixels[2].to_array(), [1, 2, 3, 255]);
         assert_eq!(image.pixels[3].to_array(), [2, 2, 4, 255]);
+    }
+
+    #[test]
+    fn active_sessions_stream_at_preset_rate_and_background_at_low_rate() {
+        assert_eq!(stream_fps(false, ViewerPreset::Speed), 30);
+        assert_eq!(stream_fps(false, ViewerPreset::Balanced), 30);
+        assert_eq!(stream_fps(false, ViewerPreset::Quality), 30);
+        assert_eq!(stream_fps(true, ViewerPreset::Quality), BACKGROUND_STREAM_FPS);
+        assert!(!session_is_background(Some(7), 7));
+        assert!(session_is_background(Some(8), 7));
+        assert!(session_is_background(None, 7));
+    }
+
+    #[test]
+    fn upload_batch_prefers_full_frames_over_partial_rects() {
+        let mut batch = FrameUploadBatch::default();
+        batch.push_dirty(DirtyRect { x: 1, y: 2, w: 3, h: 4 });
+        assert!(!batch.is_empty());
+        batch.mark_full();
+        assert!(batch.full);
+        assert!(batch.dirty.is_empty());
+        batch.push_dirty(DirtyRect { x: 0, y: 0, w: 2, h: 2 });
+        assert!(batch.dirty.is_empty());
     }
 
     #[test]
