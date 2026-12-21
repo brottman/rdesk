@@ -53,12 +53,22 @@ pub fn run() -> eframe::Result<()> {
         path
     });
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("rDesk")
+        .with_app_id("com.rdesk.desktop")
+        .with_inner_size([1180.0, 760.0])
+        .with_min_inner_size([760.0, 640.0]);
+    if let Ok(icon) = image::load_from_memory(include_bytes!("../../../icons/128x128.png")) {
+        let rgba = icon.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        viewport = viewport.with_icon(std::sync::Arc::new(egui::IconData {
+            rgba: rgba.into_raw(),
+            width,
+            height,
+        }));
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("rDesk")
-            .with_app_id("com.rdesk.desktop")
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([760.0, 640.0]),
+        viewport,
         renderer: eframe::Renderer::Glow,
         persistence_path,
         ..Default::default()

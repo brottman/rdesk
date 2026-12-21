@@ -35,6 +35,9 @@ SetCompressor /SOLID lzma
 !ifndef RELAUNCH_SCRIPT
   !error "RELAUNCH_SCRIPT is required (path to relaunch-user.ps1)"
 !endif
+!ifndef ICON
+  !error "ICON is required (path to icon.ico)"
+!endif
 
 !define PRODUCTNAME "rDesk"
 !define MANUFACTURER "rdesk"
@@ -46,6 +49,8 @@ SetCompressor /SOLID lzma
 
 Name "${PRODUCTNAME}"
 BrandingText "rDesk"
+Icon "${ICON}"
+UninstallIcon "${ICON}"
 OutFile "${OUTFILE}"
 InstallDir "$PROGRAMFILES64\rDesk"
 InstallDirRegKey HKLM "${MANUPRODUCTKEY}" ""
@@ -147,12 +152,13 @@ Section "Install rDesk" SecInstall
   File "/oname=rdesk.exe" "${BINARY}"
   File "/oname=rdesk-service.exe" "${SERVICE}"
   File "/oname=rdesk-agent.exe" "${AGENT}"
+  File "/oname=rdesk.ico" "${ICON}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKLM "${MANUPRODUCTKEY}" "" $INSTDIR
   WriteRegStr HKLM "${UNINSTKEY}" "MainBinaryName" "rdesk.exe"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
-  WriteRegStr HKLM "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\rdesk.exe$\""
+  WriteRegStr HKLM "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\rdesk.ico$\""
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
   WriteRegStr HKLM "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
@@ -162,10 +168,16 @@ Section "Install rDesk" SecInstall
   ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $0 $1 $2
   WriteRegDWORD HKLM "${UNINSTKEY}" "EstimatedSize" "$0"
 
-  ${If} $UpdateMode <> 1
+  ${If} $UpdateMode = 0
   ${AndIf} $NoShortcutMode <> 1
-    CreateShortcut "$SMPROGRAMS\rDesk.lnk" "$INSTDIR\rdesk.exe" "" "$INSTDIR\rdesk.exe" 0
-    CreateShortcut "$DESKTOP\rDesk.lnk" "$INSTDIR\rdesk.exe" "" "$INSTDIR\rdesk.exe" 0
+    CreateShortcut "$SMPROGRAMS\rDesk.lnk" "$INSTDIR\rdesk.exe" "" "$INSTDIR\rdesk.ico" 0
+    CreateShortcut "$DESKTOP\rDesk.lnk" "$INSTDIR\rdesk.exe" "" "$INSTDIR\rdesk.ico" 0
+  ${Else}
+    ; Refresh the icon file on existing shortcuts without recreating deleted ones.
+    IfFileExists "$SMPROGRAMS\rDesk.lnk" 0 +2
+      CreateShortcut "$SMPROGRAMS\rDesk.lnk" "$INSTDIR\rdesk.exe" "" "$INSTDIR\rdesk.ico" 0
+    IfFileExists "$DESKTOP\rDesk.lnk" 0 +2
+      CreateShortcut "$DESKTOP\rDesk.lnk" "$INSTDIR\rdesk.exe" "" "$INSTDIR\rdesk.ico" 0
   ${EndIf}
 
   DetailPrint "Configuring rDesk Windows service"
@@ -230,6 +242,7 @@ Section "Uninstall"
   Delete "$INSTDIR\rdesk.exe"
   Delete "$INSTDIR\rdesk-service.exe"
   Delete "$INSTDIR\rdesk-agent.exe"
+  Delete "$INSTDIR\rdesk.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 

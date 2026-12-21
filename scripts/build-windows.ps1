@@ -91,6 +91,10 @@ try {
     if (-not (Test-Path -LiteralPath $relaunchScript -PathType Leaf)) {
         throw "Missing installer relaunch helper: $relaunchScript"
     }
+    $icon = Join-Path $rootDir 'icons\icon.ico'
+    if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) {
+        throw "Missing application icon: $icon"
+    }
 
     $script = Join-Path $PSScriptRoot 'installer.nsi'
     $arguments = @(
@@ -102,6 +106,7 @@ try {
         "/DVERSIONWITHBUILD=$versionWithBuild",
         "/DOUTFILE=$OutFile",
         "/DRELAUNCH_SCRIPT=$relaunchScript",
+        "/DICON=$icon",
         $script
     )
     & $makensis @arguments
