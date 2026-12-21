@@ -362,13 +362,13 @@ impl HostEvents for AgentEvents {
 
     fn indicator(&self, update: HostIndicatorUpdate) {
         match update {
-            HostIndicatorUpdate::Active { peer } => {
-                log(&self.log_path, format!("host banner active: peer={peer}"));
-                self.indicator.show(Some(peer));
+            HostIndicatorUpdate::Active { device } => {
+                log(&self.log_path, format!("host banner active: device={device}"));
+                self.indicator.show(Some(device));
                 self.report_indicator(true);
             }
-            HostIndicatorUpdate::Peer { label } => {
-                self.indicator.set_peer(label);
+            HostIndicatorUpdate::Peer { device } => {
+                self.indicator.set_device(device);
             }
             HostIndicatorUpdate::Hidden => {
                 log(&self.log_path, "host banner hidden");

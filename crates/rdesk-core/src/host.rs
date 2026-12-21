@@ -99,6 +99,24 @@ fn display_info(monitor: &Monitor) -> DisplayInfo {
     }
 }
 
+/// Display label for the host connection banner. Prefer the viewer's reported
+/// hostname; fall back to its network peer only when an older viewer sends the
+/// placeholder name instead of a hostname.
+fn viewer_device_label(name: &str, peer: &str) -> String {
+    let cleaned = util::sanitize_label(name, 64);
+    if cleaned.eq_ignore_ascii_case("unknown")
+        || cleaned.eq_ignore_ascii_case("rdesk device")
+    {
+        if peer.eq_ignore_ascii_case("relay") {
+            "Unknown".to_string()
+        } else {
+            util::sanitize_label(peer, 64)
+        }
+    } else {
+        cleaned
+    }
+}
+
 /// Displays offered to the viewer: each physical monitor plus a composite
 /// all-displays entry when there is more than one screen.
 fn session_displays(monitors: &[Monitor]) -> Vec<DisplayInfo> {
@@ -1367,14 +1385,14 @@ pub async fn session(
     } else if start.2 {
         events.log("pointer stays in frames (capture backend has no overlay)".to_string());
     }
-    let viewer_name = util::sanitize_label(&start.1, 64);
-    let mut peer_label = if viewer_name == "Unknown" || viewer_name.is_empty() {
+    let mut viewer_device = viewer_device_label(&start.1, &peer);
+    let mut peer_label = if viewer_device == peer {
         peer.clone()
     } else {
-        format!("{viewer_name} · {peer}")
+        format!("{viewer_device} · {peer}")
     };
     let mut viewer_view_only = start.7;
-    let emit_indicator = |peer_label: &str, viewer_view_only: bool, allowed: bool| {
+    let emit_indicator = |viewer_device: &str, viewer_view_only: bool, allowed: bool| {
         if forced_view_only {
             return;
         }
@@ -1382,7 +1400,7 @@ pub async fn session(
             events.indicator(HostIndicatorUpdate::Hidden);
         } else {
             events.indicator(HostIndicatorUpdate::Active {
-                peer: peer_label.to_string(),
+                device: viewer_device.to_string(),
             });
         }
     };
@@ -1418,7 +1436,7 @@ pub async fn session(
         allow_input: allow_input.load(Ordering::Relaxed),
     });
     emit_indicator(
-        &peer_label,
+        &viewer_device,
         viewer_view_only,
         allow_input.load(Ordering::Relaxed),
     );
@@ -1714,7 +1732,7 @@ pub async fn session(
                     last_allowed = allowed;
                     live.set_draw_cursor(!overlay_cursor || !allowed);
                     let _ = ctrl_tx.send(ServerMsg::InputState { enabled: allowed });
-                    emit_indicator(&peer_label, viewer_view_only, allowed);
+                    emit_indicator(&viewer_device, viewer_view_only, allowed);
                 }
                 let (capture_ms, encode_ms) = live.timings();
                 let secure = input_worker
@@ -2040,17 +2058,21 @@ pub async fn session(
                         live.set_video(video);
                         live.set_draw_cursor(!overlay_cursor || !last_allowed);
                         if !name.trim().is_empty() {
-                            let label = format!(
-                                "{} · {peer}",
-                                util::sanitize_label(&name, 64)
-                            );
+                            viewer_device = viewer_device_label(&name, &peer);
+                            let label = if viewer_device == peer {
+                                peer.clone()
+                            } else {
+                                format!("{viewer_device} · {peer}")
+                            };
                             peer_label = label.clone();
-                            emit_status(HostStatusUpdate::Peer { label: label.clone() });
+                            emit_status(HostStatusUpdate::Peer { label });
                             if !forced_view_only
                                 && !viewer_view_only
                                 && allow_input.load(Ordering::Relaxed)
                             {
-                                events.indicator(HostIndicatorUpdate::Peer { label });
+                                events.indicator(HostIndicatorUpdate::Peer {
+                                    device: viewer_device.clone(),
+                                });
                             }
                         }
                         if !forced_view_only && viewer_view_only != view_only {
@@ -2060,7 +2082,7 @@ pub async fn session(
                                 if viewer_view_only { "view-only" } else { "full control" }
                             ));
                             emit_indicator(
-                                &peer_label,
+                                &viewer_device,
                                 viewer_view_only,
                                 allow_input.load(Ordering::Relaxed),
                             );
@@ -2074,7 +2096,7 @@ pub async fn session(
                                 if enabled { "view-only" } else { "full control" }
                             ));
                             emit_indicator(
-                                &peer_label,
+                                &viewer_device,
                                 viewer_view_only,
                                 allow_input.load(Ordering::Relaxed),
                             );
@@ -2240,13 +2262,14 @@ async fn run_tool_session(
     cancel: CancellationToken,
 ) -> Result<(), String> {
     let peer_label = peer.clone();
+    let mut device_label = peer.clone();
     events.status(HostStatusUpdate::Connected {
         peer: peer.clone(),
         monitor: "Remote tools".to_string(),
         allow_input: allow_input.load(Ordering::Relaxed),
     });
     events.indicator(HostIndicatorUpdate::Active {
-        peer: peer_label.clone(),
+        device: device_label.clone(),
     });
     let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<ServerMsg>();
     let writer_cancel = cancel.child_token();
@@ -2338,6 +2361,14 @@ async fn run_tool_session(
                     Some(ViewerInput::Message(message)) if is_file_message(&message) => {
                         file_session.handle(message, ctrl_tx.clone(), true, true).await;
                     }
+                    Some(ViewerInput::Message(ClientMsg::Start { name, .. })) => {
+                        if !name.trim().is_empty() {
+                            device_label = viewer_device_label(&name, &peer_label);
+                            events.indicator(HostIndicatorUpdate::Peer {
+                                device: device_label.clone(),
+                            });
+                        }
+                    }
                     Some(ViewerInput::Message(ClientMsg::Bye)) => break Ok(()),
                     Some(ViewerInput::Message(ClientMsg::RequestAccess { .. })) => {}
                     Some(ViewerInput::Message(ClientMsg::OpenTools)) => {}
@@ -2383,6 +2414,14 @@ mod tests {
             pts_ms: 0,
             video_generation: 1,
         }
+    }
+
+    #[test]
+    fn banner_device_uses_viewer_hostname_not_relay_or_placeholder() {
+        assert_eq!(viewer_device_label("brian-laptop", "relay"), "brian-laptop");
+        assert_eq!(viewer_device_label("brian-laptop", "192.168.1.5"), "brian-laptop");
+        assert_eq!(viewer_device_label("rDesk device", "192.168.1.5"), "192.168.1.5");
+        assert_eq!(viewer_device_label("rDesk device", "relay"), "Unknown");
     }
 
     #[test]

@@ -44,7 +44,7 @@ const TOPMOST_INTERVAL_MS: u32 = 1000;
 
 #[derive(Clone, Default)]
 struct BannerState {
-    peer: Option<String>,
+    device: Option<String>,
 }
 
 static SHARED: OnceLock<Arc<Mutex<BannerState>>> = OnceLock::new();
@@ -100,16 +100,16 @@ impl Indicator {
         }
     }
 
-    pub fn show(&self, peer: Option<String>) {
+    pub fn show(&self, device: Option<String>) {
         if let Ok(mut state) = self.shared.lock() {
-            state.peer = peer;
+            state.device = device;
         }
         self.post(WM_INDICATOR_SHOW);
     }
 
-    pub fn set_peer(&self, peer: String) {
+    pub fn set_device(&self, device: String) {
         if let Ok(mut state) = self.shared.lock() {
-            state.peer = Some(peer);
+            state.device = Some(device);
         }
         self.post(WM_INDICATOR_REFRESH);
     }
@@ -388,9 +388,9 @@ unsafe fn paint_banner(hwnd: HWND) {
         .lock()
         .map(|state| state.clone())
         .unwrap_or_default();
-    let subtitle = match state.peer.as_deref() {
-        Some(peer) => format!("{peer} · Full control"),
-        None => "A remote viewer is connected with full control".to_string(),
+    let subtitle = match state.device.as_deref() {
+        Some(device) => format!("Connected device: {device}"),
+        None => "Connected device".to_string(),
     };
 
     let face = wide("Segoe UI");

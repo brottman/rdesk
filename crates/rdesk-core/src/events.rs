@@ -21,10 +21,11 @@ pub struct ApprovalRequest {
 #[derive(Debug, Clone)]
 pub enum HostIndicatorUpdate {
     Active {
-        peer: String,
+        /// Hostname of the connected viewer device, shown in the host banner.
+        device: String,
     },
     Peer {
-        label: String,
+        device: String,
     },
     Hidden,
 }

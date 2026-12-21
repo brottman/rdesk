@@ -624,8 +624,24 @@ async fn run_viewer(
         "quality" => 1920,
         _ => 1600,
     };
+    let local_name = util::sanitize_label(&util::hostname(), 64);
     if tools_only {
         write_client_message(&mut writer, &channel, &ClientMsg::OpenTools).await?;
+        // Newer hosts read the name out of Start for the host banner; older
+        // hosts ignore Start in a tools session.
+        let start = ClientMsg::Start {
+            fps: settings.fps,
+            quality,
+            max_width,
+            name: local_name,
+            cursor: true,
+            partial: true,
+            video: false,
+            file_v2: true,
+            file_v3: hello.file_transfer_v3,
+            view_only: false,
+        };
+        write_client_message(&mut writer, &channel, &start).await?;
     } else {
         let start = ClientMsg::Start {
             // Background tabs only need occasional screen updates; the active
@@ -633,7 +649,7 @@ async fn run_viewer(
             fps: if background { 5 } else { settings.fps },
             quality,
             max_width,
-            name: util::sanitize_label(&util::hostname(), 64),
+            name: local_name,
             cursor: true,
             partial: true,
             video: true,

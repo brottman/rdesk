@@ -1729,6 +1729,7 @@ pub struct RdeskApp {
     host_connected: bool,
     connection_indicator_was_visible: bool,
     host_indicator_active: bool,
+    host_indicator_device: Option<String>,
     host_peer: Option<String>,
     host_monitor: String,
     host_stats: ViewerStats,
@@ -1883,6 +1884,7 @@ impl RdeskApp {
             host_connected: false,
             connection_indicator_was_visible: false,
             host_indicator_active: false,
+            host_indicator_device: None,
             host_peer: None,
             host_monitor: "Display 1".to_string(),
             host_stats: ViewerStats::default(),
@@ -2081,6 +2083,7 @@ impl RdeskApp {
         self.host_running = false;
         self.host_connected = false;
         self.host_indicator_active = false;
+        self.host_indicator_device = None;
         self.host_peer = None;
         self.host_relay = false;
         self.host_stats = ViewerStats::default();
@@ -2097,6 +2100,11 @@ impl RdeskApp {
         self.host_connected = status.session_active;
         self.host_peer = status.peer.clone();
         self.host_indicator_active = status.indicator_active;
+        self.host_indicator_device = if status.indicator_active {
+            status.peer.clone()
+        } else {
+            None
+        };
         self.host_relay = status.relay;
         self.host_monitor = format!("Display {}", status.monitor + 1);
         self.host_stats = ViewerStats {
@@ -2364,6 +2372,7 @@ impl RdeskApp {
                     self.host_running = false;
                     self.host_connected = false;
                     self.host_indicator_active = false;
+                    self.host_indicator_device = None;
                     self.host_peer = None;
                     self.host_relay = false;
                     self.host_stats = ViewerStats::default();
@@ -3083,6 +3092,7 @@ impl RdeskApp {
     fn host_error_clear(&mut self) {
         self.host_connected = false;
         self.host_indicator_active = false;
+        self.host_indicator_device = None;
         self.host_peer = None;
     }
 
@@ -3097,6 +3107,7 @@ impl RdeskApp {
         self.host_running = false;
         self.host_connected = false;
         self.host_indicator_active = false;
+        self.host_indicator_device = None;
         self.host_peer = None;
         self.host_relay = false;
         if self.config.auto_start {
@@ -3478,6 +3489,7 @@ impl RdeskApp {
                     HostStatusUpdate::Disconnected { .. } => {
                         self.host_connected = false;
                         self.host_indicator_active = false;
+                        self.host_indicator_device = None;
                         self.host_peer = None;
                         self.host_stats = ViewerStats::default();
                     }
@@ -3485,21 +3497,23 @@ impl RdeskApp {
                         self.host_running = false;
                         self.host_connected = false;
                         self.host_indicator_active = false;
+                        self.host_indicator_device = None;
                         self.host_peer = None;
                         self.host_relay = false;
                     }
                 },
                 HostEvent::Indicator(update) => match update {
-                    HostIndicatorUpdate::Active { peer } => {
+                    HostIndicatorUpdate::Active { device } => {
                         self.host_indicator_active = true;
-                        if !peer.trim().is_empty() {
-                            self.host_peer = Some(peer);
-                        }
+                        self.host_indicator_device = Some(device);
                     }
                     HostIndicatorUpdate::Hidden => {
                         self.host_indicator_active = false;
+                        self.host_indicator_device = None;
                     }
-                    HostIndicatorUpdate::Peer { .. } => {}
+                    HostIndicatorUpdate::Peer { device } => {
+                        self.host_indicator_device = Some(device);
+                    }
                 },
                 HostEvent::Approval {
                     request_id,
@@ -5971,8 +5985,8 @@ impl RdeskApp {
         if !visible {
             return;
         }
-        let peer = self
-            .host_peer
+        let device = self
+            .host_indicator_device
             .clone()
             .filter(|value| !value.trim().is_empty());
         let mut builder = egui::ViewportBuilder::default()
@@ -5999,7 +6013,7 @@ impl RdeskApp {
         }
         let indicator_id = egui::ViewportId::from_hash_of("rdesk-connection-indicator");
         ctx.show_viewport_deferred(indicator_id, builder, move |ui, _class| {
-            draw_connection_indicator(ui, peer.as_deref());
+            draw_connection_indicator(ui, device.as_deref());
         });
     }
 
@@ -10557,7 +10571,7 @@ fn draw_viewer_spinner(
     painter.add(egui::Shape::line(points, Stroke::new(width, color)));
 }
 
-fn draw_connection_indicator(ui: &mut Ui, peer: Option<&str>) {
+fn draw_connection_indicator(ui: &mut Ui, device: Option<&str>) {
     ui.ctx().request_repaint_after(Duration::from_millis(80));
     let rect = ui.max_rect();
     let painter = ui.painter().clone();
@@ -10592,9 +10606,9 @@ fn draw_connection_indicator(ui: &mut Ui, peer: Option<&str>) {
         egui::FontId::proportional(13.0),
         Color32::from_rgb(241, 243, 248),
     );
-    let subtitle = match peer {
-        Some(name) => format!("{name} · Full control"),
-        None => "A remote viewer is connected with full control".to_string(),
+    let subtitle = match device {
+        Some(name) => format!("Connected device: {name}"),
+        None => "Connected device".to_string(),
     };
     let subtitle_color = Color32::from_rgb(169, 180, 196);
     let title_x = logo_rect.right() + 11.0;

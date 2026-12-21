@@ -97,8 +97,9 @@ lock/sign-in screen and follow the active desktop session.
   view-only.
 - **Host connection window**: while a controlling remote session is active — a
   full-control screen session or sessionless CLI/files tools — the host desktop
-  shows a small always-on-top **Remote control active** window identifying the
-  connected peer. View-only sessions are silent on the host: no banner appears
+  shows a small always-on-top **Remote control active** window with
+  **Connected device: <hostname>** for the controlling viewer. View-only
+  sessions are silent on the host: no banner appears
   when the primary viewer connects in view-only mode, switches to view-only, or
   when only secondary view-only viewers remain. The window ignores mouse clicks so
   it never blocks local work or remote input, hides when control ends, and stays

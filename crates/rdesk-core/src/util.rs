@@ -67,10 +67,36 @@ pub fn hostname() -> String {
     }
     #[cfg(not(windows))]
     {
-        std::env::var("HOSTNAME")
-            .or_else(|_| std::env::var("COMPUTERNAME"))
-            .ok()
-            .filter(|s| !s.trim().is_empty())
+        let os_name = {
+            #[cfg(target_os = "linux")]
+            {
+                let mut buf = [0u8; 256];
+                let ok = unsafe {
+                    libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) == 0
+                };
+                if ok {
+                    buf[buf.len() - 1] = 0;
+                    let end = buf.iter().position(|byte| *byte == 0).unwrap_or(buf.len());
+                    std::str::from_utf8(&buf[..end])
+                        .ok()
+                        .map(|name| name.trim().to_string())
+                        .filter(|name| !name.is_empty())
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                None
+            }
+        };
+        os_name
+            .or_else(|| {
+                std::env::var("HOSTNAME")
+                    .or_else(|_| std::env::var("COMPUTERNAME"))
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
             .map(|s| sanitize_label(&s, 64))
             .unwrap_or_else(|| "rDesk device".to_string())
     }
@@ -153,6 +179,12 @@ mod tests {
         assert_eq!(normalize_id("123-456-789").as_deref(), Some("123456789"));
         assert_eq!(normalize_id("023456789"), None);
         assert_eq!(normalize_id("12345678"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hostname_is_not_the_placeholder_on_linux() {
+        assert_ne!(hostname(), "rDesk device");
     }
 
     #[test]

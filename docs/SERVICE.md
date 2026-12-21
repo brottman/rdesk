@@ -94,7 +94,9 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
   secure desktop, so there the panel only types into the current desktop.
 - Host presence banner: the console-session agent draws its own native
   always-on-top, click-through **Remote control active** banner over the active
-  desktop while a screen or tools session has control. The agent reasserts its
+  desktop while a screen or tools session has control, labeled
+  `Connected device: <hostname>` from the viewer's reported hostname. The agent
+  reasserts its
   `HWND_TOPMOST` z-order after showing and once per second while visible so a
   newly shown inactive window cannot remain below normal desktop windows.
   View-only sessions stay
