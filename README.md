@@ -735,7 +735,10 @@ updates** on the viewer. When remote update mode is active, the Relay tab on Hom
 shows an **Update** button over relay hosts on an older published build, plus an
 **Update all** button for every online older host. Clicking a host's Update button
 talks directly to its service without opening a session, asks it to install the
-newest release immediately, and restarts it. **Install now** downloads the installer, verifies
+newest release immediately, and restarts it. If this app already has an open
+screen session to that host, **Update** and **Update all** send the request over
+that existing encrypted session instead of opening a second relay connection,
+so connected/busy hosts update too. **Install now** downloads the installer, verifies
 the SHA-256 GitHub reports for the asset (or the published sidecar), and starts
 it in silent update mode (`/S /UPDATE`): the app quits, the NSIS installer
 replaces the old build without any dialog, and updates never reopen the rDesk

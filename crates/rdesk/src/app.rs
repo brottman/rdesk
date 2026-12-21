@@ -886,6 +886,7 @@ struct ViewerSession {
     video_empty_before: bool,
     video_fallback: bool,
     video_requested: bool,
+    pending_update_task: Option<String>,
     connected_at: Instant,
     first_frame_keyframe_requested: bool,
     first_frame_jpeg_fallback_sent: bool,
@@ -3882,6 +3883,7 @@ impl RdeskApp {
                     video_empty_before: false,
                     video_fallback: false,
                     video_requested: true,
+                    pending_update_task: None,
                     connected_at: now,
                     first_frame_keyframe_requested: false,
                     first_frame_jpeg_fallback_sent: false,
@@ -4005,6 +4007,7 @@ impl RdeskApp {
             | ViewerEvent::VideoQueue(_)
             | ViewerEvent::VideoMode { .. }
             | ViewerEvent::VideoFailed(_)
+            | ViewerEvent::RemoteUpdateResult { .. }
             | ViewerEvent::StreamMode(_)
             | ViewerEvent::CursorMode(_)
             | ViewerEvent::Cursor(_)
@@ -4297,6 +4300,15 @@ impl RdeskApp {
                 );
                 true
             }
+            ViewerEvent::RemoteUpdateResult { ok, message } => {
+                if let Some(key) = self.sessions[index].pending_update_task.take() {
+                    let result = if ok { Ok(message) } else { Err(message) };
+                    let _ = self
+                        .update_tx
+                        .send(UpdateTaskEvent::Done { id: key, result });
+                }
+                true
+            }
             ViewerEvent::StreamMode(partial) => {
                 self.sessions[index].partial_mode = partial;
                 true
@@ -4520,6 +4532,15 @@ impl RdeskApp {
                 true
             }
             ViewerEvent::Closed(reason) => {
+                if let Some(key) = self.sessions[index].pending_update_task.take() {
+                    let _ = self.update_tx.send(UpdateTaskEvent::Done {
+                        id: key,
+                        result: Err(
+                            "Connection closed before the host answered the update request"
+                                .to_string(),
+                        ),
+                    });
+                }
                 let connected = self.sessions[index].connected;
                 let reconnecting = self.sessions[index].reconnecting;
                 let scheduled = self.sessions[index].reconnect_after.is_some();
@@ -4890,6 +4911,24 @@ impl RdeskApp {
         });
     }
 
+    fn active_screen_session_for_host(&self, host_id: &str) -> Option<usize> {
+        let relay_target = format!("relay:{host_id}");
+        self.sessions.iter().position(|session| {
+            session.tool.is_none()
+                && session.connected
+                && !session.reconnecting
+                && session.error.is_none()
+                && session.handle.is_some()
+                && session.pending_update_task.is_none()
+                && session
+                    .hello
+                    .as_ref()
+                    .is_some_and(|hello| {
+                        hello.host_id == host_id || session.target == relay_target
+                    })
+        })
+    }
+
     fn request_remote_update(&mut self, device: &RelayDevice, bulk: bool) {
         let id = device.id.clone();
         if id.is_empty() || self.updating_hosts.contains(&id) {
@@ -4902,6 +4941,19 @@ impl RdeskApp {
         };
         if !bulk {
             self.toast(format!("Requesting immediate update for {label}…"), false);
+        }
+        // A host paired with one of our open screen sessions is busy on the
+        // relay; reuse that authenticated session instead of opening a second
+        // connection that the relay would reject.
+        if let Some(index) = self.active_screen_session_for_host(&id) {
+            self.updating_hosts.insert(id.clone());
+            self.task_labels.insert(id.clone(), label);
+            self.update_approval_codes.remove(&id);
+            self.sessions[index].pending_update_task = Some(id);
+            if let Some(handle) = self.sessions[index].handle.as_ref() {
+                handle.send(ClientMsg::RemoteUpdate);
+            }
+            return;
         }
         let password = self.saved_password_for_host(&id, &id).unwrap_or_default();
         self.start_remote_task(

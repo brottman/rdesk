@@ -86,6 +86,10 @@ pub enum ViewerEvent {
         generation: u16,
     },
     VideoFailed(String),
+    RemoteUpdateResult {
+        ok: bool,
+        message: String,
+    },
     StreamMode(bool),
     CursorMode(bool),
     Cursor(String),
@@ -919,13 +923,17 @@ async fn run_viewer(
                                         let _ = reader_events.send(ViewerEvent::Closed(reason));
                                         break;
                                     }
-                                    ServerMsg::UpdateResult { ok: false, message }
-                                    | ServerMsg::RestartResult { ok: false, message }
+                                    ServerMsg::UpdateResult { ok, message } => {
+                                        let _ = reader_events.send(ViewerEvent::RemoteUpdateResult {
+                                            ok,
+                                            message,
+                                        });
+                                    }
+                                    ServerMsg::RestartResult { ok: false, message }
                                     | ServerMsg::WindowsUpdateResult { ok: false, message } => {
                                         let _ = reader_events.send(ViewerEvent::Error(message));
                                     }
-                                    ServerMsg::UpdateResult { .. }
-                                    | ServerMsg::RestartResult { .. }
+                                    ServerMsg::RestartResult { .. }
                                     | ServerMsg::WindowsUpdateResult { .. }
                                     | ServerMsg::AccessDecision { .. }
                                     | ServerMsg::Unknown => {}
