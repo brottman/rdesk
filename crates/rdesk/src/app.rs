@@ -12012,9 +12012,18 @@ fn draw_viewer_session(
                 let pointer_on_monitor_box = ui
                     .input(|input| input.pointer.hover_pos())
                     .is_some_and(|pos| monitor_boxes.iter().any(|rect| rect.contains(pos)));
+                let pointer_pressed_on_stage = ui.input(|input| {
+                    input.pointer.any_pressed()
+                        && input.pointer.interact_pos().is_some_and(|pos| {
+                            stage_rect.contains(pos)
+                                && !monitor_boxes.iter().any(|rect| rect.contains(pos))
+                        })
+                });
                 if !blocking_overlay
                     && !pointer_on_monitor_box
-                    && (stage_response.clicked() || stage_response.drag_started())
+                    && (stage_response.clicked()
+                        || stage_response.drag_started()
+                        || pointer_pressed_on_stage)
                 {
                     stage_response.request_focus();
                 }
@@ -12247,7 +12256,6 @@ fn draw_viewer_session(
                 }
                 if live
                     && !session.menu_open
-                    && focused
                     && !is_view_only
                     && session.input_enabled
                     && session.error.is_none()
@@ -12313,6 +12321,9 @@ fn handle_viewer_input_session(
         return;
     }
     let blocked = |pos: egui::Pos2| blocked_rects.iter().any(|rect| rect.contains(pos));
+    // Pointer movement and clicks are forwarded before the stage has keyboard
+    // focus, so hovering remote controls feels immediate and the first click
+    // lands instead of being spent only on focusing the stage.
     let events = ctx.input(|input| input.events.clone());
     let pointer_pos = ctx.input(|input| input.pointer.hover_pos());
     let current_modifiers = ctx.input(|input| input.modifiers);
