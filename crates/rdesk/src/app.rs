@@ -4977,6 +4977,12 @@ impl RdeskApp {
         label: String,
         password: String,
     ) {
+        let password = if password.trim().is_empty() {
+            self.saved_password_for_host(&host_id, &target)
+                .unwrap_or_default()
+        } else {
+            password
+        };
         match action {
             HostMenuAction::ViewOnly => {
                 if self.remote_update_enabled {
@@ -5055,6 +5061,8 @@ impl RdeskApp {
         };
         let mut confirm = false;
         let mut cancel = false;
+        let needs_password = request.password.trim().is_empty();
+        let mut password = request.password.clone();
         let (title, description, confirm_label) = match request.kind {
             RemoteTaskKind::Restart => (
                 format!("Restart {}?", request.label),
@@ -5085,10 +5093,37 @@ impl RdeskApp {
             ) {
                 cancel = true;
             }
+            if needs_password {
+                ui.add_space(12.0);
+                modal_field_label(ui, "Host password");
+                rdesk_text_input(
+                    ui,
+                    &mut password,
+                    "Host password",
+                    true,
+                    f32::INFINITY,
+                    false,
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Approval prompts cannot be accepted while the host GUI is closed. Enter the host password or save it once by connecting with the password.",
+                        )
+                        .size(10.0)
+                        .color(theme_muted()),
+                    )
+                    .wrap(),
+                );
+            }
             ui.add_space(14.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if modal_button(ui, confirm_label, ModalButtonKind::Danger, true) {
+                if modal_button(
+                    ui,
+                    confirm_label,
+                    ModalButtonKind::Danger,
+                    !needs_password || !password.trim().is_empty(),
+                ) {
                     confirm = true;
                 }
                 if modal_button(ui, "Cancel", ModalButtonKind::Secondary, true) {
@@ -5104,7 +5139,10 @@ impl RdeskApp {
             return;
         }
         if confirm {
-            let request = self.confirm_request.take().expect("confirm request");
+            let mut request = self.confirm_request.take().expect("confirm request");
+            if needs_password {
+                request.password = password.trim().to_string();
+            }
             let key = format!(
                 "host:{}",
                 if request.host_id.trim().is_empty() {
