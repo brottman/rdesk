@@ -54,7 +54,7 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
 - M4b (installer) done: NSIS is `perMachine`; the release installer
   (`scripts/build-windows.ps1` + `scripts/installer.nsi`) installs the pure-Rust
   desktop app as `rdesk.exe` with `rdesk-service.exe`/`rdesk-agent.exe`
-  alongside it, using `/S /UPDATE /R` updater semantics, service registration,
+  alongside it, using `/S /UPDATE` host-update semantics (no GUI relaunch), service registration,
   firewall rules, and uninstall cleanup. The service recreates the TCP/UDP rules for its configured ports at
   every start, so custom ports (for example using 8790 as the host port) are
   allowed too.
@@ -66,11 +66,13 @@ separate from `ARCHITECTURE.md`, which describes the current single-process app.
 - Updates with the per-machine installer: the app still downloads over HTTP
   and verifies SHA-256, then launches the setup through `ShellExecuteW` with
   the `runas` verb (a plain `CreateProcess` fails with 740 once the manifest
-  requires elevation). `/S /UPDATE /R` updates in place and relaunches the app
-  as the signed-in user. The UI pipe now also allows interactive users and
-  rejects non-console sessions, and the app retries the pipe after an update
-  restart and re-reads service state; verified that the relaunched app
-  reconnects and streams status/stats.
+  requires elevation). Desktop self-updates use `/S /UPDATE /R` and relaunch the
+  app as the signed-in user; host updates (service/agent and remote update
+  requests) use `/S /UPDATE` and restart the service without opening the GUI on
+  the host. The UI pipe now also allows interactive users and rejects non-console
+  sessions, and the app retries the pipe after an update restart and re-reads
+  service state; verified that the relaunched app reconnects and streams
+  status/stats.
 - The app can change the host password in service mode. Settings and the home
   password editor send `SetPassword`; the service persists it with machine
   DPAPI and new sessions use it. Verified end to end by changing the password
@@ -456,8 +458,9 @@ Implemented:
   design; the per-user AppData viewer config is untouched.
 - `install_update` launches the downloaded setup with `ShellExecuteW`/`runas`
   so Windows shows the elevation prompt; `CreateProcess` would fail with
-  error 740. It runs `/S /UPDATE /R`, updates in place, and relaunches the app
-  through `RunAsUser` (not elevated).
+  error 740. Host updates run `/S /UPDATE` and restart the service without
+  opening the GUI; desktop self-updates add `/R` to relaunch the app through
+  `RunAsUser` (not elevated).
 - Upgrading from 0.1.9 or earlier: those builds launched the installer with
   `CreateProcess`, which Windows refuses for the per-machine setup (error 740)
   and never shows UAC. `scripts/bridge-installer.nsi` (publish with `-Bridge`)

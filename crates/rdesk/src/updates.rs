@@ -3,9 +3,11 @@
 //! Ask the public GitHub releases API for the
 //! newest published release with a rDesk installer, compare versions, download
 //! the installer into the app data folder, verify its SHA-256, and launch it in
-//! silent update mode. On Windows the installed SYSTEM service can apply the
-//! update itself (the app routes through `ServiceClient::install_update_now`
-//! first); otherwise the installer elevates through ShellExecute `runas`.
+//! silent update mode. Desktop self-updates relaunch the app (`/R`); host
+//! updates install and restart the service without opening the host GUI. On
+//! Windows the installed SYSTEM service can apply the update itself (the app
+//! routes through `ServiceClient::install_update_now` first); otherwise the
+//! installer elevates through ShellExecute `runas`.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -162,7 +164,7 @@ pub fn install_remote_update() -> Result<String, String> {
             check.current_version
         ));
     }
-    download_and_launch(&check)?;
+    download_and_install(&check, false)?;
     Ok(format!("Installing rDesk {}", check.latest_version))
 }
 
@@ -264,9 +266,20 @@ pub fn download_update(check: &UpdateCheck) -> Result<PathBuf, String> {
     Ok(destination)
 }
 
-/// Start the downloaded installer in silent update mode.
+#[cfg(any(windows, test))]
+fn installer_parameters(relaunch: bool) -> &'static str {
+    if relaunch {
+        "/S /UPDATE /R"
+    } else {
+        "/S /UPDATE"
+    }
+}
+
+/// Start the downloaded installer in silent update mode. `relaunch` controls
+/// whether the installer starts the GUI again after replacing the binaries;
+/// host updates leave it off so the service host stays headless.
 #[cfg(windows)]
-pub fn launch_installer(installer: &Path) -> Result<(), String> {
+pub fn launch_installer(installer: &Path, relaunch: bool) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -276,7 +289,7 @@ pub fn launch_installer(installer: &Path) -> Result<(), String> {
     }
     let file = wide(installer.as_os_str());
     let verb = wide(std::ffi::OsStr::new("runas"));
-    let parameters = wide(std::ffi::OsStr::new("/S /UPDATE /R"));
+    let parameters = wide(std::ffi::OsStr::new(installer_parameters(relaunch)));
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
@@ -306,7 +319,7 @@ pub fn launch_installer(installer: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn launch_installer(_installer: &Path) -> Result<(), String> {
+pub fn launch_installer(_installer: &Path, _relaunch: bool) -> Result<(), String> {
     Err(
         "Automatic updates are only available on Windows. On Linux, rebuild the AppImage with scripts/build-appimage.sh or update through your package manager."
             .to_string(),
@@ -314,15 +327,26 @@ pub fn launch_installer(_installer: &Path) -> Result<(), String> {
 }
 
 /// Download, verify, and start the update in one blocking call.
-pub fn download_and_launch(check: &UpdateCheck) -> Result<PathBuf, String> {
+pub fn download_and_install(check: &UpdateCheck, relaunch: bool) -> Result<PathBuf, String> {
     let path = download_update(check)?;
-    launch_installer(&path)?;
+    launch_installer(&path, relaunch)?;
     Ok(path)
+}
+
+/// Desktop self-update: install and relaunch the GUI afterwards.
+pub fn download_and_launch(check: &UpdateCheck) -> Result<PathBuf, String> {
+    download_and_install(check, true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_updates_do_not_relaunch_the_gui() {
+        assert_eq!(installer_parameters(false), "/S /UPDATE");
+        assert_eq!(installer_parameters(true), "/S /UPDATE /R");
+    }
 
     #[test]
     fn file_names_are_sanitized() {

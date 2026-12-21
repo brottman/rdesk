@@ -16,7 +16,8 @@ Requires Windows with the Rust toolchain and makensis (found on PATH, in a
 standard NSIS installation, or in a bundled NSIS tool folder under
 %LOCALAPPDATA%). The installer uses the relaunch helper in
 scripts/nsis/relaunch-user.ps1 to start the app as the signed-in user after
-silent updates or from the finish page.
+desktop self-updates (`/R`) or from the finish page; host updates omit `/R` and
+never open the GUI on the host.
 #>
 [CmdletBinding()]
 param(

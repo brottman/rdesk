@@ -405,7 +405,8 @@ SSH when `APPIMAGE_TARGET_HOST` is set). `npm run build:appimage` invokes it.
 
 On Windows, `scripts/build-windows.ps1` builds the per-machine NSIS installer
 with the `C:\Program Files\rDesk` location, `rdesk.exe` identity, shortcuts,
-registry entries, service registration and `/S /UPDATE /R` update contract. It
+registry entries, service registration and `/S /UPDATE` host-update contract
+(plus `/R` for desktop self-updates). It
 stages `rdesk-service.exe` and `rdesk-agent.exe` alongside `rdesk.exe`.
 `npm run publish -- -NoPublish` uses this builder; publishing uploads the
 `rdesk-<version>.exe` asset and sidecar. On first start rDesk reads the existing
@@ -730,11 +731,14 @@ updates** on the viewer. When remote update mode is active, the Relay tab on Hom
 shows an **Update** button over relay hosts on an older published build, plus an
 **Update all** button for every online older host. Clicking a host's Update button
 talks directly to its service without opening a session, asks it to install the
-newest release immediately, and restarts it. **Install now** downloads the
+newest release immediately, and restarts it. On the desktop viewer, **Install now** downloads the
 installer, verifies the SHA-256 GitHub reports for the asset (or the published
 sidecar), and starts it in silent update mode (`/S /UPDATE /R`): the app quits,
 the NSIS installer replaces the old build without any dialog, and the new build
-reopens when it is done. The installer is Authenticode-signed with the rDesk
+reopens when it is done. Host updates — including the Windows service/agent and
+remote host update requests — use `/S /UPDATE` without `/R`, so the installer
+replaces the binaries and restarts the host service without opening the rDesk
+GUI on the host machine. The installer is Authenticode-signed with the rDesk
 code-signing certificate; the public certificate is `docs/rdesk-codesign.cer`.
 Trust that certificate in **Trusted Root Certification Authorities** and
 **Trusted Publishers** if you want Windows to recognize rDesk as a trusted

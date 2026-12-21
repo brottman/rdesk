@@ -3,9 +3,9 @@
 //! The service no longer polls GitHub on its own. When the UI, tray, or an
 //! authenticated viewer explicitly requests an update, this task fetches the
 //! newest release, downloads the installer, verifies its SHA-256, and launches
-//! it silently (`/S /UPDATE /R`) as SYSTEM — no elevation prompt. The
-//! installer's hooks stop this service process and start the new one, so after
-//! a successful apply this loop simply ends with the process.
+//! it silently (`/S /UPDATE`) as SYSTEM — no elevation prompt and no GUI
+//! relaunch. The installer's hooks stop this service process and start the new
+//! one, so after a successful apply this loop simply ends with the process.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,7 @@ async fn cycle(cancel: &CancellationToken, data_dir: &Path) -> Result<(), String
 
     log::write(format!("update: applying {}", installer.display()));
     std::process::Command::new(&installer)
-        .args(["/S", "/UPDATE", "/R"])
+        .args(["/S", "/UPDATE"])
         .spawn()
         .map_err(|err| format!("could not start {}: {err}", installer.display()))?;
     Ok(())
