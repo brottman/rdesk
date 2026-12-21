@@ -11255,6 +11255,262 @@ fn viewer_select_row(
     );
     changed.then_some(chosen)
 }
+fn physical_monitor_displays(
+    displays: &[rdesk_core::protocol::DisplayInfo],
+) -> Vec<&rdesk_core::protocol::DisplayInfo> {
+    displays
+        .iter()
+        .filter(|display| display.index != capture::ALL_MONITORS_INDEX)
+        .collect()
+}
+
+fn active_monitor_indices(
+    physical: &[&rdesk_core::protocol::DisplayInfo],
+    selected: Option<usize>,
+) -> Vec<usize> {
+    if physical.is_empty() {
+        return Vec::new();
+    }
+    match selected {
+        Some(index) if index == capture::ALL_MONITORS_INDEX => {
+            physical.iter().map(|display| display.index).collect()
+        }
+        Some(index) if physical.iter().any(|display| display.index == index) => vec![index],
+        _ => {
+            let fallback = physical
+                .iter()
+                .find(|display| display.primary)
+                .or_else(|| physical.first())
+                .map(|display| display.index)
+                .unwrap_or(0);
+            vec![fallback]
+        }
+    }
+}
+
+/// Two-monitor hosts expose two toggle boxes: both on means the composite all
+/// displays stream, one on means that single monitor. With 3+ monitors the
+/// protocol can only represent one monitor or all displays, so physical boxes
+/// are radio selections and an extra All displays box selects the composite.
+fn next_monitor_selection(
+    displays: &[rdesk_core::protocol::DisplayInfo],
+    selected: Option<usize>,
+    clicked: usize,
+) -> Option<usize> {
+    let physical = physical_monitor_displays(displays);
+    if physical.len() < 2 {
+        return None;
+    }
+    if clicked == capture::ALL_MONITORS_INDEX {
+        if physical.len() > 2 && selected != Some(capture::ALL_MONITORS_INDEX) {
+            return Some(capture::ALL_MONITORS_INDEX);
+        }
+        return None;
+    }
+    if !physical.iter().any(|display| display.index == clicked) {
+        return None;
+    }
+    if physical.len() == 2 {
+        let mut active = active_monitor_indices(&physical, selected);
+        if active.contains(&clicked) {
+            if active.len() <= 1 {
+                return None;
+            }
+            active.retain(|index| *index != clicked);
+        } else {
+            active.push(clicked);
+        }
+        if active.len() == 1 {
+            return Some(active[0]);
+        }
+        if active.len() == physical.len() {
+            return Some(capture::ALL_MONITORS_INDEX);
+        }
+        return None;
+    }
+    if selected == Some(clicked) {
+        None
+    } else {
+        Some(clicked)
+    }
+}
+
+fn draw_viewer_monitor_boxes(
+    ui: &mut Ui,
+    session: &ViewerSession,
+    stage_rect: egui::Rect,
+) -> (Option<usize>, Vec<egui::Rect>) {
+    let physical = physical_monitor_displays(&session.displays);
+    if physical.len() < 2 {
+        return (None, Vec::new());
+    }
+    let active_indices = active_monitor_indices(&physical, session.selected_display);
+    let all_selected = session.selected_display == Some(capture::ALL_MONITORS_INDEX);
+    let mut choices: Vec<(usize, String, String, bool)> = physical
+        .iter()
+        .map(|display| {
+            let subtitle = if display.primary {
+                format!("Primary · {}×{}", display.width, display.height)
+            } else {
+                format!("{}×{}", display.width, display.height)
+            };
+            (
+                display.index,
+                format!("Display {}", display.index + 1),
+                subtitle,
+                false,
+            )
+        })
+        .collect();
+    if physical.len() > 2 {
+        let (width, height) = session
+            .displays
+            .iter()
+            .find(|display| display.index == capture::ALL_MONITORS_INDEX)
+            .map(|display| (display.width, display.height))
+            .unwrap_or((0, 0));
+        choices.push((
+            capture::ALL_MONITORS_INDEX,
+            "All displays".to_string(),
+            format!("{width}×{height}"),
+            true,
+        ));
+    }
+    let count = choices.len();
+    let margin = 12.0;
+    let gap = 8.0;
+    let available = stage_rect.width() - margin * 2.0 - gap * count.saturating_sub(1) as f32;
+    let box_width = (available / count as f32).clamp(78.0, 148.0);
+    let box_height = 44.0;
+    let mut clicked = None;
+    let mut rects = Vec::with_capacity(count);
+    for (slot, (index, title, subtitle, all_box)) in choices.into_iter().enumerate() {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(
+                stage_rect.left() + margin + slot as f32 * (box_width + gap),
+                stage_rect.top() + margin,
+            ),
+            egui::vec2(box_width, box_height),
+        );
+        if rect.right() > stage_rect.right() - margin + 0.5 {
+            break;
+        }
+        let active = if all_box {
+            all_selected
+        } else {
+            active_indices.contains(&index)
+        };
+        let response = ui.interact(
+            rect,
+            ui.make_persistent_id(("viewer-monitor-box", session.id, index)),
+            Sense::click(),
+        );
+        let hovered = response.hovered();
+        let painter = ui.painter_at(rect);
+        let fill = if active {
+            if hovered {
+                Color32::from_rgba_unmultiplied(31, 61, 108, 242)
+            } else {
+                Color32::from_rgba_unmultiplied(22, 43, 77, 232)
+            }
+        } else if hovered {
+            Color32::from_rgba_unmultiplied(31, 36, 48, 238)
+        } else {
+            Color32::from_rgba_unmultiplied(17, 20, 27, 214)
+        };
+        let border = if active {
+            Stroke::new(1.5, Color32::from_rgb(109, 168, 255))
+        } else if hovered {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 84))
+        } else {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 38))
+        };
+        painter.rect(rect, CornerRadius::same(9), fill, border, StrokeKind::Inside);
+        let icon_color = if active {
+            Color32::from_rgb(138, 184, 248)
+        } else {
+            Color32::from_rgb(170, 179, 195)
+        };
+        LucideIcon::Monitor.draw(
+            &painter,
+            egui::pos2(rect.left() + 19.0, rect.center().y),
+            icon_color,
+            16.0,
+        );
+        let check_center = egui::pos2(rect.right() - 15.0, rect.center().y);
+        painter.circle_stroke(
+            check_center,
+            6.5,
+            Stroke::new(1.0, if active { icon_color } else { border.color }),
+        );
+        if active {
+            LucideIcon::Check.draw(&painter, check_center, icon_color, 10.0);
+        }
+        let text_x = rect.left() + 36.0;
+        let text_width = (rect.right() - 27.0 - text_x).max(18.0);
+        let title_galley = ellipsize(
+            &painter,
+            &title,
+            semibold_font(10.2),
+            Color32::from_rgb(241, 243, 248),
+            text_width,
+        );
+        let title_y = rect.center().y - 11.0;
+        painter.galley(
+            egui::pos2(text_x, title_y),
+            title_galley,
+            Color32::from_rgb(241, 243, 248),
+        );
+        let subtitle_galley = ellipsize(
+            &painter,
+            &subtitle,
+            regular_font(8.6),
+            Color32::from_rgb(165, 177, 196),
+            text_width,
+        );
+        painter.galley(
+            egui::pos2(text_x, title_y + 16.0),
+            subtitle_galley,
+            Color32::from_rgb(165, 177, 196),
+        );
+        let tooltip = if all_box {
+            if active {
+                "All displays selected".to_string()
+            } else {
+                "Show all displays".to_string()
+            }
+        } else if physical.len() == 2 {
+            if active {
+                if active_indices.len() > 1 {
+                    format!(
+                        "Turn off Display {} (show only the other monitor)",
+                        index + 1
+                    )
+                } else {
+                    format!(
+                        "Display {} is on; turn on the other monitor to show both",
+                        index + 1
+                    )
+                }
+            } else {
+                format!("Turn on Display {} (show both monitors)", index + 1)
+            }
+        } else if active {
+            format!("Display {} selected", index + 1)
+        } else {
+            format!("Select Display {}", index + 1)
+        };
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tooltip);
+        if response.clicked() {
+            clicked = Some(index);
+        }
+        rects.push(rect);
+    }
+    (clicked, rects)
+}
+
 fn draw_viewer_controls_menu(
     ctx: &egui::Context,
     session: &mut ViewerSession,
@@ -11278,24 +11534,13 @@ fn draw_viewer_controls_menu(
         Some(ViewerPreset::Balanced) => 2,
         Some(ViewerPreset::Quality) => 3,
     };
-    let displays = session.displays.clone();
-    let selected_display_index = session
-        .selected_display
-        .and_then(|selected| {
-            displays
-                .iter()
-                .position(|display| display.index == selected)
-        })
-        .unwrap_or(0);
     let quality_options = vec![
         format!("Adaptive — {}", auto_preset.label()),
         format!("Speed · {} fps", ViewerPreset::Speed.fps()),
         format!("Balanced · {} fps", ViewerPreset::Balanced.fps()),
         format!("Quality · {} fps", ViewerPreset::Quality.fps()),
     ];
-    let display_options: Vec<String> = displays.iter().map(display_label).collect();
     let mut set_quality: Option<usize> = None;
-    let mut set_display: Option<usize> = None;
     let mut close_menu = false;
     let mut toggle_maximized = false;
     let mut toggle_fullscreen = false;
@@ -11374,19 +11619,6 @@ fn draw_viewer_controls_menu(
                         !video_active,
                     ) {
                         set_quality = Some(choice);
-                    }
-                    if displays.len() > 1 {
-                        viewer_menu_separator(ui);
-                        if let Some(choice) = viewer_select_row(
-                            ui,
-                            ("viewer-menu-display", session_id),
-                            "Display",
-                            &display_options,
-                            selected_display_index,
-                            true,
-                        ) {
-                            set_display = Some(choice);
-                        }
                     }
                     viewer_menu_separator(ui);
                     if viewer_menu_item(
@@ -11471,11 +11703,6 @@ fn draw_viewer_controls_menu(
             _ => Some(ViewerPreset::Quality),
         };
         session.apply_quality_choice(next_choice);
-    }
-    if let Some(choice) = set_display {
-        if let Some(display) = displays.get(choice) {
-            session.select_display(display.index);
-        }
     }
     if disconnect {
         ViewerAction::Close
@@ -11745,17 +11972,6 @@ fn draw_viewer_session(
                 stage_screen_rect = stage_rect;
                 let blocking_overlay =
                     session.reconnecting || !session.connected || session.error.is_some();
-                if !blocking_overlay
-                    && (stage_response.clicked() || stage_response.drag_started())
-                {
-                    stage_response.request_focus();
-                }
-                let focused = stage_response.has_focus();
-                if !focused
-                    && (!session.pressed_keys.is_empty() || !session.pressed_buttons.is_empty())
-                {
-                    release_session_input(session);
-                }
                 let mut stage_action = ViewerAction::None;
                 let painter = ui.painter_at(stage_rect);
                 paint_viewer_stage_background(&painter, stage_rect);
@@ -11775,9 +11991,42 @@ fn draw_viewer_session(
                 let frame_ready = session.texture.is_some();
                 let live =
                     session.connected && !session.reconnecting && session.error.is_none();
+                let (display_click, monitor_boxes) = if live
+                    && !session.files_open
+                    && !session.terminal_open
+                    && !session.sign_in_open
+                {
+                    draw_viewer_monitor_boxes(ui, session, stage_rect)
+                } else {
+                    (None, Vec::new())
+                };
+                if let Some(index) = display_click {
+                    if let Some(selection) = next_monitor_selection(
+                        &session.displays,
+                        session.selected_display,
+                        index,
+                    ) {
+                        session.select_display(selection);
+                    }
+                }
+                let pointer_on_monitor_box = ui
+                    .input(|input| input.pointer.hover_pos())
+                    .is_some_and(|pos| monitor_boxes.iter().any(|rect| rect.contains(pos)));
+                if !blocking_overlay
+                    && !pointer_on_monitor_box
+                    && (stage_response.clicked() || stage_response.drag_started())
+                {
+                    stage_response.request_focus();
+                }
+                let focused = stage_response.has_focus();
+                if !focused
+                    && (!session.pressed_keys.is_empty() || !session.pressed_buttons.is_empty())
+                {
+                    release_session_input(session);
+                }
                 let pointer_over_remote = ui
                     .input(|input| input.pointer.hover_pos())
-                    .is_some_and(|pos| fit_rect.contains(pos));
+                    .is_some_and(|pos| fit_rect.contains(pos) && !monitor_boxes.iter().any(|rect| rect.contains(pos)));
                 if live && frame_ready && pointer_over_remote {
                     let icon = if session.cursor_overlay && session.input_enabled {
                         cursor_icon_for_shape(&session.cursor_shape)
@@ -12003,7 +12252,14 @@ fn draw_viewer_session(
                     && session.input_enabled
                     && session.error.is_none()
                 {
-                    handle_viewer_input_session(ctx, fit_rect, focused, session, is_view_only);
+                    handle_viewer_input_session(
+                        ctx,
+                        fit_rect,
+                        focused,
+                        session,
+                        is_view_only,
+                        &monitor_boxes,
+                    );
                 }
                 stage_action
             },
@@ -12051,10 +12307,12 @@ fn handle_viewer_input_session(
     focused: bool,
     session: &mut ViewerSession,
     view_only: bool,
+    blocked_rects: &[egui::Rect],
 ) {
     if view_only || !session.input_enabled || !session.connected || session.reconnecting {
         return;
     }
+    let blocked = |pos: egui::Pos2| blocked_rects.iter().any(|rect| rect.contains(pos));
     let events = ctx.input(|input| input.events.clone());
     let pointer_pos = ctx.input(|input| input.pointer.hover_pos());
     let current_modifiers = ctx.input(|input| input.modifiers);
@@ -12062,7 +12320,7 @@ fn handle_viewer_input_session(
     for event in events {
         match event {
             egui::Event::PointerMoved(pos) => {
-                if fit_rect.contains(pos) {
+                if fit_rect.contains(pos) && !blocked(pos) {
                     let (x, y) = normalize_pointer(pos, fit_rect);
                     messages.push(ClientMsg::Pointer { x, y });
                 }
@@ -12081,7 +12339,7 @@ fn handle_viewer_input_session(
                     egui::PointerButton::Extra2 => MouseButton::Forward,
                 };
                 if pressed {
-                    if fit_rect.contains(pos) {
+                    if fit_rect.contains(pos) && !blocked(pos) {
                         let (x, y) = normalize_pointer(pos, fit_rect);
                         session.pressed_buttons.insert(button);
                         messages.push(ClientMsg::Button {
@@ -12102,7 +12360,7 @@ fn handle_viewer_input_session(
                 }
             }
             egui::Event::MouseWheel { delta, .. } => {
-                if pointer_pos.is_some_and(|pos| fit_rect.contains(pos)) {
+                if pointer_pos.is_some_and(|pos| fit_rect.contains(pos) && !blocked(pos)) {
                     messages.push(ClientMsg::Wheel {
                         dx: delta.x,
                         dy: delta.y,
@@ -15844,20 +16102,6 @@ fn monitor_label(monitor: &Monitor) -> String {
     )
 }
 
-fn display_label(display: &rdesk_core::protocol::DisplayInfo) -> String {
-    if display.index == capture::ALL_MONITORS_INDEX {
-        format!("All displays ({}×{})", display.width, display.height)
-    } else {
-        format!(
-            "Display {}{} ({}×{})",
-            display.index + 1,
-            if display.primary { " · Primary" } else { "" },
-            display.width,
-            display.height
-        )
-    }
-}
-
 fn cursor_icon_for_shape(shape: &str) -> egui::CursorIcon {
     match shape.trim().to_ascii_lowercase().as_str() {
         "none" => egui::CursorIcon::None,
@@ -16135,6 +16379,44 @@ mod tests {
         assert!(batch.dirty.is_empty());
         batch.push_dirty(DirtyRect { x: 0, y: 0, w: 2, h: 2 });
         assert!(batch.dirty.is_empty());
+    }
+
+    fn display(index: usize, width: u32, height: u32, primary: bool) -> rdesk_core::protocol::DisplayInfo {
+        rdesk_core::protocol::DisplayInfo {
+            index,
+            name: format!("DISPLAY{index}"),
+            width,
+            height,
+            primary,
+        }
+    }
+
+    #[test]
+    fn two_monitor_boxes_toggle_between_single_and_all() {
+        let displays = vec![
+            display(0, 1920, 1080, true),
+            display(1, 2560, 1440, false),
+            display(capture::ALL_MONITORS_INDEX, 4480, 1440, false),
+        ];
+        // Only monitor 0 is on; selecting monitor 1 turns both on => All.
+        assert_eq!(next_monitor_selection(&displays, Some(0), 1), Some(capture::ALL_MONITORS_INDEX));
+        // Both on; clicking monitor 0 turns it off => only monitor 1 remains.
+        assert_eq!(next_monitor_selection(&displays, Some(capture::ALL_MONITORS_INDEX), 0), Some(1));
+        // Cannot turn off the last remaining monitor.
+        assert_eq!(next_monitor_selection(&displays, Some(0), 0), None);
+    }
+
+    #[test]
+    fn three_monitor_boxes_select_single_or_all() {
+        let displays = vec![
+            display(0, 1920, 1080, true),
+            display(1, 2560, 1440, false),
+            display(2, 1920, 1080, false),
+            display(capture::ALL_MONITORS_INDEX, 6400, 1440, false),
+        ];
+        assert_eq!(next_monitor_selection(&displays, Some(0), 2), Some(2));
+        assert_eq!(next_monitor_selection(&displays, Some(2), capture::ALL_MONITORS_INDEX), Some(capture::ALL_MONITORS_INDEX));
+        assert_eq!(next_monitor_selection(&displays, Some(capture::ALL_MONITORS_INDEX), 1), Some(1));
     }
 
     #[test]

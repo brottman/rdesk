@@ -71,7 +71,11 @@ lock/sign-in screen and follow the active desktop session.
   viewer's **Controls → Display** menu lists each monitor plus **All displays**, a
   single composite stream of the host's whole virtual desktop. Switching happens
   live without reconnecting or changing a host setting; the host's display
-  setting is only the starting/default display. The viewer scales the stream
+  setting is only the starting/default display. On multi-monitor hosts the
+  remote-control view shows a monitor box for each display: with two monitors,
+  click a box to switch to that monitor or turn the other on to view both; with
+  three or more, each box selects one monitor and an All displays box captures
+  the composite desktop. The viewer scales the stream
   locally to fit and remembers the display chosen for each host. **All displays**
   shows every monitor at the same time in its host layout; gaps or different
   display sizes appear as empty areas.
