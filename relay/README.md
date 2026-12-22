@@ -156,7 +156,8 @@ Run it on an internal network and let your TLS proxy reach `rdesk-relay:8790`.
    advertised through the relay (LAN and Tailscale), and only then the relay
    itself.
 3. The **Relay** tab lists every host currently registered with the relay (name,
-   version, available/in session). It refreshes every 10 seconds. The list is
+   version, available/in-session state). It refreshes every 10 seconds. Hosts with
+   active viewers remain clickable so additional viewers can join. The list is
    visible to anyone who has the relay secret.
 3. A host that is not registered gets "device is not connected to the relay" instead
    of a timeout.
@@ -174,14 +175,15 @@ expires after 90 seconds.
 | --- | --- | --- |
 | `GET /host?id=<9 digits>&name=<label>&version=<app version>&addrs=<ip:port,...>` | Bearer | Registers the ID. Replies `{"t":"ready"}`, then one `{"t":"session","token":"…"}` per viewer. Closes on duplicate registration. `name`, `version`, and `addrs` are optional. |
 | `GET /presence?id=<9 digits>` | Bearer | Replies `{"t":"presence","online":bool}` and closes. |
-| `GET /devices` | Bearer | Replies `{"t":"devices","devices":[{"id","name","version","addrs","busy"}]}` and closes. Lists every registered host, sorted by name. `addrs` are the host's LAN/VPN addresses; `busy` means a viewer is pairing or in session. |
-| `GET /connect?id=<9 digits>` | Bearer | Pairs with the registered host. Replies `{"t":"error","message":"…"}` if the device is offline/busy, otherwise waits. |
+| `GET /devices` | Bearer | Replies `{"t":"devices","devices":[{"id","name","version","addrs","busy"}]}` and closes. Lists every registered host, sorted by name. `addrs` are the host's LAN/VPN addresses; `busy` means one or more viewers are pairing or in session. |
+| `GET /connect?id=<9 digits>` | Bearer | Pairs with the registered host. Replies `{"t":"error","message":"…"}` if the device is offline or already has four sessions, otherwise waits. |
 | `GET /data?token=<48 hex>` | Bearer | Host side of a paired session. |
 
 Pairing: the viewer's socket is held; the relay sends the token to the host's control
 channel; the host opens `/data?token=…`; the relay sends `{"t":"attached"}` to both and
-then splices binary messages until either side closes. One viewer per ID at a time,
-matching the app's single-session limit.
+then splices binary messages until either side closes. Multiple viewers can pair with the
+same ID concurrently (up to four, matching the host limit); each gets its own token and
+tunnel. `/presence` stays online while viewers are connected.
 
 ## Operational notes
 

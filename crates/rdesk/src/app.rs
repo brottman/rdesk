@@ -4942,9 +4942,8 @@ impl RdeskApp {
         if !bulk {
             self.toast(format!("Requesting immediate update for {label}…"), false);
         }
-        // A host paired with one of our open screen sessions is busy on the
-        // relay; reuse that authenticated session instead of opening a second
-        // connection that the relay would reject.
+        // Reuse an open screen session to the host instead of opening a second
+        // connection; the update result comes back over that existing session.
         if let Some(index) = self.active_screen_session_for_host(&id) {
             self.updating_hosts.insert(id.clone());
             self.task_labels.insert(id.clone(), label);
@@ -14457,7 +14456,7 @@ fn device_card_widget(
     view_only_enabled: bool,
 ) -> DeviceCardAction {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
-    let hovered = response.hovered() && !card.busy;
+    let hovered = response.hovered();
     let fill = if hovered {
         theme_surface_hover()
     } else {
@@ -14626,7 +14625,7 @@ fn device_card_widget(
         );
     }
 
-    if !card.busy && card.saved_password {
+    if card.saved_password {
         LucideIcon::KeyRound.draw(
             &painter,
             egui::pos2(badge_rect.right() + 10.0, badge_rect.center().y),
@@ -14635,7 +14634,7 @@ fn device_card_widget(
         );
     }
 
-    if hovered && !card.busy {
+    if hovered {
         let use_galley =
             painter.layout_no_wrap("Use".to_string(), semibold_font(10.5), theme_accent_text());
         let pill = egui::Rect::from_min_size(
@@ -14694,7 +14693,7 @@ fn device_card_widget(
             update_clicked = true;
         }
     }
-    let connect_clicked = !card.busy && !update_clicked && response.clicked();
+    let connect_clicked = !update_clicked && response.clicked();
     let mut menu_action = None;
     response.context_menu(|ui| {
         menu_action = host_context_menu(

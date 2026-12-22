@@ -325,8 +325,9 @@ should re-enumerate monitors after each desktop change instead of caching them.
   the 9-digit ID through the relay (20 frames).
 - The service routes every accepted stream to the console agent. If no agent can
   be started, it closes the connection with a host error event and a log line.
-- The existing single-session limit is enforced by the service. One viewer, one
-  agent session.
+- Up to four viewers are accepted when `allow_multiple_viewers` is enabled: the
+  first active viewer has input and additional viewers are view-only. With the
+  setting off, the service accepts only one viewer at a time.
 
 The `BoxedIo` abstraction already makes this cheap: `host::session` only needs a
 read/write stream. The pipe is wrapped in a small Tokio adapter.

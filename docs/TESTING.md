@@ -125,9 +125,9 @@ with the same 16+ character relay secret.
 | ID not found | UDP discovery blocked or different discovery ports | Use `IP:47100` directly; check firewall and settings |
 | ID not found and relay configured | Host is not hosting, relay registration failed, or secrets differ | Check `Relay: connected` on the host, the relay logs, and that both secrets match |
 | Relay connection refused/timeout | Relay down, wrong URL, or TLS not terminated | Check `RELAY_BIND`, Caddy, and that the app uses `wss://` |
-| Relay says "already in a session" | A previous viewer has not finished tearing down | Wait a moment and retry; the host allows one viewer |
+| Relay says "maximum number of sessions" | Four viewers are already connected to that host | Wait for one viewer to disconnect |
 | Connection refused | Host not started, wrong port, or firewall | Start host; verify listener; allow the app on Private networks |
-| Password rejected | Wrong password or host busy | Re-read the host password; wait for the active session to end |
+| Password rejected | Wrong password, or the host declined the session (for example multiple viewers are disabled) | Re-read the host password; check the host's **Allow multiple viewers** setting |
 | No frames | WGC failure, secure desktop, display disconnected | Check host status/toast; unlock the desktop; select the right display |
 | Black frames | Protected content / lock screen / UAC secure desktop | Unlock; capture cannot bypass protected surfaces |
 | Input does nothing | Host view-only, viewer's **View only** switch on, viewer not focused, or elevated target | Enable input, turn the viewer switch off, click the remote view, run at matching integrity |

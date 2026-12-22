@@ -116,8 +116,10 @@ Host                                              Relay                         
 4. The host dials `/data?token=...`, the relay sends `{"t":"attached"}` to both data
    sockets, and then splices binary WebSocket messages. Everything after that point is
    the normal rDesk intro, handshake, and encrypted records.
-5. One viewer per ID at a time, matching the app's single-session limit. The viewer is
-   told `{"t":"error","message":...}` for offline, busy, or expired sessions.
+5. Multiple viewers can pair with the same ID concurrently (up to the app's
+   four-viewer limit), each with its own token and `/data` tunnel. The viewer is
+   told `{"t":"error","message":...}` for offline hosts, the session limit, or
+   expired sessions.
 
 Both direct TCP and relayed sessions are adapted to the same `BoxedIo`
 (`Box<dyn AsyncStream>`) before `client::connect` / `host::session`, so the crypto and

@@ -49,6 +49,9 @@ const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 const PENDING_TTL: Duration = Duration::from_secs(90);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 const CONTROL_QUEUE: usize = 4;
+/// Matches the host-side four-viewer cap. The relay refuses a fifth pairing
+/// with a clear error instead of letting the host drop it mid-handshake.
+const MAX_SESSIONS_PER_HOST: usize = 4;
 
 struct Settings {
     bind: String,
@@ -77,10 +80,15 @@ struct RequestInfo {
 struct HostSlot {
     generation: u64,
     control: mpsc::Sender<ControlMsg>,
-    busy: bool,
+    active_sessions: usize,
     name: String,
     version: String,
     addrs: Vec<String>,
+}
+
+struct TokenOwner {
+    host_id: String,
+    generation: u64,
 }
 
 enum ControlMsg {
@@ -103,6 +111,10 @@ struct HostData {
 struct Registry {
     hosts: HashMap<String, HostSlot>,
     pending: HashMap<String, PendingViewer>,
+    /// Every issued session token until its viewer/session finishes. Keeping
+    /// this separate from `pending` makes cleanup idempotent once a data
+    /// channel has taken the token out of the waiting list.
+    tokens: HashMap<String, TokenOwner>,
     connections: usize,
     per_ip: HashMap<IpAddr, usize>,
     sequence: u64,
@@ -504,7 +516,7 @@ async fn run_host(
                 HostSlot {
                     generation,
                     control,
-                    busy: false,
+                    active_sessions: 0,
                     name,
                     version,
                     addrs,
@@ -561,7 +573,7 @@ async fn run_presence(ws: Ws, id: String, _addr: SocketAddr, shared: Arc<Shared>
     let (mut sink, mut stream) = ws.split();
     let online = {
         let registry = shared.registry.lock().expect("registry lock poisoned");
-        registry.hosts.get(&id).is_some_and(|host| !host.busy)
+        registry.hosts.contains_key(&id)
     };
     let payload = json!({"t": "presence", "online": online}).to_string();
     let _ = sink.send(Message::text(payload)).await;
@@ -588,7 +600,7 @@ async fn run_devices(ws: Ws, shared: Arc<Shared>) {
                     "name": host.name,
                     "version": host.version,
                     "addrs": host.addrs,
-                    "busy": host.busy,
+                    "busy": host.active_sessions > 0,
                 })
             })
             .collect();
@@ -616,9 +628,8 @@ async fn run_viewer(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
 
     enum Pair {
         Offline,
-        Busy,
+        Full,
         Ready {
-            generation: u64,
             token: String,
             attach_rx: oneshot::Receiver<HostData>,
             control: mpsc::Sender<ControlMsg>,
@@ -630,12 +641,12 @@ async fn run_viewer(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
         let host = registry
             .hosts
             .get(&id)
-            .map(|host| (host.generation, host.busy, host.control.clone()));
+            .map(|host| (host.generation, host.active_sessions, host.control.clone()));
 
         match host {
             None => Pair::Offline,
-            Some((_, true, _)) => Pair::Busy,
-            Some((generation, false, control)) => {
+            Some((_, active, _)) if active >= MAX_SESSIONS_PER_HOST => Pair::Full,
+            Some((generation, _, control)) => {
                 let token = random_hex(24);
                 let (sender, receiver) = oneshot::channel();
                 registry.pending.insert(
@@ -647,11 +658,17 @@ async fn run_viewer(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
                         sender,
                     },
                 );
+                registry.tokens.insert(
+                    token.clone(),
+                    TokenOwner {
+                        host_id: id.clone(),
+                        generation,
+                    },
+                );
                 if let Some(host) = registry.hosts.get_mut(&id) {
-                    host.busy = true;
+                    host.active_sessions += 1;
                 }
                 Pair::Ready {
-                    generation,
                     token,
                     attach_rx: receiver,
                     control,
@@ -660,21 +677,20 @@ async fn run_viewer(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
         }
     };
 
-    let (generation, token, attach_rx, control) = match pair {
+    let (token, attach_rx, control) = match pair {
         Pair::Offline => {
             refuse(sink, "That device is not connected to the relay.").await;
             return;
         }
-        Pair::Busy => {
-            refuse(sink, "That device is already in a session.").await;
+        Pair::Full => {
+            refuse(sink, "That device already has the maximum number of sessions.").await;
             return;
         }
         Pair::Ready {
-            generation,
             token,
             attach_rx,
             control,
-        } => (generation, token, attach_rx, control),
+        } => (token, attach_rx, control),
     };
 
     let sent = timeout(
@@ -686,7 +702,7 @@ async fn run_viewer(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
     .unwrap_or(false);
 
     if !sent {
-        finish_session(&shared, &id, generation, &token);
+        finish_session(&shared, &token);
         refuse(sink, "That device did not answer the relay.").await;
         return;
     }
@@ -694,7 +710,7 @@ async fn run_viewer(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
     let host_data = match timeout(PAIR_TIMEOUT, attach_rx).await {
         Ok(Ok(data)) => data,
         _ => {
-            finish_session(&shared, &id, generation, &token);
+            finish_session(&shared, &token);
             refuse(sink, "The device did not open the relay session in time.").await;
             return;
         }
@@ -703,7 +719,7 @@ async fn run_viewer(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
     log(&format!("{addr}: paired with {id}"));
 
     if sink.send(Message::text(r#"{"t":"attached"}"#)).await.is_err() {
-        finish_session(&shared, &id, generation, &token);
+        finish_session(&shared, &token);
         return;
     }
 
@@ -715,7 +731,7 @@ async fn run_viewer(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
         .await
         .is_err()
     {
-        finish_session(&shared, &id, generation, &token);
+        finish_session(&shared, &token);
         return;
     }
 
@@ -729,7 +745,7 @@ async fn run_viewer(ws: Ws, id: String, addr: SocketAddr, shared: Arc<Shared>) {
 
     let _ = sink.close().await;
     let _ = host_sink.close().await;
-    finish_session(&shared, &id, generation, &token);
+    finish_session(&shared, &token);
     log(&format!("{addr}: session with {id} ended"));
 }
 
@@ -753,7 +769,7 @@ async fn run_data(ws: Ws, token: String, addr: SocketAddr, shared: Arc<Shared>) 
     let (sink, stream) = ws.split();
     if pending.sender.send(HostData { sink, stream }).is_err() {
         log(&format!("{addr}: data channel arrived after the viewer left"));
-        finish_session(&shared, &pending.host_id, pending.generation, &token);
+        finish_session(&shared, &token);
     }
 }
 
@@ -818,13 +834,18 @@ fn remove_host(shared: &Shared, id: &str, generation: u64) {
     registry
         .pending
         .retain(|_, pending| !(pending.host_id == id && pending.generation == generation));
+    registry
+        .tokens
+        .retain(|_, owner| !(owner.host_id == id && owner.generation == generation));
 }
 
-fn finish_session(shared: &Shared, id: &str, generation: u64, token: &str) {
+fn finish_session(shared: &Shared, token: &str) {
     let mut registry = shared.registry.lock().expect("registry lock poisoned");
-    if let Some(host) = registry.hosts.get_mut(id) {
-        if host.generation == generation {
-            host.busy = false;
+    if let Some(owner) = registry.tokens.remove(token) {
+        if let Some(host) = registry.hosts.get_mut(&owner.host_id) {
+            if host.generation == owner.generation {
+                host.active_sessions = host.active_sessions.saturating_sub(1);
+            }
         }
     }
     registry.pending.remove(token);
@@ -1017,14 +1038,44 @@ mod tests {
             other => panic!("unexpected message: {other:?}"),
         }
 
-        let mut busy = client(address, &format!("/connect?id={id}")).await;
-        let busy_message = next_json(&mut busy).await;
-        assert_eq!(busy_message["t"], "error");
-        assert!(busy_message["message"]
-            .as_str()
-            .unwrap_or_default()
-            .to_lowercase()
-            .contains("session"));
+        let mut viewer2 = client(address, &format!("/connect?id={id}")).await;
+        let session2 = next_json(&mut host).await;
+        assert_eq!(session2["t"], "session");
+        let token2 = session2["token"].as_str().expect("token").to_string();
+        assert_ne!(token, token2);
+        assert_eq!(token2.len(), 48);
+
+        let mut data2 = client(address, &format!("/data?token={token2}")).await;
+        assert_eq!(next_json(&mut data2).await["t"], "attached");
+        assert_eq!(next_json(&mut viewer2).await["t"], "attached");
+
+        send_bytes(&mut viewer2, &[5, 6, 7]).await;
+        match timeout(Duration::from_secs(5), data2.next())
+            .await
+            .expect("relay timed out")
+            .expect("relay closed")
+            .expect("relay error")
+        {
+            ClientMessage::Binary(bytes) => assert_eq!(&bytes[..], &[5, 6, 7]),
+            other => panic!("unexpected message: {other:?}"),
+        }
+
+        send_bytes(&mut data2, &[11, 12]).await;
+        match timeout(Duration::from_secs(5), viewer2.next())
+            .await
+            .expect("relay timed out")
+            .expect("relay closed")
+            .expect("relay error")
+        {
+            ClientMessage::Binary(bytes) => assert_eq!(&bytes[..], &[11, 12]),
+            other => panic!("unexpected message: {other:?}"),
+        }
+
+        let mut listing = client(address, "/devices").await;
+        assert_eq!(
+            next_json(&mut listing).await["devices"][0]["busy"],
+            true
+        );
 
         let mut bad = client(address, &format!("/data?token={}", "0".repeat(48))).await;
         assert_eq!(next_json(&mut bad).await["t"], "error");
@@ -1047,9 +1098,67 @@ mod tests {
         }
         assert!(ended, "host data channel stayed open after the viewer left");
 
+        // Closing the first viewer must leave the second session working.
+        send_bytes(&mut viewer2, &[13, 14]).await;
+        match timeout(Duration::from_secs(5), data2.next())
+            .await
+            .expect("relay timed out")
+            .expect("relay closed")
+            .expect("relay error")
+        {
+            ClientMessage::Binary(bytes) => assert_eq!(&bytes[..], &[13, 14]),
+            other => panic!("unexpected message: {other:?}"),
+        }
+
+        viewer2.close(None).await.unwrap();
+        let mut ended = false;
+        for _ in 0..3 {
+            match timeout(Duration::from_secs(2), data2.next()).await {
+                Ok(None) | Ok(Some(Ok(ClientMessage::Close(_)))) => {
+                    ended = true;
+                    break;
+                }
+                Ok(Some(Err(_))) | Err(_) => {
+                    ended = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(ended, "second host data channel stayed open after the viewer left");
+
         tokio::time::sleep(Duration::from_millis(300)).await;
         let mut probe = client(address, &format!("/presence?id={id}")).await;
         assert_eq!(next_json(&mut probe).await["online"], true);
+        let mut listing = client(address, "/devices").await;
+        assert_eq!(
+            next_json(&mut listing).await["devices"][0]["busy"],
+            false
+        );
+    }
+
+    #[tokio::test]
+    async fn host_refuses_a_fifth_concurrent_session() {
+        let address = start_test_relay().await;
+        let id = "123456789";
+        let mut host = client(address, &format!("/host?id={id}")).await;
+        assert_eq!(next_json(&mut host).await["t"], "ready");
+
+        let mut viewers = Vec::new();
+        for _ in 0..MAX_SESSIONS_PER_HOST {
+            let viewer = client(address, &format!("/connect?id={id}")).await;
+            assert_eq!(next_json(&mut host).await["t"], "session");
+            viewers.push(viewer);
+        }
+
+        let mut fifth = client(address, &format!("/connect?id={id}")).await;
+        let message = next_json(&mut fifth).await;
+        assert_eq!(message["t"], "error");
+        assert!(message["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_lowercase()
+            .contains("maximum"));
     }
 
     #[tokio::test]
@@ -1077,7 +1186,7 @@ mod tests {
         assert_eq!(listing["devices"][0]["addrs"][1], "100.64.0.2:47100");
         assert_eq!(listing["devices"][0]["busy"], false);
 
-        // A registering viewer marks the host busy until the session finishes.
+        // A viewer keeps the host marked busy while at least one session is active.
         let viewer = client(address, "/connect?id=123456789").await;
         assert_eq!(next_json(&mut host).await["t"], "session");
         let mut busy = client(address, "/devices").await;
