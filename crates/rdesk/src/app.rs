@@ -6092,7 +6092,7 @@ impl RdeskApp {
         if let Some(size) = ctx.input(|input| input.viewport().monitor_size) {
             if size.x >= 378.0 && size.y >= 96.0 {
                 builder =
-                    builder.with_position(egui::pos2(size.x - 360.0 - 18.0, size.y - 78.0 - 18.0));
+                    builder.with_position(egui::pos2(size.x - 360.0 - 18.0, 18.0));
             }
         }
         let indicator_id = egui::ViewportId::from_hash_of("rdesk-connection-indicator");

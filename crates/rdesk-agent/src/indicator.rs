@@ -302,7 +302,7 @@ unsafe fn show_banner(hwnd: HWND) {
     };
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, 0);
     let x = (work.right - WIDTH - MARGIN).max(work.left);
-    let y = (work.bottom - HEIGHT - MARGIN).max(work.top);
+    let y = work.top + MARGIN;
     // Show first, then place explicitly as topmost. Some Windows shells leave a
     // newly shown SW_SHOWNOACTIVATE window at the bottom of the normal z-order
     // even when WS_EX_TOPMOST was present at creation.
