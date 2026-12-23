@@ -68,14 +68,13 @@ lock/sign-in screen and follow the active desktop session.
   of the capture; the portable Windows host and Linux capture include the pointer
   in the frame.
 - **Viewer-side display selection**: when the host has multiple displays, the
-  viewer's **Controls → Display** menu lists each monitor plus **All displays**, a
-  single composite stream of the host's whole virtual desktop. Switching happens
-  live without reconnecting or changing a host setting; the host's display
-  setting is only the starting/default display. On multi-monitor hosts the
-  remote-control view shows a monitor box for each display: with two monitors,
-  click a box to switch to that monitor or turn the other on to view both; with
-  three or more, each box selects one monitor and an All displays box captures
-  the composite desktop. The viewer scales the stream
+  session status bar shows compact display buttons for each monitor (plus **All
+  displays** on hosts with three or more), a single composite stream of the
+  host's whole virtual desktop. Switching happens live without reconnecting or
+  changing a host setting; the host's display setting is only the
+  starting/default display. With two monitors, clicking one switches to it or
+  enables both; with three or more, each button selects one monitor and an All
+  displays button captures the composite desktop. The viewer scales the stream
   locally to fit and remembers the display chosen for each host. **All displays**
   shows every monitor at the same time in its host layout; gaps or different
   display sizes appear as empty areas.

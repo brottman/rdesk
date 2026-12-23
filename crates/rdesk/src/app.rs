@@ -8510,7 +8510,7 @@ impl RdeskApp {
                 settings_row(
                     ui,
                     "Default display",
-                    "The display shown when a viewer connects. Viewers can switch displays from the viewer toolbar.",
+                    "The display shown when a viewer connects. Viewers can switch displays from the session status bar.",
                     |ui| {
                         let current = self
                             .monitors
@@ -8575,7 +8575,7 @@ impl RdeskApp {
                     ui,
                     SettingsIcon::Sliders,
                     "Streaming defaults",
-                    "Hosts capture the selected display and stream JPEG frames. The default display is only the starting display — viewers can switch monitors, including All displays, from the viewer toolbar.",
+                    "Hosts capture the selected display and stream JPEG frames. The default display is only the starting display — viewers can switch monitors, including All displays, from the session status bar.",
                 );
             },
         );
@@ -11363,36 +11363,41 @@ fn next_monitor_selection(
     }
 }
 
-fn draw_viewer_monitor_boxes(
+fn draw_viewer_statusbar_monitors(
     ui: &mut Ui,
-    session: &ViewerSession,
-    stage_rect: egui::Rect,
-) -> (Option<usize>, Vec<egui::Rect>) {
-    let physical = physical_monitor_displays(&session.displays);
+    painter: &egui::Painter,
+    session: &mut ViewerSession,
+    start_x: f32,
+    center_y: f32,
+    max_x: f32,
+) -> f32 {
+    let displays = session.displays.clone();
+    let physical = physical_monitor_displays(&displays);
     if physical.len() < 2 {
-        return (None, Vec::new());
+        return start_x;
     }
     let active_indices = active_monitor_indices(&physical, session.selected_display);
     let all_selected = session.selected_display == Some(capture::ALL_MONITORS_INDEX);
+    let two_monitors = physical.len() == 2;
     let mut choices: Vec<(usize, String, String, bool)> = physical
         .iter()
         .map(|display| {
-            let subtitle = if display.primary {
-                format!("Primary · {}×{}", display.width, display.height)
+            let dims = format!("{}×{}", display.width, display.height);
+            let description = if display.primary {
+                format!("Display {} · Primary · {dims}", display.index + 1)
             } else {
-                format!("{}×{}", display.width, display.height)
+                format!("Display {} · {dims}", display.index + 1)
             };
             (
                 display.index,
                 format!("Display {}", display.index + 1),
-                subtitle,
+                description,
                 false,
             )
         })
         .collect();
     if physical.len() > 2 {
-        let (width, height) = session
-            .displays
+        let (width, height) = displays
             .iter()
             .find(|display| display.index == capture::ALL_MONITORS_INDEX)
             .map(|display| (display.width, display.height))
@@ -11400,133 +11405,112 @@ fn draw_viewer_monitor_boxes(
         choices.push((
             capture::ALL_MONITORS_INDEX,
             "All displays".to_string(),
-            format!("{width}×{height}"),
+            format!("All displays · {width}×{height}"),
             true,
         ));
     }
-    let count = choices.len();
-    let margin = 12.0;
-    let gap = 8.0;
-    let available = stage_rect.width() - margin * 2.0 - gap * count.saturating_sub(1) as f32;
-    let box_width = (available / count as f32).clamp(78.0, 148.0);
-    let box_height = 44.0;
+
+    let measure = |title: &str| {
+        painter
+            .layout_no_wrap(title.to_string(), semibold_font(9.5), Color32::WHITE)
+            .size()
+            .x
+            + 16.0
+    };
+    let total_width = |items: &[(usize, String, String, bool)]| {
+        items
+            .iter()
+            .map(|(_, title, _, _)| measure(title))
+            .sum::<f32>()
+            + items.len().saturating_sub(1) as f32 * 4.0
+    };
+    if start_x + total_width(&choices) > max_x {
+        for (index, title, _, all_box) in &mut choices {
+            *title = if *all_box {
+                "All".to_string()
+            } else {
+                format!("{}", *index + 1)
+            };
+        }
+    }
+
+    let mut x = start_x;
     let mut clicked = None;
-    let mut rects = Vec::with_capacity(count);
-    for (slot, (index, title, subtitle, all_box)) in choices.into_iter().enumerate() {
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(
-                stage_rect.left() + margin + slot as f32 * (box_width + gap),
-                stage_rect.top() + margin,
-            ),
-            egui::vec2(box_width, box_height),
-        );
-        if rect.right() > stage_rect.right() - margin + 0.5 {
+    for (index, title, description, all_box) in choices {
+        let galley = painter.layout_no_wrap(title, semibold_font(9.5), Color32::WHITE);
+        let width = galley.size().x + 16.0;
+        if x + width > max_x && x > start_x {
             break;
         }
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, center_y - 10.0),
+            egui::vec2(width, 20.0),
+        );
+        let response = ui.interact(
+            rect,
+            ui.make_persistent_id(("viewer-monitor-status", session.id, index)),
+            Sense::click(),
+        );
         let active = if all_box {
             all_selected
         } else {
             active_indices.contains(&index)
         };
-        let response = ui.interact(
-            rect,
-            ui.make_persistent_id(("viewer-monitor-box", session.id, index)),
-            Sense::click(),
-        );
         let hovered = response.hovered();
-        let painter = ui.painter_at(rect);
         let fill = if active {
-            if hovered {
-                Color32::from_rgba_unmultiplied(31, 61, 108, 242)
-            } else {
-                Color32::from_rgba_unmultiplied(22, 43, 77, 232)
-            }
+            Color32::from_rgb(25, 50, 90)
         } else if hovered {
-            Color32::from_rgba_unmultiplied(31, 36, 48, 238)
+            Color32::from_rgb(38, 42, 54)
         } else {
-            Color32::from_rgba_unmultiplied(17, 20, 27, 214)
+            Color32::from_rgb(27, 30, 38)
         };
         let border = if active {
-            Stroke::new(1.5, Color32::from_rgb(109, 168, 255))
+            Color32::from_rgb(109, 168, 255)
         } else if hovered {
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 84))
+            Color32::from_rgba_unmultiplied(255, 255, 255, 84)
         } else {
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 38))
+            Color32::from_rgb(55, 60, 74)
         };
-        painter.rect(rect, CornerRadius::same(9), fill, border, StrokeKind::Inside);
-        let icon_color = if active {
-            Color32::from_rgb(138, 184, 248)
+        let text_color = if active {
+            Color32::from_rgb(214, 232, 255)
         } else {
-            Color32::from_rgb(170, 179, 195)
+            Color32::from_rgb(174, 183, 197)
         };
-        LucideIcon::Monitor.draw(
-            &painter,
-            egui::pos2(rect.left() + 19.0, rect.center().y),
-            icon_color,
-            16.0,
-        );
-        let check_center = egui::pos2(rect.right() - 15.0, rect.center().y);
-        painter.circle_stroke(
-            check_center,
-            6.5,
-            Stroke::new(1.0, if active { icon_color } else { border.color }),
-        );
-        if active {
-            LucideIcon::Check.draw(&painter, check_center, icon_color, 10.0);
-        }
-        let text_x = rect.left() + 36.0;
-        let text_width = (rect.right() - 27.0 - text_x).max(18.0);
-        let title_galley = ellipsize(
-            &painter,
-            &title,
-            semibold_font(10.2),
-            Color32::from_rgb(241, 243, 248),
-            text_width,
-        );
-        let title_y = rect.center().y - 11.0;
-        painter.galley(
-            egui::pos2(text_x, title_y),
-            title_galley,
-            Color32::from_rgb(241, 243, 248),
-        );
-        let subtitle_galley = ellipsize(
-            &painter,
-            &subtitle,
-            regular_font(8.6),
-            Color32::from_rgb(165, 177, 196),
-            text_width,
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            fill,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
         );
         painter.galley(
-            egui::pos2(text_x, title_y + 16.0),
-            subtitle_galley,
-            Color32::from_rgb(165, 177, 196),
+            egui::pos2(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            text_color,
         );
         let tooltip = if all_box {
             if active {
-                "All displays selected".to_string()
+                format!("{description} · selected")
             } else {
-                "Show all displays".to_string()
+                description
             }
-        } else if physical.len() == 2 {
+        } else if two_monitors {
             if active {
                 if active_indices.len() > 1 {
-                    format!(
-                        "Turn off Display {} (show only the other monitor)",
-                        index + 1
-                    )
+                    format!("{description} · click to show only the other monitor")
                 } else {
-                    format!(
-                        "Display {} is on; turn on the other monitor to show both",
-                        index + 1
-                    )
+                    format!("{description} · click to show both monitors")
                 }
             } else {
-                format!("Turn on Display {} (show both monitors)", index + 1)
+                format!("{description} · click to show both monitors")
             }
         } else if active {
-            format!("Display {} selected", index + 1)
+            format!("{description} · selected")
         } else {
-            format!("Select Display {}", index + 1)
+            description
         };
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -11534,9 +11518,16 @@ fn draw_viewer_monitor_boxes(
         if response.clicked() {
             clicked = Some(index);
         }
-        rects.push(rect);
+        x += width + 4.0;
     }
-    (clicked, rects)
+    if let Some(index) = clicked {
+        if let Some(selection) =
+            next_monitor_selection(&displays, session.selected_display, index)
+        {
+            session.select_display(selection);
+        }
+    }
+    x - 4.0
 }
 
 fn draw_viewer_controls_menu(
@@ -11815,7 +11806,19 @@ fn draw_viewer_statusbar(
     x += 7.0;
     x += paint_viewer_dot(&painter, x, center_y, sep_color) + 7.0;
     let (width, _) = paint_viewer_text(&painter, x, center_y, &rate_text, 9.5, base);
-    let left_end_x = x + width;
+    let mut left_end_x = x + width;
+    if physical_monitor_displays(&session.displays).len() >= 2 {
+        left_end_x += 7.0;
+        left_end_x += paint_viewer_dot(&painter, left_end_x, center_y, sep_color) + 7.0;
+        left_end_x = draw_viewer_statusbar_monitors(
+            ui,
+            &painter,
+            session,
+            left_end_x,
+            center_y,
+            status_rect.right() - 198.0,
+        );
+    }
 
     let controls_label = "Controls";
     let (controls_response, controls_rect) = viewer_chrome_button(
@@ -12019,36 +12022,14 @@ fn draw_viewer_session(
                 let frame_ready = session.texture.is_some();
                 let live =
                     session.connected && !session.reconnecting && session.error.is_none();
-                let (display_click, monitor_boxes) = if live
-                    && !session.files_open
-                    && !session.terminal_open
-                    && !session.sign_in_open
-                {
-                    draw_viewer_monitor_boxes(ui, session, stage_rect)
-                } else {
-                    (None, Vec::new())
-                };
-                if let Some(index) = display_click {
-                    if let Some(selection) = next_monitor_selection(
-                        &session.displays,
-                        session.selected_display,
-                        index,
-                    ) {
-                        session.select_display(selection);
-                    }
-                }
-                let pointer_on_monitor_box = ui
-                    .input(|input| input.pointer.hover_pos())
-                    .is_some_and(|pos| monitor_boxes.iter().any(|rect| rect.contains(pos)));
                 let pointer_pressed_on_stage = ui.input(|input| {
                     input.pointer.any_pressed()
-                        && input.pointer.interact_pos().is_some_and(|pos| {
-                            stage_rect.contains(pos)
-                                && !monitor_boxes.iter().any(|rect| rect.contains(pos))
-                        })
+                        && input
+                            .pointer
+                            .interact_pos()
+                            .is_some_and(|pos| stage_rect.contains(pos))
                 });
                 if !blocking_overlay
-                    && !pointer_on_monitor_box
                     && (stage_response.clicked()
                         || stage_response.drag_started()
                         || pointer_pressed_on_stage)
@@ -12063,7 +12044,7 @@ fn draw_viewer_session(
                 }
                 let pointer_over_remote = ui
                     .input(|input| input.pointer.hover_pos())
-                    .is_some_and(|pos| fit_rect.contains(pos) && !monitor_boxes.iter().any(|rect| rect.contains(pos)));
+                    .is_some_and(|pos| fit_rect.contains(pos));
                 if live && frame_ready && pointer_over_remote {
                     let icon = if session.cursor_overlay && session.input_enabled {
                         cursor_icon_for_shape(&session.cursor_shape)
@@ -12294,7 +12275,6 @@ fn draw_viewer_session(
                         focused,
                         session,
                         is_view_only,
-                        &monitor_boxes,
                     );
                 }
                 stage_action
@@ -12343,12 +12323,10 @@ fn handle_viewer_input_session(
     focused: bool,
     session: &mut ViewerSession,
     view_only: bool,
-    blocked_rects: &[egui::Rect],
 ) {
     if view_only || !session.input_enabled || !session.connected || session.reconnecting {
         return;
     }
-    let blocked = |pos: egui::Pos2| blocked_rects.iter().any(|rect| rect.contains(pos));
     // Pointer movement and clicks are forwarded before the stage has keyboard
     // focus, so hovering remote controls feels immediate and the first click
     // lands instead of being spent only on focusing the stage.
@@ -12359,7 +12337,7 @@ fn handle_viewer_input_session(
     for event in events {
         match event {
             egui::Event::PointerMoved(pos) => {
-                if fit_rect.contains(pos) && !blocked(pos) {
+                if fit_rect.contains(pos) {
                     let (x, y) = normalize_pointer(pos, fit_rect);
                     messages.push(ClientMsg::Pointer { x, y });
                 }
@@ -12378,7 +12356,7 @@ fn handle_viewer_input_session(
                     egui::PointerButton::Extra2 => MouseButton::Forward,
                 };
                 if pressed {
-                    if fit_rect.contains(pos) && !blocked(pos) {
+                    if fit_rect.contains(pos) {
                         let (x, y) = normalize_pointer(pos, fit_rect);
                         session.pressed_buttons.insert(button);
                         messages.push(ClientMsg::Button {
@@ -12399,7 +12377,7 @@ fn handle_viewer_input_session(
                 }
             }
             egui::Event::MouseWheel { delta, .. } => {
-                if pointer_pos.is_some_and(|pos| fit_rect.contains(pos) && !blocked(pos)) {
+                if pointer_pos.is_some_and(|pos| fit_rect.contains(pos)) {
                     messages.push(ClientMsg::Wheel {
                         dx: delta.x,
                         dy: delta.y,
