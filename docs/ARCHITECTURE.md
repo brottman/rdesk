@@ -355,7 +355,7 @@ behavior.
 
 ### File transfer
 
-The viewer's **Files** button (and the sidebar's File Transfer entry) opens a panel that
+The viewer's **Files** button opens a panel that
 lists a remote directory and supports upload, download, recursive folder upload, new
 folder, delete, pause/resume, and large-transfer progress. Messages travel over the
 already authenticated and encrypted session:

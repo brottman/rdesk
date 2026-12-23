@@ -47,10 +47,6 @@ fn regular_font(size: f32) -> egui::FontId {
     egui::FontId::proportional(size)
 }
 
-fn medium_font(size: f32) -> egui::FontId {
-    egui::FontId::new(size, medium_family())
-}
-
 fn semibold_font(size: f32) -> egui::FontId {
     egui::FontId::new(size, semibold_family())
 }
@@ -127,7 +123,6 @@ fn install_fonts(ctx: &egui::Context) {
 #[derive(Clone, Copy)]
 struct Palette {
     bg: Color32,
-    sidebar: Color32,
     panel: Color32,
     panel_raised: Color32,
     border: Color32,
@@ -149,7 +144,6 @@ struct Palette {
     code_bg: Color32,
     hyperlink: Color32,
     active_bg: Color32,
-    nav_active: Color32,
     id_color: Color32,
     inset_bg: Color32,
 }
@@ -157,7 +151,6 @@ struct Palette {
 /// The soft-light palette used across the rDesk UI.
 const PALETTE: Palette = Palette {
     bg: Color32::from_rgb(219, 225, 234),           // --bg #dbe1ea
-    sidebar: Color32::from_rgb(213, 220, 230),      // --sidebar #d5dce6
     panel: Color32::from_rgb(231, 236, 242),        // --panel #e7ecf2
     panel_raised: Color32::from_rgb(238, 242, 247), // --card-top #eef2f7
     border: Color32::from_rgb(184, 196, 210),       // --border #b8c4d2
@@ -179,7 +172,6 @@ const PALETTE: Palette = Palette {
     code_bg: Color32::from_rgb(217, 224, 233),      // --panel-3 #d9e0e9
     hyperlink: Color32::from_rgb(0, 76, 158),       // --accent-text #004c9e
     active_bg: Color32::from_rgb(207, 222, 239),
-    nav_active: Color32::from_rgb(210, 225, 243), // accent 0.09 over --panel
     id_color: Color32::from_rgb(0, 119, 159),     // --id #00779f
     inset_bg: Color32::from_rgb(218, 223, 230),   // --inset-bg over --panel
 };
@@ -190,9 +182,6 @@ fn palette() -> Palette {
 
 fn theme_bg() -> Color32 {
     palette().bg
-}
-fn theme_sidebar() -> Color32 {
-    palette().sidebar
 }
 fn theme_panel() -> Color32 {
     palette().panel
@@ -263,9 +252,6 @@ fn theme_row_hover_bg() -> Color32 {
 fn theme_row_hover_border() -> Color32 {
     Color32::from_rgba_unmultiplied(15, 23, 42, 31)
 }
-fn theme_nav_active() -> Color32 {
-    palette().nav_active
-}
 fn theme_id_color() -> Color32 {
     palette().id_color
 }
@@ -287,10 +273,6 @@ fn theme_secondary_border() -> Color32 {
 fn theme_secondary_hover_border() -> Color32 {
     Color32::from_rgb(149, 166, 186) // --secondary-hover-border #95a6ba
 }
-fn theme_nav_stroke() -> Color32 {
-    Color32::from_rgba_unmultiplied(0, 113, 255, 66) // rgba(0,113,255,0.26)
-}
-
 fn theme_input_bg() -> Color32 {
     Color32::from_rgb(240, 243, 248) // --input-bg #f0f3f8
 }
@@ -629,7 +611,6 @@ pub fn install_theme(ctx: &egui::Context) {
 enum Page {
     Home,
     Address,
-    Activity,
     Settings,
 }
 
@@ -1763,8 +1744,6 @@ pub struct RdeskApp {
     addr_password: String,
     saved_logins: Vec<SavedLogin>,
     toasts: Vec<Toast>,
-    activity: Vec<Toast>,
-    activity_unread: usize,
     next_toast_id: u64,
     applied_fullscreen: bool,
     window_title: String,
@@ -1918,8 +1897,6 @@ impl RdeskApp {
             master_dialog_confirm: String::new(),
             master_dialog_error: None,
             toasts: Vec::new(),
-            activity: Vec::new(),
-            activity_unread: 0,
             next_toast_id: 1,
             applied_fullscreen: false,
             window_title: "rDesk".to_string(),
@@ -1974,28 +1951,20 @@ impl RdeskApp {
     }
 
     fn push_toast(&mut self, text: String, kind: ToastKind) {
+        // Routine progress and confirmation chatter stays silent; only errors
+        // are worth interrupting the user with a temporary notification.
+        if kind != ToastKind::Error {
+            return;
+        }
         let id = self.next_toast_id;
         self.next_toast_id += 1;
-        let entry = Toast {
+        self.toasts.push(Toast {
             id,
             text,
             kind,
             at: Instant::now(),
-        };
-        self.activity.push(entry.clone());
-        if self.activity.len() > 100 {
-            let excess = self.activity.len() - 100;
-            self.activity.drain(0..excess);
-        }
-        if !(self.page == Page::Activity && self.active_tab.is_none()) {
-            self.activity_unread = self.activity_unread.saturating_add(1);
-        }
-        // Errors still pop up briefly; routine progress and confirmations live
-        // in Activity so they do not cover the app or the remote view.
-        if kind == ToastKind::Error {
-            self.toasts.push(entry);
-            self.toasts.truncate(3);
-        }
+        });
+        self.toasts.truncate(3);
     }
 
     fn save_config(&mut self) {
@@ -6119,306 +6088,82 @@ impl RdeskApp {
         });
     }
 
-    fn sidebar(&mut self, ui: &mut Ui) {
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            logo(ui, 36.0);
-            ui.add_space(3.0);
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("rDesk")
-                        .size(16.5)
-                        .strong()
-                        .family(semibold_family())
-                        .color(theme_text()),
-                );
-                ui.add_space(1.0);
-                ui.label(
-                    RichText::new("REMOTE DESKTOP")
-                        .size(10.5)
-                        .color(theme_muted())
-                        .strong()
-                        .family(semibold_family()),
-                );
-            });
-        });
-        ui.add_space(22.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("WORKSPACE")
-                    .size(10.0)
-                    .color(theme_muted())
-                    .strong()
-                    .family(semibold_family()),
-            );
-        });
-        ui.add_space(4.0);
-        let showing_page = self.active_tab.is_none();
-        if sidebar_nav_item(
-            ui,
-            NavIcon::Monitor,
-            "Remote Control",
-            showing_page && self.page == Page::Home,
-        ) {
-            self.active_tab = None;
+    fn open_settings(&mut self) {
+        if self.page == Page::Settings && self.active_tab.is_none() {
             self.page = Page::Home;
-        }
-        ui.add_space(4.0);
-        if sidebar_nav_item(ui, NavIcon::Folder, "File Transfer", false) {
-            let session_id = self
-                .active_session_index()
-                .map(|index| self.sessions[index].id)
-                .or_else(|| self.sessions.first().map(|session| session.id));
-            if let Some(id) = session_id {
-                self.active_tab = Some(TabId::Session(id));
-                if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
-                    session.open_files_panel();
-                }
-            } else {
-                self.toast("Connect to a device before transferring files.", false);
-            }
-        }
-        ui.add_space(4.0);
-        if sidebar_nav_item(
-            ui,
-            NavIcon::BookUser,
-            "Address Book",
-            showing_page && self.page == Page::Address,
-        ) {
-            self.active_tab = None;
-            self.page = Page::Address;
-        }
-        ui.add_space(4.0);
-        if sidebar_nav_item_badge(
-            ui,
-            NavIcon::History,
-            "Activity",
-            showing_page && self.page == Page::Activity,
-            (self.activity_unread > 0).then_some(self.activity_unread),
-        ) {
-            self.active_tab = None;
-            self.page = Page::Activity;
-            self.activity_unread = 0;
-        }
-        ui.add_space(4.0);
-        if sidebar_nav_item(
-            ui,
-            NavIcon::Settings,
-            "Settings",
-            showing_page && self.page == Page::Settings,
-        ) {
+        } else {
             self.active_tab = None;
             self.page = Page::Settings;
         }
-        let spacer = (ui.available_height() - 204.0).max(0.0);
-        ui.add_space(spacer);
-        if sidebar_update_link(ui) {
-            self.start_update_check(true);
+    }
+
+    fn open_home(&mut self) {
+        self.active_tab = None;
+        self.page = Page::Home;
+    }
+
+    fn page_top_bar(&mut self, ui: &mut Ui) {
+        let width = ui.available_width();
+        let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::hover());
+        let painter = ui.painter_at(bar_rect);
+        painter.rect_filled(bar_rect, CornerRadius::ZERO, theme_tab_bg());
+        painter.line_segment(
+            [
+                egui::pos2(bar_rect.left(), bar_rect.bottom() - 0.5),
+                egui::pos2(bar_rect.right(), bar_rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(15, 23, 42, 31)),
+        );
+        let content_rect = egui::Rect::from_min_max(
+            egui::pos2(bar_rect.left() + 12.0, bar_rect.top()),
+            egui::pos2(bar_rect.right() - 48.0, bar_rect.bottom()),
+        );
+        let mut content = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(content_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        content.set_clip_rect(content_rect);
+        logo(&mut content, 24.0);
+        content.add_space(4.0);
+        content.label(
+            RichText::new("rDesk")
+                .size(14.5)
+                .strong()
+                .family(semibold_family())
+                .color(theme_text()),
+        );
+        let mut back = false;
+        if self.page != Page::Home {
+            content.add_space(8.0);
+            if rdesk_button(
+                &mut content,
+                "Back",
+                ModalButtonKind::Text,
+                true,
+                ButtonSize::Small,
+                ButtonIcon::None,
+                0.0,
+            ) {
+                back = true;
+            }
         }
-        ui.add_space(2.0);
-        self.sidebar_host_card(ui);
-    }
-
-    fn sidebar_host_card(&mut self, ui: &mut Ui) {
-        let connected = self.host_connected;
-        let running = self.host_running;
-        let relay_configured = !self.config.relay_url.trim().is_empty();
-        let relay = self.host_relay;
-        let relay_label = if !relay_configured {
-            "LAN only"
-        } else if relay {
-            "LAN + relay"
-        } else {
-            "LAN · relay offline"
-        };
-        let message = if connected {
-            format!(
-                "{} is connected to this device.",
-                self.host_peer.as_deref().unwrap_or("A viewer")
-            )
-        } else if running {
-            format!(
-                "Listening for encrypted {} sessions.",
-                if relay_configured {
-                    "LAN and relay"
-                } else {
-                    "LAN"
-                }
-            )
-        } else {
-            "Start remote control to accept connections.".to_string()
-        };
-        let border = if connected {
-            Stroke::new(1.0, theme_amber())
-        } else {
-            Stroke::new(1.0, theme_border())
-        };
-        egui::Frame::new()
-            .fill(theme_panel())
-            .stroke(border)
-            .corner_radius(CornerRadius::same(13))
-            .inner_margin(Margin::same(13))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    status_dot(
-                        ui,
-                        if connected {
-                            theme_amber()
-                        } else if running {
-                            theme_green()
-                        } else {
-                            theme_muted()
-                        },
-                    );
-                    ui.label(
-                        RichText::new(if connected {
-                            "Session active"
-                        } else if running {
-                            "Host online"
-                        } else {
-                            "Host offline"
-                        })
-                        .size(12.0)
-                        .strong()
-                        .family(semibold_family())
-                        .color(theme_text()),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(17.0, 15.0), Sense::hover());
-                        draw_wifi_icon(&ui.painter_at(rect), rect.center(), theme_muted());
-                    });
-                });
-                ui.add_space(4.0);
-                ui.label(RichText::new(message).size(11.0).color(theme_muted()));
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(relay_label).size(10.0).color(theme_muted()));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("v{}", rdesk_core::APP_VERSION))
-                                .size(10.0)
-                                .color(theme_muted()),
-                        );
-                    });
-                });
-            });
-    }
-
-    fn activity_page(&mut self, ui: &mut Ui) {
-        self.activity_unread = 0;
-        let activity = self.activity.clone();
-        let mut clear = false;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("ACTIVITY")
-                                .size(10.5)
-                                .color(theme_accent_text())
-                                .strong()
-                                .family(semibold_family()),
-                        );
-                        ui.label(
-                            RichText::new("Activity")
-                                .size(29.0)
-                                .strong()
-                                .family(semibold_family())
-                                .color(theme_text()),
-                        );
-                        ui.label(
-                            RichText::new(
-                                "Routine app and session messages appear here instead of popping up over your work.",
-                            )
-                            .size(12.5)
-                            .color(theme_muted()),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        if rdesk_button(
-                            ui,
-                            "Clear",
-                            ModalButtonKind::Secondary,
-                            !activity.is_empty(),
-                            ButtonSize::Small,
-                            ButtonIcon::Trash,
-                            0.0,
-                        ) {
-                            clear = true;
-                        }
-                    });
-                });
-                ui.add_space(16.0);
-                if activity.is_empty() {
-                    egui::Frame::new()
-                        .fill(theme_panel())
-                        .stroke(Stroke::new(1.0, theme_border()))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(14, 12))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("No activity yet")
-                                    .size(12.0)
-                                    .strong()
-                                    .family(semibold_family())
-                                    .color(theme_text_soft()),
-                            );
-                            ui.label(
-                                RichText::new(
-                                    "Connection, update, and settings messages will appear here.",
-                                )
-                                .size(11.0)
-                                .color(theme_muted()),
-                            );
-                        });
-                } else {
-                    for entry in activity.iter().rev() {
-                        let age = format_notice_age(entry.at.elapsed());
-                        egui::Frame::new()
-                            .fill(theme_panel())
-                            .stroke(Stroke::new(1.0, theme_border()))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(12, 9))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let (icon_rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(18.0, 18.0),
-                                        Sense::hover(),
-                                    );
-                                    draw_toast_icon(
-                                        &ui.painter_at(icon_rect),
-                                        entry.kind,
-                                        icon_rect.center(),
-                                    );
-                                    ui.vertical(|ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&entry.text)
-                                                    .size(12.0)
-                                                    .color(theme_text_soft()),
-                                            )
-                                            .wrap(),
-                                        );
-                                        ui.label(
-                                            RichText::new(age)
-                                                .size(10.0)
-                                                .color(theme_muted()),
-                                        );
-                                    });
-                                });
-                            });
-                        ui.add_space(6.0);
-                    }
-                }
-            });
-        if clear {
-            self.activity.clear();
-            self.activity_unread = 0;
+        let gear_rect = egui::Rect::from_center_size(
+            egui::pos2(bar_rect.right() - 26.0, bar_rect.center().y),
+            egui::vec2(34.0, 34.0),
+        );
+        let settings = top_bar_icon_button(
+            ui,
+            gear_rect,
+            LucideIcon::Settings,
+            self.page == Page::Settings,
+            "Settings",
+        );
+        if back {
+            self.open_home();
+        }
+        if settings {
+            self.open_settings();
         }
     }
 
@@ -7107,6 +6852,35 @@ impl RdeskApp {
     }
 
     fn saved_hosts_list(&mut self, ui: &mut Ui) {
+        let mut open_address_book = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Saved hosts")
+                    .size(11.5)
+                    .color(theme_text_soft())
+                    .strong()
+                    .family(semibold_family()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if rdesk_button(
+                    ui,
+                    "Address Book",
+                    ModalButtonKind::Text,
+                    true,
+                    ButtonSize::Small,
+                    ButtonIcon::None,
+                    0.0,
+                ) {
+                    open_address_book = true;
+                }
+            });
+        });
+        if open_address_book {
+            self.active_tab = None;
+            self.page = Page::Address;
+            return;
+        }
+        ui.add_space(4.0);
         if self.config.address_book.is_empty() {
             home_empty_state(
                 ui,
@@ -7863,6 +7637,8 @@ impl RdeskApp {
 
     fn address_page(&mut self, ui: &mut Ui) {
         let mut add_new = false;
+        let mut back = false;
+        let show_back = !self.sessions.is_empty() || !self.pending_sessions.is_empty();
         let mut edit_id: Option<String> = None;
         let mut delete_id: Option<String> = None;
         let mut connect_entry: Option<AddressEntry> = None;
@@ -7930,6 +7706,19 @@ impl RdeskApp {
                             0.0,
                         ) {
                             add_new = true;
+                        }
+                        if show_back
+                            && rdesk_button(
+                                ui,
+                                "Back",
+                                ModalButtonKind::Text,
+                                true,
+                                ButtonSize::Regular,
+                                ButtonIcon::None,
+                                0.0,
+                            )
+                        {
+                            back = true;
                         }
                     });
                 });
@@ -8229,6 +8018,10 @@ impl RdeskApp {
                         }
                     });
             });
+        if back {
+            self.open_home();
+            return;
+        }
         if add_new {
             self.open_address_dialog(None);
         }
@@ -9237,7 +9030,7 @@ impl RdeskApp {
         );
         let content_rect = egui::Rect::from_min_max(
             egui::pos2(bar_rect.left() + 10.0, bar_rect.top() + 8.0),
-            egui::pos2(bar_rect.right() - 10.0, bar_rect.bottom() - 1.0),
+            egui::pos2(bar_rect.right() - 48.0, bar_rect.bottom() - 1.0),
         );
         let mut content_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -9324,6 +9117,17 @@ impl RdeskApp {
                     }
                 });
             });
+        let gear_rect = egui::Rect::from_center_size(
+            egui::pos2(bar_rect.right() - 26.0, bar_rect.center().y),
+            egui::vec2(34.0, 34.0),
+        );
+        let settings = top_bar_icon_button(
+            ui,
+            gear_rect,
+            LucideIcon::Settings,
+            self.page == Page::Settings && self.active_tab.is_none(),
+            "Settings",
+        );
         if let Some(tab_id) = close {
             match tab_id {
                 TabId::Session(id) => self.close_session(id),
@@ -9337,6 +9141,9 @@ impl RdeskApp {
         if new_session {
             self.active_tab = None;
             self.page = Page::Home;
+        }
+        if settings {
+            self.open_settings();
         }
     }
 
@@ -10037,10 +9844,14 @@ impl RdeskApp {
     }
 
     fn central_area(&mut self, ui: &mut Ui, ctx: &egui::Context, show_tabs: bool) {
-        if show_tabs && (!self.sessions.is_empty() || !self.pending_sessions.is_empty()) {
+        if show_tabs {
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing.y = 0.0;
-            self.session_tabs_bar(ui);
+            if !self.sessions.is_empty() || !self.pending_sessions.is_empty() {
+                self.session_tabs_bar(ui);
+            } else {
+                self.page_top_bar(ui);
+            }
             ui.spacing_mut().item_spacing = spacing;
         }
         if self.active_tab.is_some() && !self.active_tab_exists() {
@@ -10090,7 +9901,6 @@ impl RdeskApp {
                     .show(ui, |ui| match self.page {
                         Page::Home => self.home_page(ui),
                         Page::Address => self.address_page(ui),
-                        Page::Activity => self.activity_page(ui),
                         Page::Settings => self.settings_page(ui),
                     });
             }
@@ -10308,7 +10118,6 @@ impl eframe::App for RdeskApp {
             || !self.updating_hosts.is_empty()
             || self.bulk_update.is_some()
             || !self.toasts.is_empty()
-            || (self.page == Page::Activity && self.active_tab.is_none())
             || self.window_should_poll()
         {
             // Viewer events and decode workers wake the UI immediately; this
@@ -10320,17 +10129,6 @@ impl eframe::App for RdeskApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let hide_chrome = self.chrome_hidden();
-        if !hide_chrome {
-            egui::Panel::left("rdesk-sidebar")
-                .exact_size(234.0)
-                .resizable(false)
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme_sidebar())
-                        .inner_margin(Margin::symmetric(15, 15)),
-                )
-                .show(ui, |ui| self.sidebar(ui));
-        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -14976,21 +14774,6 @@ fn theme_toast_bg() -> Color32 {
     Color32::from_rgb(235, 239, 245) // --toast-bg #ebeff5
 }
 
-fn format_notice_age(elapsed: Duration) -> String {
-    let seconds = elapsed.as_secs();
-    if seconds < 5 {
-        "just now".to_string()
-    } else if seconds < 60 {
-        format!("{seconds}s ago")
-    } else if seconds < 3600 {
-        format!("{}m ago", seconds / 60)
-    } else if seconds < 86_400 {
-        format!("{}h ago", seconds / 3600)
-    } else {
-        format!("{}d ago", seconds / 86_400)
-    }
-}
-
 fn draw_toast_icon(painter: &egui::Painter, kind: ToastKind, center: egui::Pos2) {
     let (icon, color) = match kind {
         ToastKind::Success => (LucideIcon::CircleCheck, theme_green()),
@@ -15875,162 +15658,44 @@ fn tab_button(ui: &mut Ui, tab: HomeTab, active: bool) -> bool {
         .clicked()
 }
 
-#[derive(Clone, Copy)]
-enum NavIcon {
-    Monitor,
-    Folder,
-    BookUser,
-    History,
-    Settings,
-}
-
-fn sidebar_nav_item(ui: &mut Ui, icon: NavIcon, label: &str, active: bool) -> bool {
-    sidebar_nav_item_badge(ui, icon, label, active, None)
-}
-
-fn sidebar_nav_item_badge(
+fn top_bar_icon_button(
     ui: &mut Ui,
-    icon: NavIcon,
-    label: &str,
+    rect: egui::Rect,
+    icon: LucideIcon,
     active: bool,
-    badge: Option<usize>,
+    tooltip: &str,
 ) -> bool {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::click());
-    let hovered = response.hovered();
-    let fill = if active {
-        theme_nav_active()
-    } else if hovered {
-        theme_surface_hover()
-    } else {
-        Color32::TRANSPARENT
-    };
-    let stroke = if active {
-        Stroke::new(1.0, theme_nav_stroke())
-    } else {
-        Stroke::NONE
-    };
-    let painter = ui.painter_at(rect);
-    painter.rect(
+    let response = ui.interact(
         rect,
-        CornerRadius::same(10),
-        fill,
-        stroke,
-        StrokeKind::Inside,
+        ui.make_persistent_id(("top-bar-icon", icon as usize)),
+        Sense::click(),
     );
-    let icon_center = egui::pos2(rect.left() + 20.5, rect.center().y);
-    let icon_color = if active {
-        theme_accent_text()
+    let hovered = response.hovered();
+    let painter = ui.painter_at(rect);
+    if active {
+        painter.rect(
+            rect,
+            CornerRadius::same(8),
+            theme_surface_hover(),
+            Stroke::new(1.0, theme_accent_soft()),
+            StrokeKind::Inside,
+        );
     } else if hovered {
-        theme_text_soft()
-    } else {
-        theme_muted()
-    };
-    draw_nav_icon(
+        painter.rect_filled(rect, CornerRadius::same(8), theme_surface_hover());
+    }
+    icon.draw(
         &painter,
-        icon,
-        icon_center,
-        icon_color,
-        if active { 2.2 } else { 1.8 },
-    );
-    painter.text(
-        egui::pos2(rect.left() + 40.5, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        medium_font(13.5),
+        rect.center(),
         if active || hovered {
             theme_text()
         } else {
-            theme_text_soft()
+            theme_muted()
         },
-    );
-    if let Some(count) = badge.filter(|count| *count > 0) {
-        let text = if count > 99 {
-            "99+".to_string()
-        } else {
-            count.to_string()
-        };
-        let galley = painter.layout_no_wrap(text, semibold_font(9.5), Color32::WHITE);
-        let badge_width = galley.size().x + 11.0;
-        let badge_rect = egui::Rect::from_min_size(
-            egui::pos2(
-                rect.right() - 9.0 - badge_width,
-                rect.center().y - 8.5,
-            ),
-            egui::vec2(badge_width, 17.0),
-        );
-        painter.rect_filled(badge_rect, CornerRadius::same(9), theme_accent());
-        painter.galley(
-            egui::pos2(
-                badge_rect.center().x - galley.size().x / 2.0,
-                badge_rect.center().y - galley.size().y / 2.0,
-            ),
-            galley,
-            Color32::WHITE,
-        );
-    }
-    if active {
-        let bar = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - 13.0, rect.center().y),
-            egui::vec2(3.0, 17.0),
-        );
-        painter.rect_filled(bar, CornerRadius::same(2), theme_accent());
-    }
-    response.clicked()
-}
-
-fn draw_nav_icon(
-    painter: &egui::Painter,
-    icon: NavIcon,
-    center: egui::Pos2,
-    color: Color32,
-    stroke_width: f32,
-) {
-    let lucide = match icon {
-        NavIcon::Monitor => LucideIcon::Monitor,
-        NavIcon::Folder => LucideIcon::FolderOpen,
-        NavIcon::BookUser => LucideIcon::BookUser,
-        NavIcon::History => LucideIcon::History,
-        NavIcon::Settings => LucideIcon::Settings,
-    };
-    lucide.draw_stroked(painter, center, color, 19.0, stroke_width);
-}
-fn draw_wifi_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
-    LucideIcon::Wifi.draw(painter, center, color, 15.0);
-}
-
-fn sidebar_update_link(ui: &mut Ui) -> bool {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 36.0), Sense::click());
-    let hovered = response.hovered();
-    let painter = ui.painter_at(rect);
-    if hovered {
-        painter.rect_filled(rect, CornerRadius::same(8), theme_hover_bg());
-    }
-    let center = egui::pos2(rect.left() + 20.0, rect.center().y);
-    LucideIcon::RefreshCw.draw(
-        &painter,
-        center,
-        if hovered {
-            theme_text()
-        } else {
-            theme_accent_text()
-        },
-        17.0,
-    );
-    painter.text(
-        egui::pos2(rect.left() + 37.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        "Check & install update",
-        regular_font(12.0),
-        if hovered {
-            theme_text()
-        } else {
-            theme_accent_text()
-        },
+        18.0,
     );
     response
-        .on_hover_text("Check GitHub and install the newest rDesk release in one click")
+        .on_hover_text(tooltip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
 
@@ -16497,16 +16162,6 @@ mod tests {
             None
         );
         assert_eq!(hidden_hotkey_key(&key_event(egui::Key::A, all)), None);
-    }
-
-    #[test]
-    fn activity_age_labels_are_short() {
-        assert_eq!(format_notice_age(Duration::from_secs(0)), "just now");
-        assert_eq!(format_notice_age(Duration::from_secs(4)), "just now");
-        assert_eq!(format_notice_age(Duration::from_secs(15)), "15s ago");
-        assert_eq!(format_notice_age(Duration::from_secs(125)), "2m ago");
-        assert_eq!(format_notice_age(Duration::from_secs(7200)), "2h ago");
-        assert_eq!(format_notice_age(Duration::from_secs(180_000)), "2d ago");
     }
 
     #[test]

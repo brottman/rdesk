@@ -183,9 +183,6 @@ lock/sign-in screen and follow the active desktop session.
   to four viewers can watch together, over both LAN/direct and relay connections.
   The first viewer has mouse/keyboard control; additional viewers join view-only.
   The host can turn the setting off to allow only one session.
-- **Activity page**: routine connection, update, and settings messages collect in
-  the sidebar **Activity** page with an unread badge instead of popping up over the
-  app; only errors appear as temporary notifications.
 - **Session tabs**: keep several remote connections open and switch between
   them; background tabs stay connected at a low 5 fps update rate without
   uploading textures until selected again. Middle-click a tab to close it. Right-click a tab or a Home device chip for **Open CLI**,
@@ -733,7 +730,7 @@ because publishing an old build under a new number would make every copy offer t
 same update forever.
 
 A copy running anything older no longer checks or installs updates automatically.
-Use the sidebar's **Check & install update** button or the tray's **Check for
+Use **Settings → About rDesk → Check for updates** or the tray's **Check for
 updates** on the viewer. When remote update mode is active, the Relay tab on Home
 shows an **Update** button over relay hosts on an older published build, plus an
 **Update all** button for every online older host. Clicking a host's Update button
