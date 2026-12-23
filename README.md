@@ -183,6 +183,9 @@ lock/sign-in screen and follow the active desktop session.
   to four viewers can watch together, over both LAN/direct and relay connections.
   The first viewer has mouse/keyboard control; additional viewers join view-only.
   The host can turn the setting off to allow only one session.
+- **Activity page**: routine connection, update, and settings messages collect in
+  the sidebar **Activity** page with an unread badge instead of popping up over the
+  app; only errors appear as temporary notifications.
 - **Session tabs**: keep several remote connections open and switch between
   them; background tabs stay connected at a low 5 fps update rate without
   uploading textures until selected again. Middle-click a tab to close it. Right-click a tab or a Home device chip for **Open CLI**,

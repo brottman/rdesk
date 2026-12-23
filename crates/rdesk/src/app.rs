@@ -629,6 +629,7 @@ pub fn install_theme(ctx: &egui::Context) {
 enum Page {
     Home,
     Address,
+    Activity,
     Settings,
 }
 
@@ -1762,6 +1763,8 @@ pub struct RdeskApp {
     addr_password: String,
     saved_logins: Vec<SavedLogin>,
     toasts: Vec<Toast>,
+    activity: Vec<Toast>,
+    activity_unread: usize,
     next_toast_id: u64,
     applied_fullscreen: bool,
     window_title: String,
@@ -1915,6 +1918,8 @@ impl RdeskApp {
             master_dialog_confirm: String::new(),
             master_dialog_error: None,
             toasts: Vec::new(),
+            activity: Vec::new(),
+            activity_unread: 0,
             next_toast_id: 1,
             applied_fullscreen: false,
             window_title: "rDesk".to_string(),
@@ -1971,13 +1976,26 @@ impl RdeskApp {
     fn push_toast(&mut self, text: String, kind: ToastKind) {
         let id = self.next_toast_id;
         self.next_toast_id += 1;
-        self.toasts.push(Toast {
+        let entry = Toast {
             id,
             text,
             kind,
             at: Instant::now(),
-        });
-        self.toasts.truncate(3);
+        };
+        self.activity.push(entry.clone());
+        if self.activity.len() > 100 {
+            let excess = self.activity.len() - 100;
+            self.activity.drain(0..excess);
+        }
+        if !(self.page == Page::Activity && self.active_tab.is_none()) {
+            self.activity_unread = self.activity_unread.saturating_add(1);
+        }
+        // Errors still pop up briefly; routine progress and confirmations live
+        // in Activity so they do not cover the app or the remote view.
+        if kind == ToastKind::Error {
+            self.toasts.push(entry);
+            self.toasts.truncate(3);
+        }
     }
 
     fn save_config(&mut self) {
@@ -6172,6 +6190,18 @@ impl RdeskApp {
             self.page = Page::Address;
         }
         ui.add_space(4.0);
+        if sidebar_nav_item_badge(
+            ui,
+            NavIcon::History,
+            "Activity",
+            showing_page && self.page == Page::Activity,
+            (self.activity_unread > 0).then_some(self.activity_unread),
+        ) {
+            self.active_tab = None;
+            self.page = Page::Activity;
+            self.activity_unread = 0;
+        }
+        ui.add_space(4.0);
         if sidebar_nav_item(
             ui,
             NavIcon::Settings,
@@ -6276,6 +6306,120 @@ impl RdeskApp {
                     });
                 });
             });
+    }
+
+    fn activity_page(&mut self, ui: &mut Ui) {
+        self.activity_unread = 0;
+        let activity = self.activity.clone();
+        let mut clear = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("ACTIVITY")
+                                .size(10.5)
+                                .color(theme_accent_text())
+                                .strong()
+                                .family(semibold_family()),
+                        );
+                        ui.label(
+                            RichText::new("Activity")
+                                .size(29.0)
+                                .strong()
+                                .family(semibold_family())
+                                .color(theme_text()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Routine app and session messages appear here instead of popping up over your work.",
+                            )
+                            .size(12.5)
+                            .color(theme_muted()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if rdesk_button(
+                            ui,
+                            "Clear",
+                            ModalButtonKind::Secondary,
+                            !activity.is_empty(),
+                            ButtonSize::Small,
+                            ButtonIcon::Trash,
+                            0.0,
+                        ) {
+                            clear = true;
+                        }
+                    });
+                });
+                ui.add_space(16.0);
+                if activity.is_empty() {
+                    egui::Frame::new()
+                        .fill(theme_panel())
+                        .stroke(Stroke::new(1.0, theme_border()))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(14, 12))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("No activity yet")
+                                    .size(12.0)
+                                    .strong()
+                                    .family(semibold_family())
+                                    .color(theme_text_soft()),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Connection, update, and settings messages will appear here.",
+                                )
+                                .size(11.0)
+                                .color(theme_muted()),
+                            );
+                        });
+                } else {
+                    for entry in activity.iter().rev() {
+                        let age = format_notice_age(entry.at.elapsed());
+                        egui::Frame::new()
+                            .fill(theme_panel())
+                            .stroke(Stroke::new(1.0, theme_border()))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(12, 9))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (icon_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(18.0, 18.0),
+                                        Sense::hover(),
+                                    );
+                                    draw_toast_icon(
+                                        &ui.painter_at(icon_rect),
+                                        entry.kind,
+                                        icon_rect.center(),
+                                    );
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&entry.text)
+                                                    .size(12.0)
+                                                    .color(theme_text_soft()),
+                                            )
+                                            .wrap(),
+                                        );
+                                        ui.label(
+                                            RichText::new(age)
+                                                .size(10.0)
+                                                .color(theme_muted()),
+                                        );
+                                    });
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
+                }
+            });
+        if clear {
+            self.activity.clear();
+            self.activity_unread = 0;
+        }
     }
 
     fn home_page(&mut self, ui: &mut Ui) {
@@ -9946,6 +10090,7 @@ impl RdeskApp {
                     .show(ui, |ui| match self.page {
                         Page::Home => self.home_page(ui),
                         Page::Address => self.address_page(ui),
+                        Page::Activity => self.activity_page(ui),
                         Page::Settings => self.settings_page(ui),
                     });
             }
@@ -10163,6 +10308,7 @@ impl eframe::App for RdeskApp {
             || !self.updating_hosts.is_empty()
             || self.bulk_update.is_some()
             || !self.toasts.is_empty()
+            || (self.page == Page::Activity && self.active_tab.is_none())
             || self.window_should_poll()
         {
             // Viewer events and decode workers wake the UI immediately; this
@@ -14830,6 +14976,21 @@ fn theme_toast_bg() -> Color32 {
     Color32::from_rgb(235, 239, 245) // --toast-bg #ebeff5
 }
 
+fn format_notice_age(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    if seconds < 5 {
+        "just now".to_string()
+    } else if seconds < 60 {
+        format!("{seconds}s ago")
+    } else if seconds < 3600 {
+        format!("{}m ago", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("{}h ago", seconds / 3600)
+    } else {
+        format!("{}d ago", seconds / 86_400)
+    }
+}
+
 fn draw_toast_icon(painter: &egui::Painter, kind: ToastKind, center: egui::Pos2) {
     let (icon, color) = match kind {
         ToastKind::Success => (LucideIcon::CircleCheck, theme_green()),
@@ -15719,10 +15880,21 @@ enum NavIcon {
     Monitor,
     Folder,
     BookUser,
+    History,
     Settings,
 }
 
 fn sidebar_nav_item(ui: &mut Ui, icon: NavIcon, label: &str, active: bool) -> bool {
+    sidebar_nav_item_badge(ui, icon, label, active, None)
+}
+
+fn sidebar_nav_item_badge(
+    ui: &mut Ui,
+    icon: NavIcon,
+    label: &str,
+    active: bool,
+    badge: Option<usize>,
+) -> bool {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::click());
     let hovered = response.hovered();
@@ -15772,6 +15944,31 @@ fn sidebar_nav_item(ui: &mut Ui, icon: NavIcon, label: &str, active: bool) -> bo
             theme_text_soft()
         },
     );
+    if let Some(count) = badge.filter(|count| *count > 0) {
+        let text = if count > 99 {
+            "99+".to_string()
+        } else {
+            count.to_string()
+        };
+        let galley = painter.layout_no_wrap(text, semibold_font(9.5), Color32::WHITE);
+        let badge_width = galley.size().x + 11.0;
+        let badge_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                rect.right() - 9.0 - badge_width,
+                rect.center().y - 8.5,
+            ),
+            egui::vec2(badge_width, 17.0),
+        );
+        painter.rect_filled(badge_rect, CornerRadius::same(9), theme_accent());
+        painter.galley(
+            egui::pos2(
+                badge_rect.center().x - galley.size().x / 2.0,
+                badge_rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            Color32::WHITE,
+        );
+    }
     if active {
         let bar = egui::Rect::from_center_size(
             egui::pos2(rect.right() - 13.0, rect.center().y),
@@ -15793,6 +15990,7 @@ fn draw_nav_icon(
         NavIcon::Monitor => LucideIcon::Monitor,
         NavIcon::Folder => LucideIcon::FolderOpen,
         NavIcon::BookUser => LucideIcon::BookUser,
+        NavIcon::History => LucideIcon::History,
         NavIcon::Settings => LucideIcon::Settings,
     };
     lucide.draw_stroked(painter, center, color, 19.0, stroke_width);
@@ -16299,6 +16497,16 @@ mod tests {
             None
         );
         assert_eq!(hidden_hotkey_key(&key_event(egui::Key::A, all)), None);
+    }
+
+    #[test]
+    fn activity_age_labels_are_short() {
+        assert_eq!(format_notice_age(Duration::from_secs(0)), "just now");
+        assert_eq!(format_notice_age(Duration::from_secs(4)), "just now");
+        assert_eq!(format_notice_age(Duration::from_secs(15)), "15s ago");
+        assert_eq!(format_notice_age(Duration::from_secs(125)), "2m ago");
+        assert_eq!(format_notice_age(Duration::from_secs(7200)), "2h ago");
+        assert_eq!(format_notice_age(Duration::from_secs(180_000)), "2d ago");
     }
 
     #[test]
